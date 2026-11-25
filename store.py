@@ -4,6 +4,15 @@
 - structure: the shape of each entry, with leaves replaced by Refs
 
 Everything is immutable: set/delete/update return a new Store.
+
+References can be kept in one of two layouts (the store's `mode`):
+
+- "unified" (default): every leaf, however deeply nested, lives in the
+  base store's content table.
+- "sharded": a dict stored as a value becomes its own Store, with its own
+  structure and content. This applies recursively, so dicts inside that
+  dict are sharded too. (Dicts inside lists or dataclasses stay part of
+  the enclosing store's structure.)
 """
 
 from collections.abc import Mapping
@@ -11,7 +20,7 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from functools import reduce
 from hashlib import sha1
 import json
-from typing import Any, Iterator
+from typing import Any, Iterator, Literal
 
 
 @dataclass(frozen=True)
@@ -35,8 +44,10 @@ class Node:
     #     return self.children[key]
 
 
-Shape = Ref | Node
+Shape = Ref | Node  # or a nested Store, in sharded mode
 Content = dict[str, Any]
+Mode = Literal["unified", "sharded"]
+MODES = ("unified", "sharded")
 
 
 def leaf_key(value: Any) -> str:
@@ -74,6 +85,9 @@ def split(value: Any) -> tuple[Shape, Content]:
 
 def join(shape: Shape, content: Content) -> Any:
     """Rebuild a value from (structure, content)."""
+    if isinstance(shape, Store):
+        return to_dict(shape)
+
     if isinstance(shape, Ref):
         return content[shape.key]
 
@@ -85,7 +99,9 @@ def join(shape: Shape, content: Content) -> Any:
 
 
 def refs(shape: Shape) -> set[str]:
-    """Every content key a structure points at."""
+    """Every content key a structure points at (in its own content table)."""
+    if isinstance(shape, Store):
+        return set()  # a shard keeps its references in its own content
     if isinstance(shape, Ref):
         return {shape.key}
     kids = (
@@ -98,6 +114,11 @@ def refs(shape: Shape) -> set[str]:
 class Store(Mapping):
     structure: dict[str, Shape] = field(default_factory=dict)
     content: Content = field(default_factory=dict)
+    mode: Mode = "unified"
+
+    def __post_init__(self):
+        if self.mode not in MODES:
+            raise ValueError(f"mode must be one of {MODES}, got {self.mode!r}")
 
     # --- read-only dict interface ---
     def __getitem__(self, key: str) -> Any:
@@ -111,6 +132,9 @@ class Store(Mapping):
 
     # --- updates return a new Store ---
     def set(self, key: str, value: Any) -> "Store":
+        if self.mode == "sharded" and isinstance(value, dict):
+            shard = Store(mode=self.mode).update(value)
+            return replace(self, structure={**self.structure, key: shard})
         shape, content = split(value)
         return replace(
             self,
@@ -130,17 +154,32 @@ class Store(Mapping):
         """Drop content nothing points at any more."""
         live = set().union(*map(refs, self.structure.values()))
         return replace(
-            self, content={k: v for k, v in self.content.items() if k in live}
+            self,
+            structure={
+                k: s.gc() if isinstance(s, Store) else s
+                for k, s in self.structure.items()
+            },
+            content={k: v for k, v in self.content.items() if k in live},
         )
+
+    def shards(self) -> dict[str, "Store"]:
+        """The entries that are held in their own Store (sharded mode)."""
+        return {k: s for k, s in self.structure.items() if isinstance(s, Store)}
+
+    def with_mode(self, mode: Mode) -> "Store":
+        """Rebuild the same values under a different reference layout."""
+        return from_dict(to_dict(self), mode=mode)
 
     def __or__(self, other: "Store") -> "Store":
         return Store(
-            {**self.structure, **other.structure}, {**self.content, **other.content}
+            {**self.structure, **other.structure},
+            {**self.content, **other.content},
+            self.mode,
         )
 
 
-def from_dict(items: Mapping[str, Any]) -> Store:
-    return Store().update(items)
+def from_dict(items: Mapping[str, Any], mode: Mode = "unified") -> Store:
+    return Store(mode=mode).update(items)
 
 
 def to_dict(store: Store) -> dict[str, Any]:
