@@ -5,24 +5,34 @@
 
 Everything is immutable: set/delete/update return a new Store.
 """
+
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from functools import reduce
 from hashlib import sha1
+import json
 from typing import Any, Iterator
 
 
 @dataclass(frozen=True)
 class Ref:
     """Points at a leaf value in the content table."""
+
     key: str
+
+    # def __getitem__(self, key: str | int) -> "Ref":
+    #     raise TypeError("Ref does not support indexing")
 
 
 @dataclass(frozen=True)
 class Node:
     """A container: `kind` is dict, list, or a dataclass type."""
+
     kind: type
     children: Any  # dict[str, Ref | Node] for dict/dataclass, list[Ref | Node] for list
+
+    # def __getitem__(self, key: str | int) -> "Shape":
+    #     return self.children[key]
 
 
 Shape = Ref | Node
@@ -78,7 +88,9 @@ def refs(shape: Shape) -> set[str]:
     """Every content key a structure points at."""
     if isinstance(shape, Ref):
         return {shape.key}
-    kids = shape.children.values() if isinstance(shape.children, dict) else shape.children
+    kids = (
+        shape.children.values() if isinstance(shape.children, dict) else shape.children
+    )
     return set().union(*map(refs, kids))
 
 
@@ -110,34 +122,57 @@ class Store(Mapping):
         return reduce(lambda store, kv: store.set(*kv), items.items(), self)
 
     def delete(self, key: str) -> "Store":
-        return replace(self, structure={k: s for k, s in self.structure.items() if k != key})
+        return replace(
+            self, structure={k: s for k, s in self.structure.items() if k != key}
+        )
 
     def gc(self) -> "Store":
         """Drop content nothing points at any more."""
         live = set().union(*map(refs, self.structure.values()))
-        return replace(self, content={k: v for k, v in self.content.items() if k in live})
+        return replace(
+            self, content={k: v for k, v in self.content.items() if k in live}
+        )
 
     def __or__(self, other: "Store") -> "Store":
-        return Store({**self.structure, **other.structure}, {**self.content, **other.content})
+        return Store(
+            {**self.structure, **other.structure}, {**self.content, **other.content}
+        )
 
 
 def from_dict(items: Mapping[str, Any]) -> Store:
     return Store().update(items)
 
 
+def to_dict(store: Store) -> dict[str, Any]:
+    return {key: store[key] for key in store}
+
+
+def to_json(store: Store) -> str:
+    """Serialize store values, representing dataclasses as JSON objects."""
+    def encode_dataclass(value: Any) -> dict[str, Any]:
+        if is_instance(value):
+            return {f.name: getattr(value, f.name) for f in fields(value)}
+        raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+    return json.dumps(to_dict(store), default=encode_dataclass)
+
+
 if __name__ == "__main__":
+
     @dataclass
     class User:
         name: str
         tags: list
 
-    store = from_dict({
-        "title": "Hello",
-        "count": 3,
-        "config": {"debug": True, "retries": 3},
-        "alice": User("Alice", ["admin", "dev"]),
-        "bob": User("Bob", ["dev"]),
-    })
+    store = from_dict(
+        {
+            "title": "Hello",
+            "count": 3,
+            "config": {"debug": True, "retries": 3},
+            "alice": User("Alice", ["admin", "dev"]),
+            "bob": User("Bob", ["dev"]),
+        }
+    )
 
     assert store["config"] == {"debug": True, "retries": 3}
     assert store["alice"] == User("Alice", ["admin", "dev"])
@@ -154,4 +189,10 @@ if __name__ == "__main__":
 
     print(f"{len(store)} entries, {len(store.content)} unique leaf values")
     print("structure of 'bob':", store.structure["bob"])
+    print("============================")
+    print("content", store.content)
+    print("============================")
+
     print("all good")
+
+    print(to_json(store))
