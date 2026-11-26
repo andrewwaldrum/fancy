@@ -13,7 +13,16 @@ References can be kept in one of two layouts (the store's `mode`):
   structure and content. This applies recursively, so dicts inside that
   dict are sharded too. (Dicts inside lists or dataclasses stay part of
   the enclosing store's structure.)
+
+Requires Python 3.10+ (uses `X | Y` type unions at runtime).
 """
+
+import sys
+
+if sys.version_info < (3, 10):
+    raise ImportError(
+        f"store requires Python 3.10+, running {sys.version.split()[0]}"
+    )
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, is_dataclass, replace
@@ -196,6 +205,78 @@ def to_json(store: Store) -> str:
     return json.dumps(to_dict(store), default=encode_dataclass)
 
 
+def ref_counts(shape: Shape) -> dict[str, int]:
+    """How many times each content key is pointed at (not counting shards)."""
+    if isinstance(shape, Store):
+        return {}
+    if isinstance(shape, Ref):
+        return {shape.key: 1}
+    kids = (
+        shape.children.values() if isinstance(shape.children, dict) else shape.children
+    )
+    counts: dict[str, int] = {}
+    for kid in kids:
+        for k, n in ref_counts(kid).items():
+            counts[k] = counts.get(k, 0) + n
+    return counts
+
+
+def show(store: Store, values: bool = True, references: bool = True) -> str:
+    """Draw a store's structure as a tree.
+
+    Refs show their content key (and the value, if `values`); shards show
+    as nested Stores with their own entry and leaf counts. With `references`,
+    each store's content table follows the tree: key, value, and how many
+    places point at it (unused content, awaiting gc, shows ×0).
+    """
+
+    def header(s: Store) -> str:
+        return f"Store[{s.mode}] ({len(s)} entries, {len(s.content)} leaves)"
+
+    def label(shape: Shape, content: Content) -> str:
+        if isinstance(shape, Store):
+            return header(shape)
+        if isinstance(shape, Ref):
+            shown = f" = {content[shape.key]!r}" if values else ""
+            return f"→ {shape.key[:6]}{shown}"
+        return shape.kind.__name__
+
+    def items(shape: Shape):
+        if isinstance(shape, Store):
+            return list(shape.structure.items()), shape.content
+        if isinstance(shape, Node):
+            kids = shape.children
+            pairs = kids.items() if isinstance(kids, dict) else enumerate(kids)
+            return [(f"[{k}]" if isinstance(k, int) else k, v) for k, v in pairs], None
+        return [], None
+
+    def walk(shape: Shape, content: Content, prefix: str) -> Iterator[str]:
+        kids, own = items(shape)
+        content = own if own is not None else content  # a shard owns its leaves
+        for i, (name, child) in enumerate(kids):
+            last = i == len(kids) - 1
+            yield f"{prefix}{'└── ' if last else '├── '}{name}: {label(child, content)}"
+            yield from walk(child, content, prefix + ("    " if last else "│   "))
+
+    def tables(s: Store, path: str) -> Iterator[str]:
+        counts = ref_counts(Node(dict, s.structure))
+        yield ""
+        yield f"references in {path} ({len(s.content)}):"
+        if not s.content:
+            yield "  (none)"
+        width = max((len(repr(v)) for v in s.content.values()), default=0)
+        for key, value in s.content.items():
+            shown = f" = {value!r:<{width}}" if values else ""
+            yield f"  {key[:6]}{shown}  ×{counts.get(key, 0)}"
+        for name, shard in s.shards().items():
+            yield from tables(shard, f"{path}.{name}")
+
+    lines = [header(store), *walk(store, store.content, "")]
+    if references:
+        lines += tables(store, "<base>")
+    return "\n".join(lines)
+
+
 if __name__ == "__main__":
 
     @dataclass
@@ -235,3 +316,7 @@ if __name__ == "__main__":
     print("all good")
 
     print(to_json(store))
+    print()
+    print(show(store))
+    print()
+    print(show(store.with_mode("sharded")))

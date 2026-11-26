@@ -2,7 +2,7 @@ import json
 import unittest
 from dataclasses import dataclass
 
-from store import Node, Ref, Store, from_dict, to_dict, to_json
+from store import Node, Ref, Store, from_dict, show, to_dict, to_json
 
 
 @dataclass
@@ -177,6 +177,45 @@ class ModeTests(unittest.TestCase):
         merged = self.sharded | from_dict({"x": 1})
         self.assertEqual(merged.mode, "sharded")
         self.assertEqual(merged["x"], 1)
+
+
+class ShowTests(unittest.TestCase):
+    def test_draws_unified_and_sharded_trees(self):
+        data = {"a": 1, "d": {"x": "hi", "inner": {"y": [2, 3]}}}
+        unified = show(from_dict(data), values=True)
+        sharded = show(from_dict(data, mode="sharded"))
+
+        self.assertTrue(unified.startswith("Store[unified] (2 entries, 4 leaves)"))
+        self.assertIn("└── d: dict", unified)
+        self.assertIn("    └── inner: dict", unified)
+        self.assertIn("            ├── [0]: →", unified)
+        self.assertIn("= 'hi'", unified)
+
+        self.assertIn("└── d: Store[sharded] (2 entries, 1 leaves)", sharded)
+        self.assertIn("    └── inner: Store[sharded] (1 entries, 2 leaves)", sharded)
+
+    def test_lists_references_with_counts(self):
+        data = {"a": "dev", "b": ["dev", "ops"], "d": {"x": "dev", "y": {"z": 1}}}
+        unified = show(from_dict(data))
+        self.assertIn("references in <base> (3):", unified)
+        self.assertRegex(unified, r"= 'dev'\s+×3")
+
+        # unused content shows ×0 until gc
+        stale = show(from_dict(data).delete("a").delete("d"))
+        self.assertRegex(stale, r"= 'dev'\s+×1")
+        self.assertRegex(stale, r"= 1\s+×0")
+
+        sharded = show(from_dict(data, mode="sharded"))
+        self.assertIn("references in <base> (2):", sharded)
+        self.assertRegex(sharded, r"<base> \(2\):\n.*'dev'\s+×2")
+        self.assertIn("references in <base>.d (1):", sharded)
+        self.assertIn("references in <base>.d.y (1):", sharded)
+
+    def test_can_hide_references(self):
+        self.assertNotIn("references", show(from_dict({"a": 1}), references=False))
+
+    def test_can_hide_values(self):
+        self.assertNotIn("=", show(from_dict({"secret": "pw"}), values=False))
 
 
 if __name__ == "__main__":
