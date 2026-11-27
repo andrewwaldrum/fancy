@@ -20,9 +20,7 @@ Requires Python 3.10+ (uses `X | Y` type unions at runtime).
 import sys
 
 if sys.version_info < (3, 10):
-    raise ImportError(
-        f"store requires Python 3.10+, running {sys.version.split()[0]}"
-    )
+    raise ImportError(f"store requires Python 3.10+, running {sys.version.split()[0]}")
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, is_dataclass, replace
@@ -95,7 +93,7 @@ def split(value: Any) -> tuple[Shape, Content]:
 def join(shape: Shape, content: Content) -> Any:
     """Rebuild a value from (structure, content)."""
     if isinstance(shape, Store):
-        return to_dict(shape)
+        return store_to_dict(shape)
 
     if isinstance(shape, Ref):
         return content[shape.key]
@@ -177,7 +175,7 @@ class Store(Mapping):
 
     def with_mode(self, mode: Mode) -> "Store":
         """Rebuild the same values under a different reference layout."""
-        return from_dict(to_dict(self), mode=mode)
+        return dict_to_store(store_to_dict(self), mode=mode)
 
     def __or__(self, other: "Store") -> "Store":
         return Store(
@@ -187,22 +185,25 @@ class Store(Mapping):
         )
 
 
-def from_dict(items: Mapping[str, Any], mode: Mode = "unified") -> Store:
+def dict_to_store(items: Mapping[str, Any], mode: Mode = "unified") -> Store:
     return Store(mode=mode).update(items)
 
 
-def to_dict(store: Store) -> dict[str, Any]:
+def store_to_dict(store: Store) -> dict[str, Any]:
     return {key: store[key] for key in store}
 
 
-def to_json(store: Store) -> str:
+def store_to_json(store: Store) -> str:
     """Serialize store values, representing dataclasses as JSON objects."""
+
     def encode_dataclass(value: Any) -> dict[str, Any]:
         if is_instance(value):
             return {f.name: getattr(value, f.name) for f in fields(value)}
-        raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+        raise TypeError(
+            f"Object of type {type(value).__name__} is not JSON serializable"
+        )
 
-    return json.dumps(to_dict(store), default=encode_dataclass)
+    return json.dumps(store_to_dict(store), default=encode_dataclass)
 
 
 def ref_counts(shape: Shape) -> dict[str, int]:
@@ -277,14 +278,21 @@ def show(store: Store, values: bool = True, references: bool = True) -> str:
     return "\n".join(lines)
 
 
-if __name__ == "__main__":
+def json_to_dict(json_path: str) -> dict:
+    import json
+
+    with open(json_path, "r") as f:
+        return json.load(f)
+
+
+def _basic_demo():
 
     @dataclass
     class User:
         name: str
         tags: list
 
-    store = from_dict(
+    store = dict_to_store(
         {
             "title": "Hello",
             "count": 3,
@@ -315,8 +323,17 @@ if __name__ == "__main__":
 
     print("all good")
 
-    print(to_json(store))
+    print(store_to_json(store))
     print()
     print(show(store))
     print()
     print(show(store.with_mode("sharded")))
+
+
+if __name__ == "__main__":
+    _basic_demo()
+
+    # big_dict = json_to_dict("store.json")  # or any appropriate JSON file path
+    # big_store = dict_to_store(big_dict)
+    # # print(store_to_json(big_store))
+    # print(show(big_store.with_mode("sharded")))

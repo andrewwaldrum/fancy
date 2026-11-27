@@ -2,6 +2,7 @@ import json
 import unittest
 from dataclasses import dataclass
 
+from gen_data import generate, stats
 from store import Node, Ref, Store, from_dict, show, to_dict, to_json
 
 
@@ -216,6 +217,30 @@ class ShowTests(unittest.TestCase):
 
     def test_can_hide_values(self):
         self.assertNotIn("=", show(from_dict({"secret": "pw"}), values=False))
+
+
+class GeneratedDataTests(unittest.TestCase):
+    def test_generation_is_deterministic_and_scales(self):
+        self.assertEqual(generate(3, seed=7), generate(3, seed=7))
+        self.assertNotEqual(generate(3, seed=7), generate(3, seed=8))
+        sizes = [stats(generate(c))["nodes"] for c in (1, 2, 3, 4)]
+        self.assertEqual(sizes, sorted(sizes))
+
+    def test_ast_data_round_trips_in_both_modes(self):
+        for complexity in (1, 3, 5):
+            data = generate(complexity, seed=complexity)
+            for mode in ("unified", "sharded"):
+                with self.subTest(complexity=complexity, mode=mode):
+                    store = from_dict(data, mode=mode)
+                    self.assertEqual(to_dict(store), data)
+                    self.assertEqual(json.loads(to_json(store)), data)
+
+            # unified dedupes everything into one table; sharding repeats
+            # leaves per shard, so it holds more content overall
+            unified = from_dict(data)
+            sharded = from_dict(data, mode="sharded")
+            self.assertEqual(len(unified.content), stats(data)["unique_leaves"])
+            self.assertGreater(len(every_content(sharded)), len(unified.content))
 
 
 if __name__ == "__main__":
