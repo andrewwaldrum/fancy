@@ -3,7 +3,7 @@ import unittest
 from dataclasses import dataclass
 
 from gen_data import generate, stats
-from store import Node, Ref, Store, from_dict, show, to_dict, to_json
+from store import Node, Ref, Store, dict_to_store, show, store_to_dict, store_to_json
 
 
 @dataclass
@@ -14,12 +14,12 @@ class User:
 
 class ToJsonTests(unittest.TestCase):
     def test_serializes_nested_dataclasses_and_json_values(self):
-        store = from_dict(
+        store = dict_to_store(
             {"users": [User("Alice", ["admin"]), User("Bob", [])], "enabled": True}
         )
 
         self.assertEqual(
-            json.loads(to_json(store)),
+            json.loads(store_to_json(store)),
             {
                 "users": [
                     {"name": "Alice", "tags": ["admin"]},
@@ -30,10 +30,10 @@ class ToJsonTests(unittest.TestCase):
         )
 
     def test_rejects_unsupported_values(self):
-        store = from_dict({"value": {1, 2}})
+        store = dict_to_store({"value": {1, 2}})
 
         with self.assertRaisesRegex(TypeError, "set is not JSON serializable"):
-            to_json(store)
+            store_to_json(store)
 
 
 @dataclass
@@ -94,8 +94,8 @@ def every_content(store: Store):
 class ModeTests(unittest.TestCase):
     def setUp(self):
         self.data = org_data()
-        self.unified = from_dict(self.data)
-        self.sharded = from_dict(self.data, mode="sharded")
+        self.unified = dict_to_store(self.data)
+        self.sharded = dict_to_store(self.data, mode="sharded")
 
     def test_default_is_unified(self):
         self.assertEqual(Store().mode, "unified")
@@ -107,9 +107,12 @@ class ModeTests(unittest.TestCase):
             Store(mode="scattered")
 
     def test_both_modes_round_trip(self):
-        self.assertEqual(to_dict(self.unified), self.data)
-        self.assertEqual(to_dict(self.sharded), self.data)
-        self.assertEqual(json.loads(to_json(self.sharded)), json.loads(to_json(self.unified)))
+        self.assertEqual(store_to_dict(self.unified), self.data)
+        self.assertEqual(store_to_dict(self.sharded), self.data)
+        self.assertEqual(
+            json.loads(store_to_json(self.sharded)),
+            json.loads(store_to_json(self.unified)),
+        )
         self.assertEqual(self.sharded["teams"]["web"]["lead"].address.city, "London")
 
     def test_unified_keeps_every_leaf_in_base_content(self):
@@ -127,7 +130,9 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(set(s.shards()), {"settings", "teams", "empty"})
         # non-dict values stay in the base store
         self.assertIsInstance(s.structure["name"], Ref)
-        self.assertIsInstance(s.structure["offices"], Node)  # list of dicts: not sharded
+        self.assertIsInstance(
+            s.structure["offices"], Node
+        )  # list of dicts: not sharded
         self.assertIsInstance(s.structure["ceo"], Node)  # dataclass: not sharded
 
         settings = s.structure["settings"]
@@ -175,7 +180,7 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(self.sharded.with_mode("unified"), self.unified)
 
     def test_merge_keeps_left_mode(self):
-        merged = self.sharded | from_dict({"x": 1})
+        merged = self.sharded | dict_to_store({"x": 1})
         self.assertEqual(merged.mode, "sharded")
         self.assertEqual(merged["x"], 1)
 
@@ -183,8 +188,8 @@ class ModeTests(unittest.TestCase):
 class ShowTests(unittest.TestCase):
     def test_draws_unified_and_sharded_trees(self):
         data = {"a": 1, "d": {"x": "hi", "inner": {"y": [2, 3]}}}
-        unified = show(from_dict(data), values=True)
-        sharded = show(from_dict(data, mode="sharded"))
+        unified = show(dict_to_store(data), values=True)
+        sharded = show(dict_to_store(data, mode="sharded"))
 
         self.assertTrue(unified.startswith("Store[unified] (2 entries, 4 leaves)"))
         self.assertIn("└── d: dict", unified)
@@ -197,26 +202,26 @@ class ShowTests(unittest.TestCase):
 
     def test_lists_references_with_counts(self):
         data = {"a": "dev", "b": ["dev", "ops"], "d": {"x": "dev", "y": {"z": 1}}}
-        unified = show(from_dict(data))
+        unified = show(dict_to_store(data))
         self.assertIn("references in <base> (3):", unified)
         self.assertRegex(unified, r"= 'dev'\s+×3")
 
         # unused content shows ×0 until gc
-        stale = show(from_dict(data).delete("a").delete("d"))
+        stale = show(dict_to_store(data).delete("a").delete("d"))
         self.assertRegex(stale, r"= 'dev'\s+×1")
         self.assertRegex(stale, r"= 1\s+×0")
 
-        sharded = show(from_dict(data, mode="sharded"))
+        sharded = show(dict_to_store(data, mode="sharded"))
         self.assertIn("references in <base> (2):", sharded)
         self.assertRegex(sharded, r"<base> \(2\):\n.*'dev'\s+×2")
         self.assertIn("references in <base>.d (1):", sharded)
         self.assertIn("references in <base>.d.y (1):", sharded)
 
     def test_can_hide_references(self):
-        self.assertNotIn("references", show(from_dict({"a": 1}), references=False))
+        self.assertNotIn("references", show(dict_to_store({"a": 1}), references=False))
 
     def test_can_hide_values(self):
-        self.assertNotIn("=", show(from_dict({"secret": "pw"}), values=False))
+        self.assertNotIn("=", show(dict_to_store({"secret": "pw"}), values=False))
 
 
 class GeneratedDataTests(unittest.TestCase):
@@ -231,14 +236,14 @@ class GeneratedDataTests(unittest.TestCase):
             data = generate(complexity, seed=complexity)
             for mode in ("unified", "sharded"):
                 with self.subTest(complexity=complexity, mode=mode):
-                    store = from_dict(data, mode=mode)
-                    self.assertEqual(to_dict(store), data)
-                    self.assertEqual(json.loads(to_json(store)), data)
+                    store = dict_to_store(data, mode=mode)
+                    self.assertEqual(store_to_dict(store), data)
+                    self.assertEqual(json.loads(store_to_json(store)), data)
 
             # unified dedupes everything into one table; sharding repeats
             # leaves per shard, so it holds more content overall
-            unified = from_dict(data)
-            sharded = from_dict(data, mode="sharded")
+            unified = dict_to_store(data)
+            sharded = dict_to_store(data, mode="sharded")
             self.assertEqual(len(unified.content), stats(data)["unique_leaves"])
             self.assertGreater(len(every_content(sharded)), len(unified.content))
 
