@@ -3,7 +3,7 @@ import unittest
 from dataclasses import dataclass
 
 from gen_data import generate, stats
-from store import Node, Ref, Store, dict_to_store, show, store_to_dict, store_to_json
+from store import Node, Ref, Store, dict_to_store, format_json, show, store_to_dict, store_to_json
 
 
 @dataclass
@@ -225,17 +225,29 @@ class ShowTests(unittest.TestCase):
 
 
 class GeneratedDataTests(unittest.TestCase):
-    def test_generation_is_deterministic_and_scales(self):
-        self.assertEqual(generate(3, seed=7), generate(3, seed=7))
-        self.assertNotEqual(generate(3, seed=7), generate(3, seed=8))
-        sizes = [stats(generate(c))["nodes"] for c in (1, 2, 3, 4)]
-        self.assertEqual(sizes, sorted(sizes))
+    def test_generation_is_deterministic(self):
+        self.assertEqual(generate(3, 3, seed=7), generate(3, 3, seed=7))
+        self.assertNotEqual(generate(3, 3, seed=7), generate(3, 3, seed=8))
+
+    def test_width_and_depth_scale_independently(self):
+        by_width = [stats(generate(width=w, depth=2)) for w in (1, 4, 8)]
+        by_depth = [stats(generate(width=2, depth=d)) for d in (1, 4, 8)]
+
+        # width adds entries and nodes
+        self.assertEqual([len(generate(width=w, depth=2)) for w in (1, 4, 8)], [2, 8, 16])
+        self.assertEqual([s["nodes"] for s in by_width], sorted(s["nodes"] for s in by_width))
+
+        # depth adds nesting, but not entries
+        self.assertEqual({len(generate(width=2, depth=d)) for d in (1, 4, 8)}, {4})
+        depths = [s["depth"] for s in by_depth]
+        self.assertEqual(depths, sorted(depths))
+        self.assertLess(depths[0], depths[-1])
 
     def test_ast_data_round_trips_in_both_modes(self):
-        for complexity in (1, 3, 5):
-            data = generate(complexity, seed=complexity)
+        for width, depth in ((1, 1), (3, 3), (6, 2), (2, 6)):
+            data = generate(width, depth, seed=width + depth)
             for mode in ("unified", "sharded"):
-                with self.subTest(complexity=complexity, mode=mode):
+                with self.subTest(width=width, depth=depth, mode=mode):
                     store = dict_to_store(data, mode=mode)
                     self.assertEqual(store_to_dict(store), data)
                     self.assertEqual(json.loads(store_to_json(store)), data)
@@ -246,6 +258,38 @@ class GeneratedDataTests(unittest.TestCase):
             sharded = dict_to_store(data, mode="sharded")
             self.assertEqual(len(unified.content), stats(data)["unique_leaves"])
             self.assertGreater(len(every_content(sharded)), len(unified.content))
+
+
+class FormatJsonTests(unittest.TestCase):
+    def test_round_trips_and_respects_line_width(self):
+        data = generate(width=3, depth=4, seed=1)
+        text = format_json(data, width=60)
+        self.assertEqual(json.loads(text), data)
+        self.assertGreater(text.count("\n"), 100)
+        self.assertLessEqual(max(map(len, text.splitlines())), 60)
+
+    def test_short_containers_stay_on_one_line(self):
+        data = {"tags": ["a", "b"], "empty": [], "nested": {"deep": {"x": 1}}}
+        self.assertEqual(format_json(data), json.dumps(data))
+        self.assertEqual(
+            format_json(data, width=30),
+            "{\n"
+            '  "tags": ["a", "b"],\n'
+            '  "empty": [],\n'
+            '  "nested": {"deep": {"x": 1}}\n'
+            "}",
+        )
+
+    def test_width_zero_matches_json_dumps_indent(self):
+        data = {"a": [1, {"b": None}], "c": {}, "d": []}
+        self.assertEqual(format_json(data, indent=4, width=0), json.dumps(data, indent=4))
+
+    def test_store_to_json_indent_option(self):
+        store = dict_to_store({"users": [User("Alice", ["admin"])], "n": 1})
+        self.assertNotIn("\n", store_to_json(store))
+        pretty = store_to_json(store, indent=2, width=20)
+        self.assertIn('\n  "users": [', pretty)
+        self.assertEqual(json.loads(pretty), json.loads(store_to_json(store)))
 
 
 if __name__ == "__main__":

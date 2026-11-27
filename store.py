@@ -36,8 +36,8 @@ class Ref:
 
     key: str
 
-    # def __getitem__(self, key: str | int) -> "Ref":
-    #     raise TypeError("Ref does not support indexing")
+    def __getitem__(self, key: str | int) -> "Ref":
+        raise TypeError("Ref does not support indexing")
 
 
 @dataclass(frozen=True)
@@ -47,8 +47,8 @@ class Node:
     kind: type
     children: Any  # dict[str, Ref | Node] for dict/dataclass, list[Ref | Node] for list
 
-    # def __getitem__(self, key: str | int) -> "Shape":
-    #     return self.children[key]
+    def __getitem__(self, key: str | int) -> "Shape":
+        return self.children[key]
 
 
 Shape = Ref | Node  # or a nested Store, in sharded mode
@@ -63,7 +63,8 @@ def leaf_key(value: Any) -> str:
 
 
 def union(tables) -> Content:
-    return reduce(lambda a, b: {**a, **b}, tables, {})
+    """Merge tables left to right (later wins), in linear time."""
+    return {k: v for table in tables for k, v in table.items()}
 
 
 def is_instance(value: Any) -> bool:
@@ -185,25 +186,38 @@ class Store(Mapping):
         )
 
 
+def encode_dataclass(value: Any) -> dict[str, Any]:
+    """json `default` hook: dataclass instances become JSON objects."""
+    if is_instance(value):
+        return {f.name: getattr(value, f.name) for f in fields(value)}
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def dict_to_store(items: Mapping[str, Any], mode: Mode = "unified") -> Store:
     return Store(mode=mode).update(items)
+
+
+def json_to_dict(json_path: str) -> dict:
+    import json
+
+    with open(json_path, "r") as f:
+        return json.load(f)
 
 
 def store_to_dict(store: Store) -> dict[str, Any]:
     return {key: store[key] for key in store}
 
 
-def store_to_json(store: Store) -> str:
-    """Serialize store values, representing dataclasses as JSON objects."""
+def store_to_json(store: Store, indent: int | None = None, width: int = 88) -> str:
+    """Serialize store values, representing dataclasses as JSON objects.
 
-    def encode_dataclass(value: Any) -> dict[str, Any]:
-        if is_instance(value):
-            return {f.name: getattr(value, f.name) for f in fields(value)}
-        raise TypeError(
-            f"Object of type {type(value).__name__} is not JSON serializable"
-        )
-
-    return json.dumps(store_to_dict(store), default=encode_dataclass)
+    Compact single-line JSON by default; pass `indent` for the
+    human-readable layout of `format_json`.
+    """
+    data = store_to_dict(store)
+    if indent is None:
+        return json.dumps(data, default=encode_dataclass)
+    return format_json(data, indent=indent, width=width)
 
 
 def ref_counts(shape: Shape) -> dict[str, int]:
@@ -222,6 +236,46 @@ def ref_counts(shape: Shape) -> dict[str, int]:
     return counts
 
 
+def format_json(
+    value: Any,
+    indent: int = 2,
+    width: int = 88,
+    default: Any = encode_dataclass,
+) -> str:
+    """Human-readable JSON: one line per member, indented by scope.
+
+    A container that fits within `width` characters (counting its
+    indentation and key) stays on one line, so `[]`, `{"_type": "Load"}`
+    and short lists don't each take a screen. `width=0` expands
+    everything, like `json.dumps(indent=...)`.
+    """
+
+    def compact(v: Any) -> str:
+        return json.dumps(v, default=default)
+
+    def fmt(v: Any, level: int, used: int) -> str:
+        if not isinstance(v, (dict, list, str, int, float, bool, type(None))):
+            v = default(v)
+        if not isinstance(v, (dict, list)) or not v:
+            return compact(v)
+        one_line = compact(v)
+        if used + len(one_line) <= width:
+            return one_line
+        pad, inner = " " * (indent * level), " " * (indent * (level + 1))
+        if isinstance(v, dict):
+            members = []
+            for k, val in v.items():
+                key = f"{json.dumps(str(k))}: "
+                members.append(inner + key + fmt(val, level + 1, len(inner) + len(key)))
+            open_, close = "{", "}"
+        else:
+            members = [inner + fmt(val, level + 1, len(inner)) for val in v]
+            open_, close = "[", "]"
+        return open_ + "\n" + ",\n".join(members) + "\n" + pad + close
+
+    return fmt(value, 0, 0)
+
+
 def show(store: Store, values: bool = True, references: bool = True) -> str:
     """Draw a store's structure as a tree.
 
@@ -232,9 +286,11 @@ def show(store: Store, values: bool = True, references: bool = True) -> str:
     """
 
     def header(s: Store) -> str:
+        """Return a header string for a store, showing its mode and entry/leaf counts."""
         return f"Store[{s.mode}] ({len(s)} entries, {len(s.content)} leaves)"
 
     def label(shape: Shape, content: Content) -> str:
+        """Return a string label for a shape, optionally including its value."""
         if isinstance(shape, Store):
             return header(shape)
         if isinstance(shape, Ref):
@@ -243,6 +299,7 @@ def show(store: Store, values: bool = True, references: bool = True) -> str:
         return shape.kind.__name__
 
     def items(shape: Shape):
+        """Return the children of a shape and its own content if applicable."""
         if isinstance(shape, Store):
             return list(shape.structure.items()), shape.content
         if isinstance(shape, Node):
@@ -252,6 +309,7 @@ def show(store: Store, values: bool = True, references: bool = True) -> str:
         return [], None
 
     def walk(shape: Shape, content: Content, prefix: str) -> Iterator[str]:
+        """Recursively walk the store's structure, yielding tree lines."""
         kids, own = items(shape)
         content = own if own is not None else content  # a shard owns its leaves
         for i, (name, child) in enumerate(kids):
@@ -260,6 +318,7 @@ def show(store: Store, values: bool = True, references: bool = True) -> str:
             yield from walk(child, content, prefix + ("    " if last else "│   "))
 
     def tables(s: Store, path: str) -> Iterator[str]:
+        """Generate reference tables for the given store."""
         counts = ref_counts(Node(dict, s.structure))
         yield ""
         yield f"references in {path} ({len(s.content)}):"
@@ -276,64 +335,3 @@ def show(store: Store, values: bool = True, references: bool = True) -> str:
     if references:
         lines += tables(store, "<base>")
     return "\n".join(lines)
-
-
-def json_to_dict(json_path: str) -> dict:
-    import json
-
-    with open(json_path, "r") as f:
-        return json.load(f)
-
-
-def _basic_demo():
-
-    @dataclass
-    class User:
-        name: str
-        tags: list
-
-    store = dict_to_store(
-        {
-            "title": "Hello",
-            "count": 3,
-            "config": {"debug": True, "retries": 3},
-            "alice": User("Alice", ["admin", "dev"]),
-            "bob": User("Bob", ["dev"]),
-        }
-    )
-
-    assert store["config"] == {"debug": True, "retries": 3}
-    assert store["alice"] == User("Alice", ["admin", "dev"])
-
-    # "dev" and 3 are stored once, no matter how often they appear
-    assert list(store.content.values()).count("dev") == 1
-    assert list(store.content.values()).count(3) == 1
-
-    # immutable updates, and gc removes orphaned content
-    smaller = store.delete("alice")
-    assert "alice" not in smaller and "alice" in store
-    assert "admin" in smaller.content.values()
-    assert "admin" not in smaller.gc().content.values()
-
-    print(f"{len(store)} entries, {len(store.content)} unique leaf values")
-    print("structure of 'bob':", store.structure["bob"])
-    print("============================")
-    print("content", store.content)
-    print("============================")
-
-    print("all good")
-
-    print(store_to_json(store))
-    print()
-    print(show(store))
-    print()
-    print(show(store.with_mode("sharded")))
-
-
-if __name__ == "__main__":
-    _basic_demo()
-
-    # big_dict = json_to_dict("store.json")  # or any appropriate JSON file path
-    # big_store = dict_to_store(big_dict)
-    # # print(store_to_json(big_store))
-    # print(show(big_store.with_mode("sharded")))

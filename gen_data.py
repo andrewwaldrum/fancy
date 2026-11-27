@@ -2,7 +2,7 @@
 
 Random but valid Python source is synthesized from a seed, parsed with `ast`,
 and converted to plain JSON (dicts, lists, str/int/float/bool/None). The same
-(complexity, seed) always gives the same data on a given Python version
+(width, depth, seed) always gives the same data on a given Python version
 (new Python releases occasionally add AST fields).
 
 ASTs make good store test data: deeply nested dicts and lists, with many
@@ -11,11 +11,23 @@ repeated leaves ("Name", "Load", common identifiers and constants).
 The top level is a dict with one entry per function, so with a Store each
 function becomes an entry (and, in sharded mode, its own shard).
 
+Size has two dimensions:
+
+    width: the branching factor - how much sits side by side at each level
+           (functions, statements per block, items in lists/dicts/calls)
+    depth: the number of levels - how far blocks and expressions nest
+
+Size grows roughly like width ** depth, so large values of both get big
+fast (-w 10 -d 6 is ~24 MB). Grow one while keeping the other small.
+
 Usage:
-    python gen_data.py -c 3                  # complexity 3, seed 0, to stdout
-    python gen_data.py -c 8 -s 42 -o big.json
+    python gen_data.py -w 3 -d 3             # seed 0, to stdout
+    python gen_data.py -w 1 -d 2 -p          # human-readable (indented) JSON
+    python gen_data.py -w 20 -d 2            # wide and shallow
+    python gen_data.py -w 2 -d 8             # narrow and deep
+    python gen_data.py -w 5 -d 5 -s 42 -o big.json
     python gen_data.py --source store.py     # AST of an existing file instead
-    python gen_data.py -c 2 --positions      # keep lineno/col_offset fields
+    python gen_data.py -w 2 -d 2 --positions # keep lineno/col_offset fields
 
 Requires Python 3.10+.
 """
@@ -28,6 +40,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from store import format_json
+
 WORDS = [
     "alpha", "beta", "gamma", "delta", "user", "item", "total", "count",
     "name", "value", "index", "result", "config", "data", "node", "path",
@@ -39,22 +53,24 @@ COMPARES = ["<", "<=", "==", "!=", ">", ">=", "in"]
 
 
 class CodeGen:
-    """Synthesizes Python source. Size grows with `complexity`:
+    """Synthesizes Python source.
 
-    functions:         2 * complexity
-    block nesting:     up to 1 + complexity // 2 (max 6)
-    statements/block:  1 .. 2 + complexity // 2
-    expression depth:  up to 1 + complexity // 3 (max 4)
+    width -> functions:        2 * width
+             statements/block: 1 .. 1 + width // 2
+             items per list/dict/call: 0 .. 1 + width // 2
+    depth -> block nesting:    up to depth (1 = flat function bodies)
+             expression depth: up to (depth + 1) // 2
     """
 
-    def __init__(self, complexity: int, seed: int):
-        if complexity < 1:
-            raise ValueError("complexity must be >= 1")
+    def __init__(self, width: int = 3, depth: int = 3, seed: int = 0):
+        if width < 1 or depth < 1:
+            raise ValueError("width and depth must be >= 1")
         self.rng = random.Random(seed)
-        self.functions = 2 * complexity
-        self.max_block_depth = min(1 + complexity // 2, 6)
-        self.max_stmts = 2 + complexity // 2
-        self.max_expr_depth = min(1 + complexity // 3, 4)
+        self.functions = 2 * width
+        self.max_stmts = 1 + width // 2
+        self.max_items = 1 + width // 2
+        self.max_block_depth = depth
+        self.max_expr_depth = (depth + 1) // 2
 
     # --- expressions ---
     def name(self) -> str:
@@ -71,25 +87,28 @@ class CodeGen:
         return str(self.rng.randrange(10))  # small ints repeat often
 
     def expr(self, depth: int = 0) -> str:
-        if depth >= self.max_expr_depth or self.rng.random() < 0.3:
+        if depth >= self.max_expr_depth or self.rng.random() < 0.3:  # leaf
             return self.name() if self.rng.random() < 0.5 else self.constant()
         sub = lambda: self.expr(depth + 1)
         kind = self.rng.randrange(7)
         if kind == 0:
             return f"({sub()} {self.rng.choice(BINOPS)} {sub()})"
         if kind == 1:
-            args = ", ".join(sub() for _ in range(self.rng.randrange(3)))
+            args = ", ".join(sub() for _ in range(self.items()))
             return f"{self.rng.choice(FUNCS)}({args})"
         if kind == 2:
             return f"{self.name()}.{self.rng.choice(METHODS)}({sub()})"
         if kind == 3:
-            return "[" + ", ".join(sub() for _ in range(self.rng.randrange(4))) + "]"
+            return "[" + ", ".join(sub() for _ in range(self.items())) + "]"
         if kind == 4:
-            pairs = (f"{self.constant()}: {sub()}" for _ in range(self.rng.randrange(3)))
+            pairs = (f"{self.constant()}: {sub()}" for _ in range(self.items()))
             return "{" + ", ".join(pairs) + "}"
         if kind == 5:
             return f"{self.name()}[{sub()}]"
         return f"({sub()} if {self.condition(depth + 1)} else {sub()})"
+
+    def items(self) -> int:
+        return self.rng.randint(0, self.max_items)
 
     def condition(self, depth: int = 0) -> str:
         return f"{self.expr(depth)} {self.rng.choice(COMPARES)} {self.expr(depth)}"
@@ -126,7 +145,7 @@ class CodeGen:
                 *self.block(depth + 1, inner)]
 
     def function(self, index: int) -> str:
-        args = ", ".join(self.rng.sample(WORDS, self.rng.randrange(4)))
+        args = ", ".join(self.rng.sample(WORDS, min(self.items(), len(WORDS))))
         name = f"{self.name()}_{index}"
         return "\n".join([f"def {name}({args}):", *self.block(1, "    ")])
 
@@ -161,9 +180,11 @@ def module_to_data(source: str, positions: bool = False) -> dict[str, Any]:
     return data
 
 
-def generate(complexity: int = 3, seed: int = 0, positions: bool = False) -> dict[str, Any]:
-    """Deterministic AST data for the given complexity and seed."""
-    return module_to_data(CodeGen(complexity, seed).source(), positions)
+def generate(
+    width: int = 3, depth: int = 3, seed: int = 0, positions: bool = False
+) -> dict[str, Any]:
+    """Deterministic AST data for the given width, depth and seed."""
+    return module_to_data(CodeGen(width, depth, seed).source(), positions)
 
 
 def stats(data: Any) -> dict[str, int]:
@@ -184,25 +205,33 @@ def stats(data: Any) -> dict[str, int]:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("-c", "--complexity", type=int, default=3)
+    parser.add_argument("-w", "--width", type=int, default=3, help="breadth (default 3)")
+    parser.add_argument("-d", "--depth", type=int, default=3, help="nesting (default 3)")
     parser.add_argument("-s", "--seed", type=int, default=0)
     parser.add_argument("--source", type=Path, help="use the AST of this file instead")
     parser.add_argument("--positions", action="store_true", help="keep lineno/col fields")
     parser.add_argument("--code", action="store_true", help="print the generated source")
     parser.add_argument("-o", "--output", type=Path, help="write JSON here (default stdout)")
-    parser.add_argument("--indent", type=int, default=None)
+    parser.add_argument("-p", "--pretty", action="store_true",
+                        help="readable JSON: indented scopes, short containers on one line")
+    parser.add_argument("--indent", type=int, default=2, help="spaces per level with --pretty")
+    parser.add_argument("--line-width", type=int, default=88,
+                        help="with --pretty, keep containers this short on one line (0 = never)")
     args = parser.parse_args(argv)
 
     if args.source:
         source = args.source.read_text()
     else:
-        source = CodeGen(args.complexity, args.seed).source()
+        source = CodeGen(args.width, args.depth, args.seed).source()
     if args.code:
         print(source)
         return
 
     data = module_to_data(source, args.positions)
-    text = json.dumps(data, indent=args.indent)
+    if args.pretty:
+        text = format_json(data, indent=args.indent, width=args.line_width)
+    else:
+        text = json.dumps(data)
     if args.output:
         args.output.write_text(text)
     else:

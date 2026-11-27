@@ -1,5 +1,7 @@
 {
   "editor.formatOnSave": true, 
+  "editor.unusualLineTerminators": "auto",
   "window.autoDetectColorScheme": false,
   "workbench.colorTheme": "Astral Green 🪐"
+
 }
