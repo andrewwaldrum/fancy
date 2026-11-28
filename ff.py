@@ -1,10 +1,14 @@
 """ff: version control built on Store.
 
-The working tree is read into a Store: text files become lists of lines,
-binary files stay bytes, and directories become nested dicts, which the
-store's sharded mode keeps as their own Stores (like git trees). Stores are
-written to .ff/objects as a content-addressed object graph (see objects.py),
-so an unchanged line, file or directory is stored once across all versions.
+The working tree is read into a sharded Store: text files become lists of
+lines, binary files stay bytes, and directories become nested dicts. In
+sharded mode every directory and every file is its own Store with its own
+id (like git's trees and blobs), and every line is a leaf. Stores are
+written to .ff/objects as loose content-addressed objects (objects.py), so
+an unchanged line, file or directory is stored once across all versions.
+
+Comparisons walk two trees by id: a directory whose id matches is skipped
+without being opened, and files compare by id without reading their lines.
 
     .ff/HEAD               "ref: refs/heads/main", or a commit id when detached
     .ff/refs/heads/<name>  commit id of each branch
@@ -12,11 +16,12 @@ so an unchanged line, file or directory is stored once across all versions.
     .ff/objects/ab/cdef..  objects, as canonical JSON
 
 Commands mirror git: init, add, rm, status, commit, log, show, diff, branch,
-checkout, ls-files, ls-tree, cat-file.
+checkout, ls-files, ls-tree, cat-file; plus archive/unarchive to move a tree
+in and out as a single file.
 
-Style: pure functions over plain data (Files = {path: value}); the IO lives
-in small functions at the edges (read_*/write_*/save_*/load_*), and each
-command composes them and returns its output as a string.
+Style: pure functions over plain data (Files = {path: value}, trees =
+Stores); the IO lives in small functions at the edges (read_*/write_*/
+save_*/load_*), and each command composes them and returns its output.
 
 Requires Python 3.10+.
 """
@@ -24,24 +29,26 @@ Requires Python 3.10+.
 import argparse
 import difflib
 import getpass
-import json
 import os
 import sys
 import time
 from dataclasses import dataclass
 from fnmatch import fnmatch
-from functools import lru_cache, partial
+from functools import reduce
 from itertools import groupby
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
-from objects import Object, Objects, canonical, decode_store, encode_store, make_commit, object_id
-from store import Store, dict_to_store, format_json, show, store_to_dict, union
+from objects import (
+    MissingObject, export_archive, import_archive, load_store, read_object, save_object,
+    save_store,
+)
+from store import Object, Store, format_json, show, to_store, union
 
 FF_DIR = ".ff"
 DEFAULT_BRANCH = "main"
 ALWAYS_IGNORED = (FF_DIR, ".git", "__pycache__", ".DS_Store")
-MISSING = object()
+EMPTY_TREE = to_store({}, mode="sharded")
 
 Files = dict[str, Any]  # repo-relative posix path -> file value
 
@@ -51,7 +58,7 @@ class FFError(Exception):
 
 
 # ===================================================================
-# Pure: file values, trees, comparisons, formatting
+# Pure: file values and trees
 # ===================================================================
 
 def decode_file(data: bytes) -> Any:
@@ -96,11 +103,66 @@ def flatten(tree: Mapping, prefix: str = "") -> Files:
 
 
 def tree_store(files: Files) -> Store:
-    return dict_to_store(nest(files), mode="sharded")
+    return to_store(nest(files), mode="sharded")
 
 
-def store_files(store: Store) -> Files:
-    return flatten(store_to_dict(store))
+def store_files(tree: Store) -> Files:
+    return flatten(tree.value())
+
+
+def is_dir(shape: Any) -> bool:
+    """Directories are dict Stores; files are list Stores (text) or leaves (binary)."""
+    return isinstance(shape, Store) and shape.kind is dict
+
+
+def tree_paths(tree: Store, prefix: str = "") -> list[str]:
+    """Every file path in a tree, without reading any file."""
+    return [
+        path
+        for name, shape in tree.structure.items()
+        for path in (tree_paths(shape, f"{prefix}{name}/") if is_dir(shape) else [prefix + name])
+    ]
+
+
+def lookup(tree: Store, path: str) -> Any:
+    """A file's value by path, or None. Only that file is read."""
+    *dirs, name = path_parts(path)
+    folder = reduce(lambda s, d: s.structure.get(d) if is_dir(s) else None, dirs, tree)
+    return folder[name] if is_dir(folder) and name in folder.structure else None
+
+
+# ===================================================================
+# Pure: comparing trees by id
+# ===================================================================
+
+def tree_changes(old: Store, new: Store, prefix: str = "") -> dict[str, str]:
+    """path -> "new file" | "modified" | "deleted". Equal subtrees are skipped by id."""
+    if old.id == new.id:
+        return {}
+    names = [*old.structure, *(n for n in new.structure if n not in old.structure)]
+    return union(entry_changes(old.structure.get(n), new.structure.get(n), prefix + n) for n in names)
+
+
+def entry_changes(a: Any, b: Any, path: str) -> dict[str, str]:
+    if a is not None and b is not None and a.id == b.id:
+        return {}
+    as_dir = lambda s: s if is_dir(s) else EMPTY_TREE
+    as_file = lambda s: None if s is None or is_dir(s) else s
+    return {**file_change(as_file(a), as_file(b), path), **tree_changes(as_dir(a), as_dir(b), path + "/")}
+
+
+def file_change(a: Any, b: Any, path: str) -> dict[str, str]:
+    if a is None and b is None:
+        return {}
+    if a is None:
+        return {path: "new file"}
+    if b is None:
+        return {path: "deleted"}
+    return {path: "modified"} if a.id != b.id else {}
+
+
+def changes(old: Store, new: Store) -> dict[str, str]:
+    return dict(sorted(tree_changes(old, new).items(), key=lambda kv: path_parts(kv[0])))
 
 
 def under(prefix: str, path: str) -> bool:
@@ -111,22 +173,18 @@ def select(files: Files, prefixes: list[str]) -> Files:
     return {p: v for p, v in files.items() if any(under(pre, p) for pre in prefixes)}
 
 
-def tracked(index: Files, files: Files) -> Files:
-    """Only the files the index knows about."""
-    return {p: v for p, v in files.items() if p in index}
+def tracked(paths, files: Files) -> Files:
+    """Only the files whose paths are in `paths`."""
+    return {p: v for p, v in files.items() if p in paths}
 
 
 def without(files: Files, paths) -> Files:
     return {p: v for p, v in files.items() if p not in paths}
 
 
-def changes(old: Files, new: Files) -> dict[str, str]:
-    """path -> "new file" | "modified" | "deleted", for paths that differ."""
-    def kind(path: str) -> str:
-        return "new file" if path not in old else "deleted" if path not in new else "modified"
-
-    paths = sorted(old.keys() | new.keys(), key=path_parts)
-    return {p: kind(p) for p in paths if old.get(p, MISSING) != new.get(p, MISSING)}
+def stage(index: Files, work: Files, gone: set[str]) -> Files:
+    """New index: work files added or updated, `gone` paths removed."""
+    return without({**index, **work}, gone)
 
 
 @dataclass(frozen=True)
@@ -140,13 +198,18 @@ class Status:
         return bool(self.staged or self.unstaged)
 
 
-def status_of(head: Files, index: Files, work: Files) -> Status:
+def status_of(head: Store, index: Store, work: Files) -> Status:
+    paths = set(tree_paths(index))
     return Status(
         staged=changes(head, index),
-        unstaged=changes(index, tracked(index, work)),
-        untracked=sorted(work.keys() - index.keys(), key=path_parts),
+        unstaged=changes(index, tree_store(tracked(paths, work))),
+        untracked=sorted(work.keys() - paths, key=path_parts),
     )
 
+
+# ===================================================================
+# Pure: formatting
+# ===================================================================
 
 def format_status(branch: str | None, head: str | None, status: Status) -> str:
     def section(title: str, items: dict[str, str]) -> list[str]:
@@ -183,16 +246,17 @@ def diff_file(path: str, old: Any, new: Any) -> str:
     )
 
 
-def diff_files(old: Files, new: Files) -> str:
-    return "".join(diff_file(p, old.get(p), new.get(p)) for p in changes(old, new)).rstrip("\n")
-
-
-def format_date(timestamp: int) -> str:
-    return time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(timestamp))
+def diff_trees(old: Store, new: Store) -> str:
+    """Unified diff of the files whose ids differ; only those files are read."""
+    return "".join(diff_file(p, lookup(old, p), lookup(new, p)) for p in changes(old, new)).rstrip("\n")
 
 
 def summary(commit: Object) -> str:
     return next(iter(commit["message"].splitlines()), "")
+
+
+def format_date(timestamp: int) -> str:
+    return time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(timestamp))
 
 
 def format_commit(cid: str, commit: Object, oneline: bool = False) -> str:
@@ -202,12 +266,27 @@ def format_commit(cid: str, commit: Object, oneline: bool = False) -> str:
     return f"commit {cid}\nAuthor: {commit['author']}\nDate:   {format_date(commit['timestamp'])}\n\n{body}\n"
 
 
+def make_commit(tree: str, parents: list[str], message: str, author: str, timestamp: int) -> Object:
+    return {
+        "type": "commit",
+        "tree": tree,
+        "parents": parents,
+        "message": message,
+        "author": author,
+        "timestamp": timestamp,
+    }
+
+
 # ===================================================================
-# IO: paths, objects, refs, working tree
+# IO: repository, objects, refs
 # ===================================================================
 
 def ff_path(root: Path, *parts: str) -> Path:
     return root.joinpath(FF_DIR, *parts)
+
+
+def objdir(root: Path) -> Path:
+    return ff_path(root, "objects")
 
 
 def find_root(start: Path) -> Path:
@@ -226,63 +305,30 @@ def write_text(path: Path, text: str) -> None:
     path.write_text(text + "\n")
 
 
-# --- objects ---
-def object_path(root: Path, oid: str) -> Path:
-    return ff_path(root, "objects", oid[:2], oid[2:])
-
-
-def write_object(root: Path, oid: str, obj: Object) -> None:
-    path = object_path(root, oid)
-    if not path.exists():  # content-addressed: same id, same bytes
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(canonical(obj))
-
-
-def write_objects(root: Path, objects: Objects) -> None:
-    for oid, obj in objects.items():
-        write_object(root, oid, obj)
-
-
-def read_object(root: Path, oid: str) -> Object:
-    path = object_path(root, oid)
-    if not path.is_file():
-        raise FFError(f"no such object: {oid}")
-    return json.loads(path.read_bytes())
-
-
-def save_object(root: Path, obj: Object) -> str:
-    oid = object_id(obj)
-    write_object(root, oid, obj)
-    return oid
-
-
-def save_store(root: Path, store: Store) -> str:
-    oid, objects = encode_store(store)
-    write_objects(root, objects)
-    return oid
-
-
-def load_store(root: Path, oid: str) -> Store:
-    return decode_store(lru_cache(maxsize=None)(partial(read_object, root)), oid)
-
-
-def save_tree(root: Path, files: Files) -> str:
-    return save_store(root, tree_store(files))
-
-
-def load_tree(root: Path, tree: str | None) -> Files:
-    return store_files(load_store(root, tree)) if tree else {}
+def get_object(root: Path, oid: str) -> Object:
+    try:
+        return read_object(objdir(root), oid)
+    except MissingObject:
+        raise FFError(f"no such object: {oid}") from None
 
 
 def expand_id(root: Path, prefix: str) -> str | None:
     """A full object id from an unambiguous prefix (4+ hex chars)."""
     if len(prefix) < 4 or not all(c in "0123456789abcdef" for c in prefix):
         return None
-    folder = ff_path(root, "objects", prefix[:2])
+    folder = objdir(root) / prefix[:2]
     matches = [prefix[:2] + p.name for p in folder.glob(prefix[2:] + "*")] if folder.is_dir() else []
     if len(matches) > 1:
         raise FFError(f"ambiguous object id: {prefix}")
     return matches[0] if matches else None
+
+
+def save_tree(root: Path, files: Files) -> str:
+    return save_store(objdir(root), tree_store(files))
+
+
+def load_tree(root: Path, tree: str | None) -> Store:
+    return load_store(objdir(root), tree) if tree else EMPTY_TREE
 
 
 # --- refs ---
@@ -316,7 +362,7 @@ def point_head(root: Path, branch: str | None, cid: str) -> None:
 
 
 def read_commit(root: Path, cid: str) -> Object:
-    obj = read_object(root, cid)
+    obj = get_object(root, cid)
     if obj["type"] != "commit":
         raise FFError(f"{cid[:7]} is a {obj['type']}, not a commit")
     return obj
@@ -346,17 +392,29 @@ def resolve(root: Path, rev: str) -> str:
     return walked[steps]
 
 
-def commit_files(root: Path, cid: str | None) -> Files:
-    return load_tree(root, read_commit(root, cid)["tree"]) if cid else {}
+def tree_of(root: Path, rev: str) -> str:
+    """The tree id of a commit revision, or `rev` itself if it names a tree."""
+    oid = expand_id(root, rev)
+    if oid and get_object(root, oid)["type"] == "store":
+        return oid
+    return read_commit(root, resolve(root, rev))["tree"]
+
+
+def commit_tree(root: Path, cid: str | None) -> Store:
+    return load_tree(root, read_commit(root, cid)["tree"]) if cid else EMPTY_TREE
 
 
 # --- index ---
-def index_tree(root: Path) -> str | None:
+def index_id(root: Path) -> str | None:
     return read_text(ff_path(root, "index"))
 
 
+def index_tree(root: Path) -> Store:
+    return load_tree(root, index_id(root))
+
+
 def index_files(root: Path) -> Files:
-    return load_tree(root, index_tree(root))
+    return store_files(index_tree(root))
 
 
 def write_index(root: Path, files: Files) -> str:
@@ -424,7 +482,7 @@ def author() -> str:
 
 
 def current_status(root: Path) -> Status:
-    return status_of(commit_files(root, head_commit(root)), index_files(root), work_files(root))
+    return status_of(commit_tree(root, head_commit(root)), index_tree(root), work_files(root))
 
 
 # ===================================================================
@@ -435,15 +493,10 @@ def cmd_init(cwd: Path, args) -> str:
     root = (cwd / args.directory).resolve()
     if ff_path(root).exists():
         raise FFError(f"{ff_path(root)} already exists")
-    ff_path(root, "objects").mkdir(parents=True)
+    objdir(root).mkdir(parents=True)
     ff_path(root, "refs", "heads").mkdir(parents=True)
     point_head(root, DEFAULT_BRANCH, "")
     return f"Initialized empty ff repository in {ff_path(root)}"
-
-
-def stage(index: Files, work: Files, gone: set[str]) -> Files:
-    """New index: work files added or updated, `gone` paths removed."""
-    return without({**index, **work}, gone)
 
 
 def cmd_add(root: Path, cwd: Path, args) -> str:
@@ -473,15 +526,14 @@ def cmd_status(root: Path, cwd: Path, args) -> str:
 
 def cmd_commit(root: Path, cwd: Path, args) -> str:
     if args.all:
-        index = index_files(root)
-        work = work_files(root)
+        index, work = index_files(root), work_files(root)
         write_index(root, stage(index, tracked(index, work), index.keys() - work.keys()))
     parent = head_commit(root)
-    tree = index_tree(root) or save_tree(root, {})
-    if (read_commit(root, parent)["tree"] if parent else save_tree(root, {})) == tree:
+    tree = index_id(root) or save_store(objdir(root), EMPTY_TREE)
+    if (read_commit(root, parent)["tree"] if parent else EMPTY_TREE.id) == tree:
         return "nothing to commit, working tree clean"
     commit = make_commit(tree, [parent] if parent else [], args.message, author(), int(time.time()))
-    cid = save_object(root, commit)
+    cid = save_object(objdir(root), commit)
     move_head(root, cid)
     root_note = "" if parent else " (root-commit)"
     return f"[{current_branch(root) or 'detached HEAD'}{root_note} {cid[:7]}] {summary(commit)}"
@@ -499,22 +551,21 @@ def cmd_show(root: Path, cwd: Path, args) -> str:
     cid = resolve(root, args.rev)
     commit = read_commit(root, cid)
     parent = commit["parents"][0] if commit["parents"] else None
-    return format_commit(cid, commit) + "\n" + diff_files(commit_files(root, parent), commit_files(root, cid))
+    return format_commit(cid, commit) + "\n" + diff_trees(commit_tree(root, parent), commit_tree(root, cid))
 
 
 def cmd_diff(root: Path, cwd: Path, args) -> str:
     """No revs: index vs work. --staged: HEAD vs index. One rev: rev vs work. Two: rev vs rev."""
-    index = index_files(root)
     if args.staged:
-        old, new = commit_files(root, head_commit(root)), index
-    elif len(args.revs) == 2:
-        old, new = (commit_files(root, resolve(root, r)) for r in args.revs)
-    elif len(args.revs) == 1:
-        old = commit_files(root, resolve(root, args.revs[0]))
-        new = {p: v for p, v in work_files(root).items() if p in index or p in old}
-    else:
-        old, new = index, tracked(index, work_files(root))
-    return diff_files(old, new)
+        return diff_trees(commit_tree(root, head_commit(root)), index_tree(root))
+    if len(args.revs) == 2:
+        return diff_trees(*(commit_tree(root, resolve(root, r)) for r in args.revs))
+    index = index_tree(root)
+    if len(args.revs) == 1:
+        old = commit_tree(root, resolve(root, args.revs[0]))
+        paths = {*tree_paths(index), *tree_paths(old)}
+        return diff_trees(old, tree_store(tracked(paths, work_files(root))))
+    return diff_trees(index, tree_store(tracked(set(tree_paths(index)), work_files(root))))
 
 
 def cmd_branch(root: Path, cwd: Path, args) -> str:
@@ -550,34 +601,49 @@ def cmd_checkout(root: Path, cwd: Path, args) -> str:
     if not target:
         raise FFError("checkout needs a branch or commit")
     cid = resolve(root, target)
-    files = commit_files(root, cid)
-    clobbered = [p for p in status.untracked if p in files]
+    new = commit_tree(root, cid)
+    clobbered = sorted(set(status.untracked) & set(tree_paths(new)))
     if clobbered:
         raise FFError("untracked files would be overwritten by checkout: " + ", ".join(clobbered))
-    current = index_files(root)
-    remove_work(root, current.keys() - files.keys())
-    write_work(root, {p: v for p, v in files.items() if current.get(p, MISSING) != v})
-    write_text(ff_path(root, "index"), read_commit(root, cid)["tree"])
+    delta = changes(index_tree(root), new)  # clean, so index == working tree
+    remove_work(root, [p for p, kind in delta.items() if kind == "deleted"])
+    write_work(root, {p: lookup(new, p) for p, kind in delta.items() if kind != "deleted"})
+    write_text(ff_path(root, "index"), new.id)
     branch = target if branch_path(root, target).is_file() else None
     point_head(root, branch, cid)
     return f"Switched to branch '{branch}'" if branch else f"HEAD is now at {format_commit(cid, read_commit(root, cid), True)}"
 
 
 def cmd_ls_files(root: Path, cwd: Path, args) -> str:
-    return "\n".join(index_files(root))
+    return "\n".join(tree_paths(index_tree(root)))
 
 
 def cmd_ls_tree(root: Path, cwd: Path, args) -> str:
-    tree = index_tree(root) if args.rev is None else read_commit(root, resolve(root, args.rev))["tree"]
+    tree = index_id(root) if args.rev is None else tree_of(root, args.rev)
     if tree is None:
         raise FFError("nothing staged or committed yet")
-    return show(load_store(root, tree), values=args.values, references=args.refs)
+    return show(load_tree(root, tree), values=args.values, references=args.refs)
 
 
 def cmd_cat_file(root: Path, cwd: Path, args) -> str:
     oid = expand_id(root, args.object) or resolve(root, args.object)
-    obj = read_object(root, oid)
+    obj = get_object(root, oid)
     return obj["type"] if args.t else format_json(obj)
+
+
+def cmd_archive(root: Path, cwd: Path, args) -> str:
+    tree = tree_of(root, args.rev)
+    out = cwd / args.output
+    export_archive(objdir(root), tree, out, indent=2 if args.pretty else None)
+    return f"wrote tree {tree[:7]} to {args.output}"
+
+
+def cmd_unarchive(root: Path, cwd: Path, args) -> str:
+    try:
+        tree = import_archive(objdir(root), cwd / args.file)
+    except ValueError as e:
+        raise FFError(str(e)) from None
+    return tree
 
 
 # ===================================================================
@@ -620,12 +686,17 @@ def build_parser() -> argparse.ArgumentParser:
     checkout.add_argument("-b", metavar="new_branch", help="create and switch to a branch")
     command("ls-files", cmd_ls_files, "list tracked files")
     ls_tree = command("ls-tree", cmd_ls_tree, "draw a tree's store (index by default)")
-    ls_tree.add_argument("rev", nargs="?")
+    ls_tree.add_argument("rev", nargs="?", help="commit revision or tree id")
     ls_tree.add_argument("--values", action="store_true", help="show line contents")
     ls_tree.add_argument("--refs", action="store_true", help="show reference tables")
     cat = command("cat-file", cmd_cat_file, "print an object")
     cat.add_argument("object")
     cat.add_argument("-t", action="store_true", help="print only the object's type")
+    arch = command("archive", cmd_archive, "write a tree and all its objects to one file")
+    arch.add_argument("rev", nargs="?", default="HEAD", help="commit revision or tree id")
+    arch.add_argument("-o", "--output", required=True, help="file to write (.gz to compress)")
+    arch.add_argument("--pretty", action="store_true", help="indent the JSON")
+    command("unarchive", cmd_unarchive, "import an archive's objects; prints its tree id").add_argument("file")
     return parser
 
 

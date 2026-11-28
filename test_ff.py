@@ -1,57 +1,11 @@
 import tempfile
 import unittest
-from dataclasses import dataclass
 from pathlib import Path
 
 from ff import (
-    FFError, changes, decode_file, encode_file, flatten, nest, run, status_of,
-    store_files, tree_store,
+    FFError, changes, decode_file, encode_file, flatten, lookup, nest, run, status_of,
+    store_files, tree_paths, tree_store,
 )
-from gen_data import generate
-from objects import decode_store, encode_store
-from store import dict_to_store
-
-
-@dataclass
-class Point:
-    x: int
-    y: int
-
-
-def round_trip(store):
-    root, objects = encode_store(store)
-    return decode_store(objects.__getitem__, root), objects
-
-
-class ObjectTests(unittest.TestCase):
-    def test_stores_round_trip_in_both_modes(self):
-        data = {
-            "scalars": [1, 1.0, True, None, "1", b"\x00\xff"],
-            "nested": {"a": {"b": [{"c": 3}]}, "order": {"z": 1, "a": 2}},
-            "point": Point(1, 2),
-        }
-        for mode in ("unified", "sharded"):
-            with self.subTest(mode=mode):
-                store = dict_to_store(data, mode=mode)
-                back, _ = round_trip(store)
-                self.assertEqual(back, store)
-                self.assertEqual(list(back["nested"]["order"]), ["z", "a"])  # order kept
-
-    def test_generated_data_round_trips(self):
-        store = dict_to_store(generate(width=3, depth=3), mode="sharded")
-        self.assertEqual(round_trip(store)[0], store)
-
-    def test_identical_subtrees_share_objects(self):
-        same = {"x": [1, 2, 3]}
-        root_a, objects = encode_store(dict_to_store({"a": same, "b": same}, mode="sharded"))
-        root_b, _ = encode_store(dict_to_store({"b": same, "a": same}, mode="sharded"))
-        self.assertNotEqual(root_a, root_b)  # entry order is part of the content
-        # store + 2 identical shards (1 object) + list node + 3 leaves
-        self.assertEqual(len(objects), 1 + 1 + 1 + 3)
-
-    def test_unsupported_leaves_are_rejected(self):
-        with self.assertRaises(TypeError):
-            encode_store(dict_to_store({"s": {1, 2}}))
 
 
 class PureTests(unittest.TestCase):
@@ -69,20 +23,38 @@ class PureTests(unittest.TestCase):
         self.assertEqual(flatten(tree), files)
         self.assertEqual(store_files(tree_store(files)), files)
 
-    def test_directories_become_shards(self):
-        store = tree_store({"src/lib/a.py": ["x\n"], "top.txt": ["y\n"]})
-        self.assertEqual(set(store.shards()), {"src"})
+    def test_directories_and_files_become_shards(self):
+        store = tree_store({"src/lib/a.py": ["x\n"], "top.txt": ["y\n"], "img": b"\x89"})
+        self.assertEqual(set(store.shards()), {"src", "top.txt"})  # binary stays a leaf
+        self.assertIs(store.structure["src"].kind, dict)  # directory
+        self.assertIs(store.structure["top.txt"].kind, list)  # file: list of lines
         self.assertEqual(set(store.structure["src"].shards()), {"lib"})
 
+    def test_tree_paths_and_lookup_read_by_path(self):
+        tree = tree_store({"a/b/c.txt": ["x\n"], "a/d.bin": b"\x00", "e": []})
+        self.assertEqual(tree_paths(tree), ["a/b/c.txt", "a/d.bin", "e"])
+        self.assertEqual(lookup(tree, "a/b/c.txt"), ["x\n"])
+        self.assertEqual(lookup(tree, "a/d.bin"), b"\x00")
+        self.assertEqual(lookup(tree, "e"), [])
+        self.assertIsNone(lookup(tree, "a/missing"))
+        self.assertIsNone(lookup(tree, "e/not-a-dir"))
+
     def test_changes_and_status(self):
-        head = {"a": ["1"], "b": ["2"]}
-        index = {"a": ["1"], "b": ["2!"], "c": ["3"]}
+        head = tree_store({"a": ["1"], "b": ["2"]})
+        index = tree_store({"a": ["1"], "b": ["2!"], "c": ["3"]})
         work = {"a": ["1!"], "c": ["3"], "d": ["4"]}
         self.assertEqual(changes(head, index), {"b": "modified", "c": "new file"})
         status = status_of(head, index, work)
         self.assertEqual(status.staged, {"b": "modified", "c": "new file"})
         self.assertEqual(status.unstaged, {"a": "modified", "b": "deleted"})
         self.assertEqual(status.untracked, ["d"])
+
+    def test_changes_skip_equal_directories_and_handle_file_dir_swaps(self):
+        big = {f"lib/f{i}.txt": [f"{i}\n"] for i in range(50)}
+        old = tree_store({**big, "x": ["file\n"]})
+        new = tree_store({**big, "x/inner.txt": ["now a dir\n"]})
+        self.assertEqual(old.structure["lib"].id, new.structure["lib"].id)  # skipped by id
+        self.assertEqual(changes(old, new), {"x": "deleted", "x/inner.txt": "new file"})
 
 
 class CommandTests(unittest.TestCase):
