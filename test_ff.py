@@ -3,9 +3,10 @@ import unittest
 from pathlib import Path
 
 from ff import (
-    FFError, changes, decode_file, encode_file, flatten, lookup, nest, run, status_of,
-    store_files, tree_paths, tree_store,
+    FFError, changes, decode_file, encode_file, flatten, format_for, lookup, nest, parse_rules,
+    run, status_of, store_files, tree_paths, tree_store,
 )
+from formats import Parsed
 
 
 class PureTests(unittest.TestCase):
@@ -55,6 +56,23 @@ class PureTests(unittest.TestCase):
         new = tree_store({**big, "x/inner.txt": ["now a dir\n"]})
         self.assertEqual(old.structure["lib"].id, new.structure["lib"].id)  # skipped by id
         self.assertEqual(changes(old, new), {"x": "deleted", "x/inner.txt": "new file"})
+
+    def test_parsed_files_are_marked_apart_from_directories(self):
+        conf = decode_file(b'{"a": {"b": 1}}', "json")
+        tree = tree_store({"conf.json": conf, "conf/a/b": ["1"]})
+        self.assertEqual(tree_paths(tree), ["conf/a/b", "conf.json"])
+        self.assertEqual(lookup(tree, "conf.json"), conf)
+        self.assertIsNone(lookup(tree, "conf.json/a"))  # not a directory
+        self.assertEqual(store_files(tree), {"conf.json": conf, "conf/a/b": ["1"]})
+
+    def test_format_rules(self):
+        rules = parse_rules("# formats\nlegacy/*.json text\n*.data json  # comment\n")
+        self.assertEqual(format_for(rules, "a.json"), "json")
+        self.assertEqual(format_for(rules, "legacy/old.json"), "text")
+        self.assertEqual(format_for(rules, "x/y.data"), "json")
+        self.assertEqual(format_for((), "notes.txt"), "text")
+        with self.assertRaisesRegex(FFError, "unknown format 'yaml'"):
+            parse_rules("*.yml yaml")
 
 
 class CommandTests(unittest.TestCase):
@@ -168,6 +186,33 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.ff("cat-file", "-t", "HEAD"), "commit")
         self.assertIn("Store[sharded]", self.ff("ls-tree", "HEAD"))
         self.assertIn('"type": "commit"', self.ff("cat-file", "main"))
+
+    def test_structured_files(self):
+        conf = '{\n  "server": {\n    "port": 80\n  },\n  "tags": [\n    "x"\n  ]\n}\n'
+        self.write("conf.json", conf)
+        self.write("odd.json", '{ "a" :1}\n')
+        self.write("parts.csv", "name,qty\nbolt,3\n")
+        self.ff("add", ".")
+        self.assertEqual(self.ff("ls-files", "-f"), "json    conf.json\ntext    odd.json\ncsv     parts.csv")
+        self.ff("commit", "-m", "one")
+
+        self.write("conf.json", conf.replace("80", "8080"))
+        self.write("parts.csv", "name,qty\nbolt,4\n")
+        diff = self.ff("diff")
+        self.assertIn("@@ json @@\n~ server.port: 80 -> 8080", diff)
+        self.assertIn("@@ csv @@\n~ [1][1]: '3' -> '4'", diff)
+        self.ff("commit", "-am", "two")
+        self.ff("checkout", "HEAD~1")
+        self.assertEqual(self.read("conf.json"), conf)  # byte-for-byte
+
+    def test_ffformats_override(self):
+        self.write("a.json", '{"a": 1}')
+        self.write(".ffformats", "*.json text\n")
+        self.ff("add", ".")
+        self.assertIn("text    a.json", self.ff("ls-files", "-f"))
+        self.ff("commit", "-m", "c")
+        self.write(".ffformats", "")  # same bytes, different value: shows as modified
+        self.assertIn("modified:   a.json", self.ff("status"))
 
     def test_errors(self):
         with self.assertRaisesRegex(FFError, "does not have any commits"):

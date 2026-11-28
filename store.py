@@ -502,6 +502,11 @@ def diff(a: Store, b: Store) -> list[Change]:
     return list(diff_shapes(a, a.content, b, b.content, ()))
 
 
+def diff_values(a: Any, b: Any) -> list[Change]:
+    """diff() for any two values (scalars, containers, dataclasses)."""
+    return list(diff_shapes(*split(a, "sharded"), *split(b, "sharded"), ()))
+
+
 def diff_shapes(a: Any, ca: Content, b: Any, cb: Content, path: tuple) -> Iterator[Change]:
     if a.id == b.id:
         return

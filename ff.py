@@ -1,7 +1,12 @@
 """ff: version control built on Store.
 
-The working tree is read into a sharded Store: text files become lists of
-lines, binary files stay bytes, and directories become nested dicts. In
+The working tree is read into a sharded Store: directories become nested
+dicts, and each file is decoded by its format (formats.py): structured files
+(.json, .csv, ...) are parsed into a Parsed value, which marks them apart
+from directories; other text becomes a list of lines; the rest stays bytes.
+Parsing only sticks if it reproduces the exact bytes, so nothing is lost.
+Formats come from the file extension, overridden by `.ffformats` lines of
+`<pattern> <format>` (last match wins), e.g. `legacy/*.json text`. In
 sharded mode every directory and every file is its own Store with its own
 id (like git's trees and blobs), and every line is a leaf. Stores are
 written to .ff/objects as loose content-addressed objects (objects.py), so
@@ -39,11 +44,26 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
+import formats
 from objects import (
-    MissingObject, export_archive, import_archive, load_store, read_object, save_object,
+    MissingObject,
+    export_archive,
+    import_archive,
+    load_store,
+    read_object,
+    save_object,
     save_store,
 )
-from store import Object, Store, format_json, show, to_store, union
+from store import (
+    Object,
+    Store,
+    diff_values,
+    format_changes,
+    format_json,
+    show,
+    to_store,
+    union,
+)
 
 FF_DIR = ".ff"
 DEFAULT_BRANCH = "main"
@@ -61,16 +81,39 @@ class FFError(Exception):
 # Pure: file values and trees
 # ===================================================================
 
-def decode_file(data: bytes) -> Any:
-    """Text becomes a list of lines (line endings kept, so it's lossless)."""
-    try:
-        return data.decode("utf-8").splitlines(keepends=True)
-    except UnicodeDecodeError:
-        return data
+Rules = tuple[tuple[str, str], ...]  # (.ffformats pattern, format)
+
+
+def decode_file(data: bytes, fmt: str = "text") -> Any:
+    """Parsed, else a list of lines (line endings kept), else bytes."""
+    return formats.decode(data, fmt)
 
 
 def encode_file(value: Any) -> bytes:
-    return value if isinstance(value, bytes) else "".join(value).encode("utf-8")
+    return formats.encode(value)
+
+
+def matches(pattern: str, path: str) -> bool:
+    return fnmatch(path, pattern) or fnmatch(path_parts(path)[-1], pattern)
+
+
+def format_for(rules: Rules, path: str) -> str:
+    """The last matching .ffformats rule, else the extension's default."""
+    return next(
+        (fmt for pattern, fmt in reversed(rules) if matches(pattern, path)),
+        formats.format_for_extension(path),
+    )
+
+
+def parse_rules(text: str) -> Rules:
+    lines = (line.split("#", 1)[0].split() for line in text.splitlines())
+    rules = tuple((words[0], words[1]) for words in lines if len(words) == 2)
+    unknown = sorted({fmt for _, fmt in rules} - set(formats.FORMATS))
+    if unknown:
+        raise FFError(
+            f".ffformats: unknown format {unknown[0]!r} (known: {', '.join(formats.FORMATS)})"
+        )
+    return rules
 
 
 def path_parts(path: str) -> list[str]:
@@ -82,7 +125,9 @@ def nest(files: Files) -> dict:
     head = lambda item: path_parts(item[0])[0]
     return {
         name: entry(list(group))
-        for name, group in groupby(sorted(files.items(), key=lambda i: path_parts(i[0])), key=head)
+        for name, group in groupby(
+            sorted(files.items(), key=lambda i: path_parts(i[0])), key=head
+        )
     }
 
 
@@ -111,7 +156,8 @@ def store_files(tree: Store) -> Files:
 
 
 def is_dir(shape: Any) -> bool:
-    """Directories are dict Stores; files are list Stores (text) or leaves (binary)."""
+    """Directories are dict Stores; files are list Stores (text), leaves
+    (binary) or Parsed nodes (structured)."""
     return isinstance(shape, Store) and shape.kind is dict
 
 
@@ -120,7 +166,9 @@ def tree_paths(tree: Store, prefix: str = "") -> list[str]:
     return [
         path
         for name, shape in tree.structure.items()
-        for path in (tree_paths(shape, f"{prefix}{name}/") if is_dir(shape) else [prefix + name])
+        for path in (
+            tree_paths(shape, f"{prefix}{name}/") if is_dir(shape) else [prefix + name]
+        )
     ]
 
 
@@ -135,12 +183,16 @@ def lookup(tree: Store, path: str) -> Any:
 # Pure: comparing trees by id
 # ===================================================================
 
+
 def tree_changes(old: Store, new: Store, prefix: str = "") -> dict[str, str]:
     """path -> "new file" | "modified" | "deleted". Equal subtrees are skipped by id."""
     if old.id == new.id:
         return {}
     names = [*old.structure, *(n for n in new.structure if n not in old.structure)]
-    return union(entry_changes(old.structure.get(n), new.structure.get(n), prefix + n) for n in names)
+    return union(
+        entry_changes(old.structure.get(n), new.structure.get(n), prefix + n)
+        for n in names
+    )
 
 
 def entry_changes(a: Any, b: Any, path: str) -> dict[str, str]:
@@ -148,7 +200,10 @@ def entry_changes(a: Any, b: Any, path: str) -> dict[str, str]:
         return {}
     as_dir = lambda s: s if is_dir(s) else EMPTY_TREE
     as_file = lambda s: None if s is None or is_dir(s) else s
-    return {**file_change(as_file(a), as_file(b), path), **tree_changes(as_dir(a), as_dir(b), path + "/")}
+    return {
+        **file_change(as_file(a), as_file(b), path),
+        **tree_changes(as_dir(a), as_dir(b), path + "/"),
+    }
 
 
 def file_change(a: Any, b: Any, path: str) -> dict[str, str]:
@@ -162,7 +217,9 @@ def file_change(a: Any, b: Any, path: str) -> dict[str, str]:
 
 
 def changes(old: Store, new: Store) -> dict[str, str]:
-    return dict(sorted(tree_changes(old, new).items(), key=lambda kv: path_parts(kv[0])))
+    return dict(
+        sorted(tree_changes(old, new).items(), key=lambda kv: path_parts(kv[0]))
+    )
 
 
 def under(prefix: str, path: str) -> bool:
@@ -211,9 +268,14 @@ def status_of(head: Store, index: Store, work: Files) -> Status:
 # Pure: formatting
 # ===================================================================
 
+
 def format_status(branch: str | None, head: str | None, status: Status) -> str:
     def section(title: str, items: dict[str, str]) -> list[str]:
-        return [title, *(f"\t{kind + ':':<12}{path}" for path, kind in items.items()), ""] if items else []
+        return (
+            [title, *(f"\t{kind + ':':<12}{path}" for path, kind in items.items()), ""]
+            if items
+            else []
+        )
 
     where = f"On branch {branch}" if branch else f"HEAD detached at {head[:7]}"
     lines = [
@@ -222,20 +284,48 @@ def format_status(branch: str | None, head: str | None, status: Status) -> str:
         "",
         *section("Changes to be committed:", status.staged),
         *section("Changes not staged for commit:", status.unstaged),
-        *(["Untracked files:", *(f"\t{p}" for p in status.untracked), ""] if status.untracked else []),
+        *(
+            ["Untracked files:", *(f"\t{p}" for p in status.untracked), ""]
+            if status.untracked
+            else []
+        ),
     ]
     clean = not (status.dirty or status.untracked)
-    return "\n".join(lines + (["nothing to commit, working tree clean"] if clean else [])).rstrip()
+    return "\n".join(
+        lines + (["nothing to commit, working tree clean"] if clean else [])
+    ).rstrip()
 
 
 def text_lines(value: Any) -> list[str]:
     """Lines for display, each ending in a newline."""
-    return [line if line.endswith("\n") else line + "\n" for line in (value or [])]
+    return [
+        line if line.endswith("\n") else line + "\n"
+        for line in (formats.text_of(value) or [])
+    ]
+
+
+def same_format(old: Any, new: Any) -> bool:
+    return (
+        isinstance(old, formats.Parsed)
+        and isinstance(new, formats.Parsed)
+        and old.format == new.format
+    )
+
+
+def diff_parsed(path: str, old: formats.Parsed, new: formats.Parsed) -> str:
+    """A structural diff: one line per changed value, by its path in the data."""
+    style = [f"~ <style>: {old.style} -> {new.style}"] if old.style != new.style else []
+    body = "\n".join(
+        filter(None, [format_changes(diff_values(old.data, new.data)), *style])
+    )
+    return f"--- a/{path}\n+++ b/{path}\n@@ {new.format} @@\n{body}\n"
 
 
 def diff_file(path: str, old: Any, new: Any) -> str:
     if isinstance(old, bytes) or isinstance(new, bytes):
         return f"Binary files a/{path} and b/{path} differ\n"
+    if same_format(old, new):
+        return diff_parsed(path, old, new)
     return "".join(
         difflib.unified_diff(
             text_lines(old),
@@ -248,7 +338,9 @@ def diff_file(path: str, old: Any, new: Any) -> str:
 
 def diff_trees(old: Store, new: Store) -> str:
     """Unified diff of the files whose ids differ; only those files are read."""
-    return "".join(diff_file(p, lookup(old, p), lookup(new, p)) for p in changes(old, new)).rstrip("\n")
+    return "".join(
+        diff_file(p, lookup(old, p), lookup(new, p)) for p in changes(old, new)
+    ).rstrip("\n")
 
 
 def summary(commit: Object) -> str:
@@ -266,7 +358,9 @@ def format_commit(cid: str, commit: Object, oneline: bool = False) -> str:
     return f"commit {cid}\nAuthor: {commit['author']}\nDate:   {format_date(commit['timestamp'])}\n\n{body}\n"
 
 
-def make_commit(tree: str, parents: list[str], message: str, author: str, timestamp: int) -> Object:
+def make_commit(
+    tree: str, parents: list[str], message: str, author: str, timestamp: int
+) -> Object:
     return {
         "type": "commit",
         "tree": tree,
@@ -280,6 +374,7 @@ def make_commit(tree: str, parents: list[str], message: str, author: str, timest
 # ===================================================================
 # IO: repository, objects, refs
 # ===================================================================
+
 
 def ff_path(root: Path, *parts: str) -> Path:
     return root.joinpath(FF_DIR, *parts)
@@ -317,7 +412,11 @@ def expand_id(root: Path, prefix: str) -> str | None:
     if len(prefix) < 4 or not all(c in "0123456789abcdef" for c in prefix):
         return None
     folder = objdir(root) / prefix[:2]
-    matches = [prefix[:2] + p.name for p in folder.glob(prefix[2:] + "*")] if folder.is_dir() else []
+    matches = (
+        [prefix[:2] + p.name for p in folder.glob(prefix[2:] + "*")]
+        if folder.is_dir()
+        else []
+    )
     if len(matches) > 1:
         raise FFError(f"ambiguous object id: {prefix}")
     return matches[0] if matches else None
@@ -338,7 +437,9 @@ def branch_path(root: Path, name: str) -> Path:
 
 def branches(root: Path) -> list[str]:
     heads = ff_path(root, "refs", "heads")
-    return sorted(p.relative_to(heads).as_posix() for p in heads.rglob("*") if p.is_file())
+    return sorted(
+        p.relative_to(heads).as_posix() for p in heads.rglob("*") if p.is_file()
+    )
 
 
 def current_branch(root: Path) -> str | None:
@@ -348,7 +449,9 @@ def current_branch(root: Path) -> str | None:
 
 def head_commit(root: Path) -> str | None:
     head = read_text(ff_path(root, "HEAD")) or ""
-    return read_text(ff_path(root, head[5:])) if head.startswith("ref: ") else head or None
+    return (
+        read_text(ff_path(root, head[5:])) if head.startswith("ref: ") else head or None
+    )
 
 
 def move_head(root: Path, cid: str) -> None:
@@ -380,7 +483,8 @@ def resolve(root: Path, rev: str) -> str:
     """HEAD, a branch, or an id prefix, optionally followed by ~N."""
     base, _, back = rev.partition("~")
     cid = (
-        head_commit(root) if base == "HEAD"
+        head_commit(root)
+        if base == "HEAD"
         else read_text(branch_path(root, base)) or expand_id(root, base)
     )
     if cid is None:
@@ -424,6 +528,10 @@ def write_index(root: Path, files: Files) -> str:
 
 
 # --- working tree ---
+def format_rules(root: Path) -> Rules:
+    return parse_rules(read_text(root / ".ffformats") or "")
+
+
 def ignore_patterns(root: Path) -> tuple[str, ...]:
     text = read_text(root / ".ffignore") or ""
     custom = (line.strip() for line in text.splitlines())
@@ -431,8 +539,10 @@ def ignore_patterns(root: Path) -> tuple[str, ...]:
 
 
 def is_ignored(patterns: tuple[str, ...], path: str) -> bool:
-    return any(fnmatch(path, pat) or any(fnmatch(part, pat) for part in path_parts(path))
-               for pat in patterns)
+    return any(
+        fnmatch(path, pat) or any(fnmatch(part, pat) for part in path_parts(path))
+        for pat in patterns
+    )
 
 
 def walk(root: Path) -> Iterator[str]:
@@ -440,15 +550,23 @@ def walk(root: Path) -> Iterator[str]:
     patterns = ignore_patterns(root)
     for dirpath, dirnames, filenames in os.walk(root):
         here = Path(dirpath).relative_to(root)
-        dirnames[:] = sorted(d for d in dirnames if not is_ignored(patterns, (here / d).as_posix()))
+        dirnames[:] = sorted(
+            d for d in dirnames if not is_ignored(patterns, (here / d).as_posix())
+        )
         yield from (
-            path for path in ((here / f).as_posix() for f in sorted(filenames))
+            path
+            for path in ((here / f).as_posix() for f in sorted(filenames))
             if not is_ignored(patterns, path)
         )
 
 
 def work_files(root: Path, prefixes: tuple[str, ...] | list[str] = ("",)) -> Files:
-    return {p: decode_file((root / p).read_bytes()) for p in walk(root) if any(under(pre, p) for pre in prefixes)}
+    rules = format_rules(root)
+    return {
+        p: decode_file((root / p).read_bytes(), format_for(rules, p))
+        for p in walk(root)
+        if any(under(pre, p) for pre in prefixes)
+    }
 
 
 def write_work(root: Path, files: Files) -> None:
@@ -482,12 +600,15 @@ def author() -> str:
 
 
 def current_status(root: Path) -> Status:
-    return status_of(commit_tree(root, head_commit(root)), index_tree(root), work_files(root))
+    return status_of(
+        commit_tree(root, head_commit(root)), index_tree(root), work_files(root)
+    )
 
 
 # ===================================================================
 # Commands: (root, cwd, args) -> output
 # ===================================================================
+
 
 def cmd_init(cwd: Path, args) -> str:
     root = (cwd / args.directory).resolve()
@@ -527,12 +648,16 @@ def cmd_status(root: Path, cwd: Path, args) -> str:
 def cmd_commit(root: Path, cwd: Path, args) -> str:
     if args.all:
         index, work = index_files(root), work_files(root)
-        write_index(root, stage(index, tracked(index, work), index.keys() - work.keys()))
+        write_index(
+            root, stage(index, tracked(index, work), index.keys() - work.keys())
+        )
     parent = head_commit(root)
     tree = index_id(root) or save_store(objdir(root), EMPTY_TREE)
     if (read_commit(root, parent)["tree"] if parent else EMPTY_TREE.id) == tree:
         return "nothing to commit, working tree clean"
-    commit = make_commit(tree, [parent] if parent else [], args.message, author(), int(time.time()))
+    commit = make_commit(
+        tree, [parent] if parent else [], args.message, author(), int(time.time())
+    )
     cid = save_object(objdir(root), commit)
     move_head(root, cid)
     root_note = "" if parent else " (root-commit)"
@@ -542,16 +667,30 @@ def cmd_commit(root: Path, cwd: Path, args) -> str:
 def cmd_log(root: Path, cwd: Path, args) -> str:
     start = resolve(root, args.rev) if args.rev else head_commit(root)
     if start is None:
-        raise FFError(f"your current branch '{current_branch(root)}' does not have any commits yet")
+        raise FFError(
+            f"your current branch '{current_branch(root)}' does not have any commits yet"
+        )
     commits = list(history(root, start))[: args.n] if args.n else history(root, start)
     return "\n".join(format_commit(cid, c, args.oneline) for cid, c in commits).rstrip()
 
 
 def cmd_show(root: Path, cwd: Path, args) -> str:
     cid = resolve(root, args.rev)
+    obj = get_object(root, cid)
+    if obj["type"] == "commit":
+        return cmd_show_commit(root, cwd, args)
+    return obj
+
+
+def cmd_show_commit(root: Path, cwd: Path, args) -> str:
+    cid = resolve(root, args.rev)
     commit = read_commit(root, cid)
     parent = commit["parents"][0] if commit["parents"] else None
-    return format_commit(cid, commit) + "\n" + diff_trees(commit_tree(root, parent), commit_tree(root, cid))
+    return (
+        format_commit(cid, commit)
+        + "\n"
+        + diff_trees(commit_tree(root, parent), commit_tree(root, cid))
+    )
 
 
 def cmd_diff(root: Path, cwd: Path, args) -> str:
@@ -565,7 +704,9 @@ def cmd_diff(root: Path, cwd: Path, args) -> str:
         old = commit_tree(root, resolve(root, args.revs[0]))
         paths = {*tree_paths(index), *tree_paths(old)}
         return diff_trees(old, tree_store(tracked(paths, work_files(root))))
-    return diff_trees(index, tree_store(tracked(set(tree_paths(index)), work_files(root))))
+    return diff_trees(
+        index, tree_store(tracked(set(tree_paths(index)), work_files(root)))
+    )
 
 
 def cmd_branch(root: Path, cwd: Path, args) -> str:
@@ -587,14 +728,18 @@ def create_branch(root: Path, name: str, start: str) -> None:
     if branch_path(root, name).exists():
         raise FFError(f"a branch named '{name}' already exists")
     if head_commit(root) is None:
-        raise FFError(f"not a valid object name: '{current_branch(root)}' has no commits yet")
+        raise FFError(
+            f"not a valid object name: '{current_branch(root)}' has no commits yet"
+        )
     write_text(branch_path(root, name), resolve(root, start))
 
 
 def cmd_checkout(root: Path, cwd: Path, args) -> str:
     status = current_status(root)
     if status.dirty:
-        raise FFError("your local changes would be overwritten by checkout; commit them first")
+        raise FFError(
+            "your local changes would be overwritten by checkout; commit them first"
+        )
     if args.b:
         create_branch(root, args.b, args.target or "HEAD")
     target = args.b or args.target
@@ -604,18 +749,31 @@ def cmd_checkout(root: Path, cwd: Path, args) -> str:
     new = commit_tree(root, cid)
     clobbered = sorted(set(status.untracked) & set(tree_paths(new)))
     if clobbered:
-        raise FFError("untracked files would be overwritten by checkout: " + ", ".join(clobbered))
+        raise FFError(
+            "untracked files would be overwritten by checkout: " + ", ".join(clobbered)
+        )
     delta = changes(index_tree(root), new)  # clean, so index == working tree
     remove_work(root, [p for p, kind in delta.items() if kind == "deleted"])
-    write_work(root, {p: lookup(new, p) for p, kind in delta.items() if kind != "deleted"})
+    write_work(
+        root, {p: lookup(new, p) for p, kind in delta.items() if kind != "deleted"}
+    )
     write_text(ff_path(root, "index"), new.id)
     branch = target if branch_path(root, target).is_file() else None
     point_head(root, branch, cid)
-    return f"Switched to branch '{branch}'" if branch else f"HEAD is now at {format_commit(cid, read_commit(root, cid), True)}"
+    return (
+        f"Switched to branch '{branch}'"
+        if branch
+        else f"HEAD is now at {format_commit(cid, read_commit(root, cid), True)}"
+    )
 
 
 def cmd_ls_files(root: Path, cwd: Path, args) -> str:
-    return "\n".join(tree_paths(index_tree(root)))
+    tree = index_tree(root)
+    if args.format:
+        return "\n".join(
+            f"{formats.format_of(lookup(tree, p)):<7} {p}" for p in tree_paths(tree)
+        )
+    return "\n".join(tree_paths(tree))
 
 
 def cmd_ls_tree(root: Path, cwd: Path, args) -> str:
@@ -650,8 +808,11 @@ def cmd_unarchive(root: Path, cwd: Path, args) -> str:
 # CLI
 # ===================================================================
 
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="ff", description="Version control built on Store.")
+    parser = argparse.ArgumentParser(
+        prog="ff", description="Version control built on Store."
+    )
     parser.add_argument("-C", metavar="path", help="run as if started in <path>")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -660,7 +821,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.set_defaults(func=func)
         return p
 
-    command("init", cmd_init, "create an empty repository").add_argument("directory", nargs="?", default=".")
+    command("init", cmd_init, "create an empty repository").add_argument(
+        "directory", nargs="?", default="."
+    )
     command("add", cmd_add, "stage file contents").add_argument("paths", nargs="+")
     rm = command("rm", cmd_rm, "remove files from the index (and working tree)")
     rm.add_argument("paths", nargs="+")
@@ -668,12 +831,16 @@ def build_parser() -> argparse.ArgumentParser:
     command("status", cmd_status, "show the working tree status")
     commit = command("commit", cmd_commit, "record staged changes")
     commit.add_argument("-m", "--message", required=True)
-    commit.add_argument("-a", "--all", action="store_true", help="stage tracked changes first")
+    commit.add_argument(
+        "-a", "--all", action="store_true", help="stage tracked changes first"
+    )
     log = command("log", cmd_log, "show commit history")
     log.add_argument("rev", nargs="?")
     log.add_argument("--oneline", action="store_true")
     log.add_argument("-n", type=int, help="limit the number of commits")
-    command("show", cmd_show, "show a commit and its changes").add_argument("rev", nargs="?", default="HEAD")
+    command("show", cmd_show, "show a commit and its changes").add_argument(
+        "rev", nargs="?", default="HEAD"
+    )
     diff = command("diff", cmd_diff, "show changes")
     diff.add_argument("revs", nargs="*")
     diff.add_argument("--staged", "--cached", action="store_true", help="HEAD vs index")
@@ -683,8 +850,13 @@ def build_parser() -> argparse.ArgumentParser:
     branch.add_argument("-d", "--delete", metavar="name")
     checkout = command("checkout", cmd_checkout, "switch branches or commits")
     checkout.add_argument("target", nargs="?")
-    checkout.add_argument("-b", metavar="new_branch", help="create and switch to a branch")
-    command("ls-files", cmd_ls_files, "list tracked files")
+    checkout.add_argument(
+        "-b", metavar="new_branch", help="create and switch to a branch"
+    )
+    ls_files = command("ls-files", cmd_ls_files, "list tracked files")
+    ls_files.add_argument(
+        "-f", "--format", action="store_true", help="show each file's format"
+    )
     ls_tree = command("ls-tree", cmd_ls_tree, "draw a tree's store (index by default)")
     ls_tree.add_argument("rev", nargs="?", help="commit revision or tree id")
     ls_tree.add_argument("--values", action="store_true", help="show line contents")
@@ -692,11 +864,19 @@ def build_parser() -> argparse.ArgumentParser:
     cat = command("cat-file", cmd_cat_file, "print an object")
     cat.add_argument("object")
     cat.add_argument("-t", action="store_true", help="print only the object's type")
-    arch = command("archive", cmd_archive, "write a tree and all its objects to one file")
-    arch.add_argument("rev", nargs="?", default="HEAD", help="commit revision or tree id")
-    arch.add_argument("-o", "--output", required=True, help="file to write (.gz to compress)")
+    arch = command(
+        "archive", cmd_archive, "write a tree and all its objects to one file"
+    )
+    arch.add_argument(
+        "rev", nargs="?", default="HEAD", help="commit revision or tree id"
+    )
+    arch.add_argument(
+        "-o", "--output", required=True, help="file to write (.gz to compress)"
+    )
     arch.add_argument("--pretty", action="store_true", help="indent the JSON")
-    command("unarchive", cmd_unarchive, "import an archive's objects; prints its tree id").add_argument("file")
+    command(
+        "unarchive", cmd_unarchive, "import an archive's objects; prints its tree id"
+    ).add_argument("file")
     return parser
 
 
