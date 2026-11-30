@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ff import (
+from fancy.ff import (
     FFError,
     changes,
     child_id,
@@ -25,7 +25,7 @@ from ff import (
     tree_paths,
     tree_store,
 )
-from formats import Parsed
+from fancy.formats import Parsed
 
 
 class PureTests(unittest.TestCase):
@@ -130,7 +130,7 @@ class DomainPureTests(unittest.TestCase):
     def test_child_id_reads_objects_alone(self):
         store = {"type": "store", "kind": "dict", "entries": [["a", "id1"]]}
         lines = {"type": "store", "kind": "list", "entries": ["id2", "id3"]}
-        node = {"type": "node", "kind": "formats:Parsed", "children": [["data", "id4"]]}
+        node = {"type": "node", "kind": "fancy.formats:Parsed", "children": [["data", "id4"]]}
         self.assertEqual(child_id(store, "a"), "id1")
         self.assertEqual(child_id(lines, "1"), "id3")
         self.assertEqual(child_id(node, "data"), "id4")

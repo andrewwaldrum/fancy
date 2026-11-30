@@ -8,7 +8,7 @@ A file's value is one of:
 
 Parsed is the marker that tells a parsed file apart from a directory: in a
 tree Store a directory is a dict Store, while a Parsed file is a Node of
-kind "formats:Parsed" whose `data` field holds the parsed value (sharded
+kind "fancy.formats:Parsed" whose `data` field holds the parsed value (sharded
 into Stores like everything else, so it diffs down to the leaves).
 
 Parsing is lossless or it doesn't happen: a codec offers candidate styles

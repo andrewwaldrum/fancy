@@ -1,8 +1,8 @@
 import json
 import unittest
 
-from formats import Parsed, decode, encode, format_for_extension, format_of, text_of
-from store import diff_values, format_changes, split, to_store
+from fancy.formats import Parsed, decode, encode, format_for_extension, format_of, text_of
+from fancy.store import diff_values, format_changes, split, to_store
 
 
 class DecodeTests(unittest.TestCase):

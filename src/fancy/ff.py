@@ -70,8 +70,8 @@ from itertools import groupby, islice
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
-import formats
-from objects import (
+from . import formats
+from .objects import (
     MissingObject,
     copy_objects,
     export_archive,
@@ -82,7 +82,7 @@ from objects import (
     save_object,
     save_store,
 )
-from store import (
+from .store import (
     Object,
     Store,
     diff_values,

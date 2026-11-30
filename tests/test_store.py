@@ -2,12 +2,12 @@ import json
 import unittest
 from dataclasses import dataclass
 
-from gen_data import generate, stats
-from store import (
+from fancy.gen_data import generate, stats
+from fancy.store import (
     Change, archive, diff, format_changes, from_objects, leaf_key, to_objects, to_store,
     unarchive,
 )
-from store import Node, Ref, Store, dict_to_store, format_json, show, store_to_dict, store_to_json
+from fancy.store import Node, Ref, Store, dict_to_store, format_json, show, store_to_dict, store_to_json
 
 
 @dataclass
@@ -396,7 +396,7 @@ class SerializationTests(unittest.TestCase):
                     self.assertEqual(back.value(), data)
 
     def test_every_object_is_named_by_its_hash(self):
-        from store import digest
+        from fancy.store import digest
         objects = to_objects(to_store(org_data(), "sharded"))
         self.assertTrue(all(digest(obj) == oid for oid, obj in objects.items()))
 

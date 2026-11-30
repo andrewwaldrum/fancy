@@ -1,17 +1,17 @@
 """Demos for store.py.
 
-    python store_demo.py                         # basic walkthrough
-    python store_demo.py -w 2 -d 2               # generated AST data (see gen_data.py)
-    python store_demo.py -w 2 -d 2 -m sharded    # ... in sharded mode
-    python store_demo.py --json data.json        # any JSON file
-    python store_demo.py -w 1 -d 2 --as-json     # readable JSON instead of the tree
+    python examples/store_demo.py                         # basic walkthrough
+    python examples/store_demo.py -w 2 -d 2               # generated AST data (see fancy.gen_data)
+    python examples/store_demo.py -w 2 -d 2 -m sharded    # ... in sharded mode
+    python examples/store_demo.py --json data.json        # any JSON file
+    python examples/store_demo.py -w 1 -d 2 --as-json     # readable JSON instead of the tree
 """
 
 import argparse
 from dataclasses import dataclass
 
-from gen_data import generate
-from store import dict_to_store, json_to_dict, show, store_to_json
+from fancy.gen_data import generate
+from fancy.store import dict_to_store, json_to_dict, show, store_to_json
 
 
 def basic_demo():

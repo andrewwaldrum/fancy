@@ -4,12 +4,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gen_data import generate
-from objects import (
+from fancy.gen_data import generate
+from fancy.objects import (
     MissingObject, export_archive, has_object, import_archive, load_store, read_archive,
     reachable, save_store, verify_objects, write_archive,
 )
-from store import to_objects, to_store
+from fancy.store import to_objects, to_store
 
 
 def files_in(folder: Path) -> list[Path]:

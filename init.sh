@@ -1,6 +1,6 @@
 #!/bin/bash
+# Source this file (`source init.sh`) so the alias reaches your shell.
+# Or install the package instead: python3.12 -m pip install -e . (gives `ff`).
 
-set -e
-
-alias ff="python3.12 /Users/andrew/Dev/fancy/ff.py"
-export PATH="/Users/andrew/Dev/fancy:$PATH"
+FANCY_ROOT="/Users/andrew/Dev/fancy"
+alias ff="PYTHONPATH=$FANCY_ROOT/src python3.12 -m fancy.ff"

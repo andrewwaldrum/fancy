@@ -17,7 +17,7 @@ from functools import lru_cache, partial
 from pathlib import Path
 from typing import Callable, Iterator
 
-from store import (
+from .store import (
     Object,
     Objects,
     Store,

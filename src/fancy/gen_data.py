@@ -21,13 +21,13 @@ Size grows roughly like width ** depth, so large values of both get big
 fast (-w 10 -d 6 is ~24 MB). Grow one while keeping the other small.
 
 Usage:
-    python gen_data.py -w 3 -d 3             # seed 0, to stdout
-    python gen_data.py -w 1 -d 2 -p          # human-readable (indented) JSON
-    python gen_data.py -w 20 -d 2            # wide and shallow
-    python gen_data.py -w 2 -d 8             # narrow and deep
-    python gen_data.py -w 5 -d 5 -s 42 -o big.json
-    python gen_data.py --source store.py     # AST of an existing file instead
-    python gen_data.py -w 2 -d 2 --positions # keep lineno/col_offset fields
+    python -m fancy.gen_data -w 3 -d 3             # seed 0, to stdout
+    python -m fancy.gen_data -w 1 -d 2 -p          # human-readable (indented) JSON
+    python -m fancy.gen_data -w 20 -d 2            # wide and shallow
+    python -m fancy.gen_data -w 2 -d 8             # narrow and deep
+    python -m fancy.gen_data -w 5 -d 5 -s 42 -o big.json
+    python -m fancy.gen_data --source src/fancy/store.py   # AST of an existing file instead
+    python -m fancy.gen_data -w 2 -d 2 --positions # keep lineno/col_offset fields
 
 Requires Python 3.10+.
 """
@@ -40,7 +40,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from store import format_json
+from .store import format_json
 
 WORDS = [
     "alpha", "beta", "gamma", "delta", "user", "item", "total", "count",
