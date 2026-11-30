@@ -15,11 +15,22 @@ import gzip
 import json
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from store import (
-    Object, Objects, Store, archive, bad_objects, canonical, digest, from_objects,
-    iter_objects, make_archive, object_children, unarchive,
+    Object,
+    Objects,
+    Store,
+    archive,
+    bad_objects,
+    canonical,
+    digest,
+    from_objects,
+    iter_objects,
+    make_archive,
+    object_children,
+    unarchive,
+    value_from_objects,
 )
 
 
@@ -30,6 +41,7 @@ class MissingObject(KeyError):
 # ===================================================================
 # Loose objects
 # ===================================================================
+
 
 def object_path(objdir: Path, oid: str) -> Path:
     return objdir / oid[:2] / oid[2:]
@@ -51,7 +63,9 @@ def write_object(objdir: Path, oid: str, obj: Object) -> None:
     tmp.replace(path)
 
 
-def write_objects(objdir: Path, objects: Iterator[tuple[str, Object]] | Objects) -> None:
+def write_objects(
+    objdir: Path, objects: Iterator[tuple[str, Object]] | Objects
+) -> None:
     """Write (id, object) pairs in the order given (children first)."""
     for oid, obj in objects.items() if isinstance(objects, dict) else objects:
         write_object(objdir, oid, obj)
@@ -72,12 +86,45 @@ def save_object(objdir: Path, obj: Object) -> str:
 
 def save_store(objdir: Path, store: Store) -> str:
     """Write a store as loose objects, skipping what's already there."""
-    write_objects(objdir, iter_objects(store, store.content, skip=partial(has_object, objdir)))
+    write_objects(
+        objdir, iter_objects(store, store.content, skip=partial(has_object, objdir))
+    )
     return store.id
 
 
 def load_store(objdir: Path, oid: str) -> Store:
     return from_objects(lru_cache(maxsize=None)(partial(read_object, objdir)), oid)
+
+
+def load_value(objdir: Path, oid: str):
+    """The value of any store, node or leaf object."""
+    return value_from_objects(
+        lru_cache(maxsize=None)(partial(read_object, objdir)), oid
+    )
+
+
+def copy_objects(
+    src: Path,
+    dst: Path,
+    root: str,
+    links: Callable[[Object], list[str]] = object_children,
+) -> int:
+    """Copy `root` and what it links to from one object dir to another,
+    children first, skipping what `dst` already has. Returns the count copied."""
+    copied = 0
+
+    def visit(oid: str) -> None:
+        nonlocal copied
+        if has_object(dst, oid):
+            return
+        obj = read_object(src, oid)
+        for child in links(obj):
+            visit(child)
+        write_object(dst, oid, obj)
+        copied += 1
+
+    visit(root)
+    return copied
 
 
 def reachable(objdir: Path, root: str) -> Objects:
@@ -106,6 +153,7 @@ def verify_objects(objdir: Path, root: str) -> list[str]:
 # Archives (one file)
 # ===================================================================
 
+
 def dump_archive(data: Object, path: Path, indent: int | None = None) -> None:
     text = json.dumps(data, indent=indent, ensure_ascii=False).encode()
     path.write_bytes(gzip.compress(text, mtime=0) if path.suffix == ".gz" else text)
@@ -125,7 +173,9 @@ def read_archive(path: Path, verify: bool = True) -> Store:
     return unarchive(load_archive_data(path), verify)
 
 
-def export_archive(objdir: Path, root: str, path: Path, indent: int | None = None) -> None:
+def export_archive(
+    objdir: Path, root: str, path: Path, indent: int | None = None
+) -> None:
     """Loose objects under `root` -> one archive file."""
     dump_archive(make_archive(root, reachable(objdir, root)), path, indent)
 

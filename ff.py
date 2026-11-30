@@ -17,12 +17,37 @@ without being opened, and files compare by id without reading their lines.
 
     .ff/HEAD               "ref: refs/heads/main", or a commit id when detached
     .ff/refs/heads/<name>  commit id of each branch
+    .ff/refs/tags/<name>   id of any object: commit, tree, file, node, leaf,
+                           or an annotated tag object
     .ff/index              tree id of the staging area
     .ff/objects/ab/cdef..  objects, as canonical JSON
+    .ff/config.json        the project's domains (below)
+
+Revisions: HEAD, a branch, a tag or an id prefix, then optionally ~N (first
+parents) and :path, which walks into the tree and on into files, e.g.
+`v1:src/conf.json/data/server/port`. So anything in a tree can be named,
+tagged, shown and diffed.
+
+Domains: a project is described by a set of domains, name -> ref, where the
+ref (by convention "<name>-<version>") is a tag naming the domain's content:
+
+    {
+      "self": "fancy",                                  # the repo's own domain
+      "domains": {"fancy": "fancy-0.1.0", "difflib": "difflib-3.12"},
+      "submodules": {"difflib": "vendor/difflib"},      # mounted domains
+      "sources": {"difflib": "/path/to/difflib"}        # where to fetch from
+    }
+
+The repo itself is the "self" domain; a submodule is a domain whose tree is
+written to a path in the working tree (and not tracked by the repo); any
+other domain is a dependency. Fetching copies a domain's objects from
+another ff repo (or an archive file) into this one and tags them with the
+ref, so dependencies share storage with everything else. Every commit
+records self/domains/submodules plus the object id each ref resolved to.
 
 Commands mirror git: init, add, rm, status, commit, log, show, diff, branch,
-checkout, ls-files, ls-tree, cat-file; plus archive/unarchive to move a tree
-in and out as a single file.
+tag, checkout, ls-files, ls-tree, cat-file; plus archive/unarchive to move a
+tree in and out as a single file, and domain (list/add/rm/fetch/sync).
 
 Style: pure functions over plain data (Files = {path: value}, trees =
 Stores); the IO lives in small functions at the edges (read_*/write_*/
@@ -34,22 +59,25 @@ Requires Python 3.10+.
 import argparse
 import difflib
 import getpass
+import json
 import os
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from functools import reduce
-from itertools import groupby
+from itertools import groupby, islice
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
 import formats
 from objects import (
     MissingObject,
+    copy_objects,
     export_archive,
     import_archive,
     load_store,
+    load_value,
     read_object,
     save_object,
     save_store,
@@ -60,6 +88,7 @@ from store import (
     diff_values,
     format_changes,
     format_json,
+    object_children,
     show,
     to_store,
     union,
@@ -71,6 +100,8 @@ ALWAYS_IGNORED = (FF_DIR, ".git", "__pycache__", ".DS_Store")
 EMPTY_TREE = to_store({}, mode="sharded")
 
 Files = dict[str, Any]  # repo-relative posix path -> file value
+Config = dict[str, Any]  # .ff/config.json
+Project = dict[str, Any]  # the versioned part of a config, as recorded in commits
 
 
 class FFError(Exception):
@@ -244,23 +275,126 @@ def stage(index: Files, work: Files, gone: set[str]) -> Files:
     return without({**index, **work}, gone)
 
 
+# ===================================================================
+# Pure: names and domains
+# ===================================================================
+
+BAD_NAME_CHARS = set(" ~:^?*[\\") | {chr(c) for c in range(32)}
+
+
+def valid_name(name: str) -> bool:
+    """Usable as a tag, branch or domain name (no revision syntax inside)."""
+    return (
+        bool(name)
+        and not name.startswith(("-", "/"))
+        and not name.endswith(("/", "."))
+        and ".." not in name
+        and "//" not in name
+        and not set(name) & BAD_NAME_CHARS
+    )
+
+
+def domain_ref(name: str, version: str) -> str:
+    return f"{name}-{version}"
+
+
+def default_config(name: str) -> Config:
+    return {
+        "self": name,
+        "domains": {name: domain_ref(name, "0.0.0")},
+        "submodules": {},
+        "sources": {},
+    }
+
+
+def project_of(config: Config, pins: dict[str, str]) -> Project:
+    """The versioned part of a config, plus what each ref resolved to."""
+    return {
+        "self": config["self"],
+        "domains": config["domains"],
+        "submodules": config["submodules"],
+        "pins": pins,
+    }
+
+
+def with_project(config: Config, project: Project) -> Config:
+    """`config` with the versioned fields from a commit's project."""
+    return {**config, **{k: project[k] for k in ("self", "domains", "submodules")}}
+
+
+def domain_kind(config: Config, name: str) -> str:
+    if name == config["self"]:
+        return "self"
+    return "submodule" if name in config["submodules"] else "dependency"
+
+
+def domain_entry(project: Project, name: str) -> tuple | None:
+    if name not in project.get("domains", {}):
+        return None
+    return (
+        project["domains"][name],
+        project["submodules"].get(name),
+        project["pins"].get(name),
+        project["self"] == name,
+    )
+
+
+def domain_changes(old: Project | None, new: Project) -> dict[str, str]:
+    """name -> "new domain" | "removed" | "modified"."""
+    old = old or {"domains": {}}
+    names = [*old["domains"], *(n for n in new["domains"] if n not in old["domains"])]
+
+    def change(name: str) -> str | None:
+        a, b = domain_entry(old, name), domain_entry(new, name)
+        if a == b:
+            return None
+        return "new domain" if a is None else "removed" if b is None else "modified"
+
+    return {name: kind for name in names if (kind := change(name))}
+
+
+def mount_state(expected: dict[str, bytes], actual: dict[str, bytes]) -> str | None:
+    """How a submodule's files on disk compare to its domain's tree:
+    "modified" (something on disk would be lost), "incomplete" (files
+    missing), or None (in sync)."""
+    if any(expected.get(p) != data for p, data in actual.items()):
+        return "modified"
+    return "incomplete" if expected.keys() - actual.keys() else None
+
+
+def overlaps(a: str, b: str) -> bool:
+    return under(a, b) or under(b, a)
+
+
 @dataclass(frozen=True)
 class Status:
     staged: dict[str, str]
     unstaged: dict[str, str]
     untracked: list[str]
+    domains: dict[str, str] = field(default_factory=dict)  # name -> change since HEAD
+    submodules: dict[str, str] = field(default_factory=dict)  # mount -> state
 
     @property
     def dirty(self) -> bool:
-        return bool(self.staged or self.unstaged)
+        """Something to commit, or something checkout would lose."""
+        return bool(
+            self.staged
+            or self.unstaged
+            or self.domains
+            or "modified" in self.submodules.values()
+        )
 
 
-def status_of(head: Store, index: Store, work: Files) -> Status:
+def status_of(
+    head: Store, index: Store, work: Files, domains=None, submodules=None
+) -> Status:
     paths = set(tree_paths(index))
     return Status(
         staged=changes(head, index),
         unstaged=changes(index, tree_store(tracked(paths, work))),
         untracked=sorted(work.keys() - paths, key=path_parts),
+        domains=domains or {},
+        submodules=submodules or {},
     )
 
 
@@ -283,7 +417,9 @@ def format_status(branch: str | None, head: str | None, status: Status) -> str:
         *([] if head else ["", "No commits yet"]),
         "",
         *section("Changes to be committed:", status.staged),
+        *section("Domain changes to be committed:", status.domains),
         *section("Changes not staged for commit:", status.unstaged),
+        *section("Submodules not matching their domain:", status.submodules),
         *(
             ["Untracked files:", *(f"\t{p}" for p in status.untracked), ""]
             if status.untracked
@@ -359,9 +495,14 @@ def format_commit(cid: str, commit: Object, oneline: bool = False) -> str:
 
 
 def make_commit(
-    tree: str, parents: list[str], message: str, author: str, timestamp: int
+    tree: str,
+    parents: list[str],
+    message: str,
+    author: str,
+    timestamp: int,
+    project: Project | None = None,
 ) -> Object:
-    return {
+    commit = {
         "type": "commit",
         "tree": tree,
         "parents": parents,
@@ -369,6 +510,51 @@ def make_commit(
         "author": author,
         "timestamp": timestamp,
     }
+    return {**commit, "project": project} if project else commit
+
+
+def make_tag(
+    target: str, target_type: str, name: str, message: str, tagger: str, timestamp: int
+) -> Object:
+    return {
+        "type": "tag",
+        "object": target,
+        "target_type": target_type,
+        "name": name,
+        "message": message,
+        "tagger": tagger,
+        "timestamp": timestamp,
+    }
+
+
+def format_tag(tag: Object) -> str:
+    body = "\n".join(f"    {line}" for line in tag["message"].splitlines())
+    date = format_date(tag["timestamp"])
+    return f"tag {tag['name']}\nTagger: {tag['tagger']}\nDate:   {date}\n\n{body}\n"
+
+
+def format_domain_changes(domains: dict[str, str]) -> str:
+    return "".join(f"    domain {kind}: {name}\n" for name, kind in domains.items())
+
+
+def format_domains(
+    config: Config, resolved: dict[str, str | None], states: dict[str, str]
+) -> str:
+    """One line per domain: name, ref, kind, what the ref resolves to, mount."""
+    domains = config["domains"]
+    width = max(map(len, domains), default=0)
+    ref_width = max(map(len, domains.values()), default=0)
+
+    def line(name: str, ref: str) -> str:
+        kind = domain_kind(config, name)
+        missing = "untagged" if kind == "self" else "missing (ff domain fetch)"
+        mount = config["submodules"].get(name)
+        state = f" ({states[mount]})" if mount in states else ""
+        where = f"  at {mount}{state}" if mount else ""
+        found = resolved.get(name) or missing
+        return f"{name:<{width}}  {ref:<{ref_width}}  {kind:<10}  {found}{where}"
+
+    return "\n".join(line(n, r) for n, r in domains.items())
 
 
 # ===================================================================
@@ -479,29 +665,119 @@ def history(root: Path, cid: str | None) -> Iterator[tuple[str, Object]]:
         cid = commit["parents"][0] if commit["parents"] else None
 
 
-def resolve(root: Path, rev: str) -> str:
-    """HEAD, a branch, or an id prefix, optionally followed by ~N."""
-    base, _, back = rev.partition("~")
-    cid = (
-        head_commit(root)
-        if base == "HEAD"
-        else read_text(branch_path(root, base)) or expand_id(root, base)
+def tag_path(root: Path, name: str) -> Path:
+    return ff_path(root, "refs", "tags", name)
+
+
+def tags(root: Path) -> list[str]:
+    folder = ff_path(root, "refs", "tags")
+    return sorted(
+        p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()
     )
-    if cid is None:
+
+
+def named_object(root: Path, name: str) -> str | None:
+    """HEAD, a branch, a tag, or an id prefix -> object id."""
+    if name == "HEAD":
+        return head_commit(root)
+    if not valid_name(name):
+        return None
+    return (
+        read_text(branch_path(root, name))
+        or read_text(tag_path(root, name))
+        or expand_id(root, name)
+    )
+
+
+def peel(root: Path, oid: str, want: str) -> str:
+    """Follow annotated tags (and a commit to its tree, when a store is
+    wanted) until an object of type `want`."""
+    obj = get_object(root, oid)
+    if obj["type"] == want:
+        return oid
+    if obj["type"] == "tag":
+        return peel(root, obj["object"], want)
+    if obj["type"] == "commit" and want == "store":
+        return obj["tree"]
+    wanted = "tree" if want == "store" else want
+    raise FFError(f"{oid[:7]} is a {obj['type']}, not a {wanted}")
+
+
+def rev_object(root: Path, rev: str) -> str:
+    """A name, optionally followed by ~N: its Nth first-parent ancestor."""
+    base, tilde, back = rev.partition("~")
+    oid = named_object(root, base)
+    if oid is None or not (back or "1").isdigit():
         raise FFError(f"unknown revision: {rev}")
-    steps = int(back or 1) if "~" in rev else 0
-    walked = [c for c, _ in history(root, cid)][: steps + 1]
+    if not tilde:
+        return oid
+    steps = int(back or 1)
+    start = peel(root, oid, "commit")
+    walked = [c for c, _ in islice(history(root, start), steps + 1)]
     if len(walked) <= steps:
         raise FFError(f"unknown revision: {rev}")
     return walked[steps]
 
 
+def child_id(obj: Object, part: str) -> str | None:
+    """A store's or node's child id by key (or index), from the object alone."""
+    if obj["type"] not in ("store", "node"):
+        return None
+    listed = obj["entries"] if obj["type"] == "store" else obj["children"]
+    if obj["kind"] == "list":
+        return listed[int(part)] if part.isdigit() and int(part) < len(listed) else None
+    return dict(listed).get(part)
+
+
+def walk_path(root: Path, oid: str, path: str) -> str:
+    def step(current: str, part: str) -> str:
+        found = child_id(get_object(root, current), part)
+        if found is None:
+            raise FFError(f"path '{path}' does not exist")
+        return found
+
+    return reduce(step, [p for p in path.split("/") if p], oid)
+
+
+def object_of(root: Path, spec: str) -> str:
+    """Any object: a revision, then optionally :path into its tree."""
+    rev, colon, path = spec.partition(":")
+    oid = rev_object(root, rev or "HEAD")
+    return walk_path(root, peel(root, oid, "store"), path) if colon else oid
+
+
+def try_object(root: Path, spec: str) -> str | None:
+    try:
+        return object_of(root, spec)
+    except FFError:
+        return None
+
+
+def resolve(root: Path, rev: str) -> str:
+    """A commit id."""
+    return peel(root, object_of(root, rev), "commit")
+
+
 def tree_of(root: Path, rev: str) -> str:
-    """The tree id of a commit revision, or `rev` itself if it names a tree."""
-    oid = expand_id(root, rev)
-    if oid and get_object(root, oid)["type"] == "store":
-        return oid
-    return read_commit(root, resolve(root, rev))["tree"]
+    """The store a revision names: a commit's tree, or a store itself."""
+    return peel(root, object_of(root, rev), "store")
+
+
+def value_id(root: Path, oid: str) -> str:
+    """Through annotated tags and commits to something with a value."""
+    obj = get_object(root, oid)
+    if obj["type"] == "tag":
+        return value_id(root, obj["object"])
+    return obj["tree"] if obj["type"] == "commit" else oid
+
+
+def links(obj: Object) -> list[str]:
+    """What an object needs: a commit its tree and parents, a tag its target."""
+    if obj["type"] == "commit":
+        return [obj["tree"], *obj["parents"]]
+    if obj["type"] == "tag":
+        return [obj["object"]]
+    return object_children(obj)
 
 
 def commit_tree(root: Path, cid: str | None) -> Store:
@@ -527,6 +803,138 @@ def write_index(root: Path, files: Files) -> str:
     return tree
 
 
+# --- config and domains ---
+def config_path(root: Path) -> Path:
+    return ff_path(root, "config.json")
+
+
+def read_config(root: Path) -> Config:
+    path = config_path(root)
+    config = json.loads(path.read_text()) if path.is_file() else {}
+    return {**default_config(root.name), **config}
+
+
+def write_config(root: Path, config: Config) -> None:
+    text = json.dumps(config, indent=2, ensure_ascii=False)
+    config_path(root).write_text(text + "\n")
+
+
+def resolve_domains(root: Path, config: Config) -> dict[str, str | None]:
+    return {name: try_object(root, ref) for name, ref in config["domains"].items()}
+
+
+def pins(root: Path, config: Config) -> dict[str, str]:
+    """What each domain's ref points at now. The self domain isn't pinned:
+    its tag usually comes after the commit it names."""
+    return {
+        name: oid
+        for name, oid in resolve_domains(root, config).items()
+        if oid and name != config["self"]
+    }
+
+
+def current_project(root: Path) -> Project:
+    config = read_config(root)
+    return project_of(config, pins(root, config))
+
+
+def commit_project(root: Path, cid: str | None) -> Project | None:
+    return read_commit(root, cid).get("project") if cid else None
+
+
+def mount_tree(root: Path, config: Config, name: str) -> Store | None:
+    """A submodule's tree, or None if its ref doesn't resolve to one."""
+    oid = try_object(root, config["domains"][name])
+    try:
+        return load_tree(root, peel(root, oid, "store")) if oid else None
+    except FFError:
+        return None
+
+
+def files_under(base: Path) -> dict[str, bytes]:
+    """Every file below `base` (relative paths), skipping ALWAYS_IGNORED."""
+    found = {}
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if d not in ALWAYS_IGNORED]
+        for name in filenames:
+            if name not in ALWAYS_IGNORED:
+                path = Path(dirpath, name)
+                found[path.relative_to(base).as_posix()] = path.read_bytes()
+    return found
+
+
+def expected_files(tree: Store | None) -> dict[str, bytes]:
+    return {p: encode_file(v) for p, v in store_files(tree).items()} if tree else {}
+
+
+def submodule_states(root: Path, config: Config) -> dict[str, str]:
+    """mount -> "modified" | "incomplete" | "missing domain", for the
+    submodules that aren't in sync."""
+
+    def state(name: str, mount: str) -> str | None:
+        tree = mount_tree(root, config, name)
+        if tree is None:
+            return "missing domain"
+        return mount_state(expected_files(tree), files_under(root / mount))
+
+    return {
+        mount: st
+        for name, mount in config["submodules"].items()
+        if (st := state(name, mount))
+    }
+
+
+def sync_mount(root: Path, mount: str, tree: Store | None) -> None:
+    """Make the files under `mount` match `tree` (None: remove them)."""
+    expected, actual = expected_files(tree), files_under(root / mount)
+    remove_work(root, [f"{mount}/{p}" for p in actual.keys() - expected.keys()])
+    write_work_bytes(
+        root, {f"{mount}/{p}": b for p, b in expected.items() if actual.get(p) != b}
+    )
+
+
+def sync_mounts(root: Path, old: Config | None, new: Config) -> list[str]:
+    """Write every submodule of `new`; remove the mounts only `old` had.
+    Returns warnings for submodules whose ref can't be resolved."""
+    gone = set((old or {}).get("submodules", {}).values()) - set(
+        new["submodules"].values()
+    )
+    for mount in gone:
+        sync_mount(root, mount, None)
+    warnings = []
+    for name, mount in new["submodules"].items():
+        tree = mount_tree(root, new, name)
+        if tree is None:
+            ref = new["domains"][name]
+            warnings.append(f"warning: submodule {name} at {mount}: {ref} not found")
+        else:
+            sync_mount(root, mount, tree)
+    return warnings
+
+
+def fetch_domain(
+    root: Path, ref: str, source: Path, rev: str | None, force: bool
+) -> str:
+    """Copy a domain's objects into this repo from an ff repo (`rev`, by
+    default the ref itself) or an archive file, and tag them `ref`."""
+    if source.is_file():
+        try:
+            oid = import_archive(objdir(root), source)
+        except ValueError as e:
+            raise FFError(str(e)) from None
+    else:
+        src = find_root(source)
+        oid = object_of(src, rev or ref)
+        copy_objects(objdir(src), objdir(root), oid, links)
+    existing = read_text(tag_path(root, ref))
+    if existing and existing != oid and not force:
+        raise FFError(
+            f"tag '{ref}' already points at {existing[:7]}, not {oid[:7]} (use --force)"
+        )
+    write_text(tag_path(root, ref), oid)
+    return oid
+
+
 # --- working tree ---
 def format_rules(root: Path) -> Rules:
     return parse_rules(read_text(root / ".ffformats") or "")
@@ -545,34 +953,39 @@ def is_ignored(patterns: tuple[str, ...], path: str) -> bool:
     )
 
 
-def walk(root: Path) -> Iterator[str]:
-    """Every non-ignored file under root, as a repo path."""
-    patterns = ignore_patterns(root)
+def walk(root: Path, skip=()) -> Iterator[str]:
+    """Every non-ignored file under root, as a repo path. `skip` paths
+    (submodule mounts) are left out entirely."""
+    patterns, skipped = ignore_patterns(root), set(skip)
+    keep = lambda path: path not in skipped and not is_ignored(patterns, path)
     for dirpath, dirnames, filenames in os.walk(root):
         here = Path(dirpath).relative_to(root)
-        dirnames[:] = sorted(
-            d for d in dirnames if not is_ignored(patterns, (here / d).as_posix())
-        )
+        dirnames[:] = sorted(d for d in dirnames if keep((here / d).as_posix()))
         yield from (
             path
             for path in ((here / f).as_posix() for f in sorted(filenames))
-            if not is_ignored(patterns, path)
+            if keep(path)
         )
 
 
 def work_files(root: Path, prefixes: tuple[str, ...] | list[str] = ("",)) -> Files:
     rules = format_rules(root)
+    mounts = read_config(root)["submodules"].values()
     return {
         p: decode_file((root / p).read_bytes(), format_for(rules, p))
-        for p in walk(root)
+        for p in walk(root, mounts)
         if any(under(pre, p) for pre in prefixes)
     }
 
 
-def write_work(root: Path, files: Files) -> None:
-    for path, value in files.items():
+def write_work_bytes(root: Path, files: dict[str, bytes]) -> None:
+    for path, data in files.items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
-        (root / path).write_bytes(encode_file(value))
+        (root / path).write_bytes(data)
+
+
+def write_work(root: Path, files: Files) -> None:
+    write_work_bytes(root, {p: encode_file(v) for p, v in files.items()})
 
 
 def remove_work(root: Path, paths) -> None:
@@ -600,8 +1013,13 @@ def author() -> str:
 
 
 def current_status(root: Path) -> Status:
+    head = head_commit(root)
     return status_of(
-        commit_tree(root, head_commit(root)), index_tree(root), work_files(root)
+        commit_tree(root, head),
+        index_tree(root),
+        work_files(root),
+        domains=domain_changes(commit_project(root, head), current_project(root)),
+        submodules=submodule_states(root, read_config(root)),
     )
 
 
@@ -616,7 +1034,9 @@ def cmd_init(cwd: Path, args) -> str:
         raise FFError(f"{ff_path(root)} already exists")
     objdir(root).mkdir(parents=True)
     ff_path(root, "refs", "heads").mkdir(parents=True)
+    ff_path(root, "refs", "tags").mkdir(parents=True)
     point_head(root, DEFAULT_BRANCH, "")
+    write_config(root, default_config(root.name))
     return f"Initialized empty ff repository in {ff_path(root)}"
 
 
@@ -653,10 +1073,13 @@ def cmd_commit(root: Path, cwd: Path, args) -> str:
         )
     parent = head_commit(root)
     tree = index_id(root) or save_store(objdir(root), EMPTY_TREE)
-    if (read_commit(root, parent)["tree"] if parent else EMPTY_TREE.id) == tree:
+    project = current_project(root)
+    same_tree = (read_commit(root, parent)["tree"] if parent else EMPTY_TREE.id) == tree
+    if same_tree and not domain_changes(commit_project(root, parent), project):
         return "nothing to commit, working tree clean"
+    parents = [parent] if parent else []
     commit = make_commit(
-        tree, [parent] if parent else [], args.message, author(), int(time.time())
+        tree, parents, args.message, author(), int(time.time()), project
     )
     cid = save_object(objdir(root), commit)
     move_head(root, cid)
@@ -675,19 +1098,29 @@ def cmd_log(root: Path, cwd: Path, args) -> str:
 
 
 def cmd_show(root: Path, cwd: Path, args) -> str:
-    cid = resolve(root, args.rev)
-    obj = get_object(root, cid)
+    return show_object(root, object_of(root, args.rev))
+
+
+def show_object(root: Path, oid: str) -> str:
+    """A commit with its changes, an annotated tag then its target, a store
+    drawn as a tree, or any other object's value."""
+    obj = get_object(root, oid)
+    if obj["type"] == "tag":
+        return format_tag(obj) + "\n" + show_object(root, obj["object"])
     if obj["type"] == "commit":
-        return cmd_show_commit(root, cwd, args)
-    return obj
+        return show_commit(root, oid, obj)
+    if obj["type"] == "store":
+        return show(load_store(objdir(root), oid))
+    return format_json(load_value(objdir(root), oid))
 
 
-def cmd_show_commit(root: Path, cwd: Path, args) -> str:
-    cid = resolve(root, args.rev)
-    commit = read_commit(root, cid)
+def show_commit(root: Path, cid: str, commit: Object) -> str:
     parent = commit["parents"][0] if commit["parents"] else None
+    project = commit.get("project")
+    domains = domain_changes(commit_project(root, parent), project) if project else {}
     return (
         format_commit(cid, commit)
+        + format_domain_changes(domains)
         + "\n"
         + diff_trees(commit_tree(root, parent), commit_tree(root, cid))
     )
@@ -698,7 +1131,7 @@ def cmd_diff(root: Path, cwd: Path, args) -> str:
     if args.staged:
         return diff_trees(commit_tree(root, head_commit(root)), index_tree(root))
     if len(args.revs) == 2:
-        return diff_trees(*(commit_tree(root, resolve(root, r)) for r in args.revs))
+        return diff_revs(root, *args.revs)
     index = index_tree(root)
     if len(args.revs) == 1:
         old = commit_tree(root, resolve(root, args.revs[0]))
@@ -707,6 +1140,23 @@ def cmd_diff(root: Path, cwd: Path, args) -> str:
     return diff_trees(
         index, tree_store(tracked(set(tree_paths(index)), work_files(root)))
     )
+
+
+def diff_revs(root: Path, a: str, b: str) -> str:
+    """Two commits: a file diff of their trees. Anything else (trees, files,
+    parsed data, single values): a structural diff of their values."""
+    ids = [object_of(root, r) for r in (a, b)]
+    if all(try_commit(root, i) for i in ids):
+        return diff_trees(*(commit_tree(root, try_commit(root, i)) for i in ids))
+    values = [load_value(objdir(root), value_id(root, i)) for i in ids]
+    return format_changes(diff_values(*values))
+
+
+def try_commit(root: Path, oid: str) -> str | None:
+    try:
+        return peel(root, oid, "commit")
+    except FFError:
+        return None
 
 
 def cmd_branch(root: Path, cwd: Path, args) -> str:
@@ -725,6 +1175,8 @@ def cmd_branch(root: Path, cwd: Path, args) -> str:
 
 
 def create_branch(root: Path, name: str, start: str) -> None:
+    if not valid_name(name):
+        raise FFError(f"'{name}' is not a valid branch name")
     if branch_path(root, name).exists():
         raise FFError(f"a branch named '{name}' already exists")
     if head_commit(root) is None:
@@ -736,6 +1188,13 @@ def create_branch(root: Path, name: str, start: str) -> None:
 
 def cmd_checkout(root: Path, cwd: Path, args) -> str:
     status = current_status(root)
+    edited = [m for m, st in status.submodules.items() if st == "modified"]
+    if edited:
+        raise FFError(
+            "submodule files are modified and would be overwritten by checkout: "
+            + ", ".join(edited)
+            + " (`ff domain sync --force` discards the edits)"
+        )
     if status.dirty:
         raise FFError(
             "your local changes would be overwritten by checkout; commit them first"
@@ -747,7 +1206,17 @@ def cmd_checkout(root: Path, cwd: Path, args) -> str:
         raise FFError("checkout needs a branch or commit")
     cid = resolve(root, target)
     new = commit_tree(root, cid)
-    clobbered = sorted(set(status.untracked) & set(tree_paths(new)))
+    config = read_config(root)
+    project = commit_project(root, cid)
+    new_config = with_project(config, project) if project else config
+    old_mounts = set(config["submodules"].values())
+    new_mounts = [m for m in new_config["submodules"].values() if m not in old_mounts]
+    incoming = set(tree_paths(new))
+    clobbered = [
+        p
+        for p in status.untracked
+        if p in incoming or any(under(m, p) for m in new_mounts)
+    ]
     if clobbered:
         raise FFError(
             "untracked files would be overwritten by checkout: " + ", ".join(clobbered)
@@ -758,13 +1227,16 @@ def cmd_checkout(root: Path, cwd: Path, args) -> str:
         root, {p: lookup(new, p) for p, kind in delta.items() if kind != "deleted"}
     )
     write_text(ff_path(root, "index"), new.id)
+    write_config(root, new_config)
+    warnings = sync_mounts(root, config, new_config)
     branch = target if branch_path(root, target).is_file() else None
     point_head(root, branch, cid)
-    return (
+    done = (
         f"Switched to branch '{branch}'"
         if branch
         else f"HEAD is now at {format_commit(cid, read_commit(root, cid), True)}"
     )
+    return "\n".join([*warnings, done])
 
 
 def cmd_ls_files(root: Path, cwd: Path, args) -> str:
@@ -784,9 +1256,142 @@ def cmd_ls_tree(root: Path, cwd: Path, args) -> str:
 
 
 def cmd_cat_file(root: Path, cwd: Path, args) -> str:
-    oid = expand_id(root, args.object) or resolve(root, args.object)
+    oid = object_of(root, args.object)
     obj = get_object(root, oid)
     return obj["type"] if args.t else format_json(obj)
+
+
+def cmd_tag(root: Path, cwd: Path, args) -> str:
+    """List, create (lightweight, or annotated with -m) or delete tags. The
+    target is any revision: HEAD, v1:src/app.py, an object id, another tag."""
+    if args.delete:
+        if not tag_path(root, args.delete).is_file():
+            raise FFError(f"tag '{args.delete}' not found")
+        tag_path(root, args.delete).unlink()
+        return f"Deleted tag '{args.delete}'"
+    if not args.name:
+        return "\n".join(tag_line(root, t) if args.verbose else t for t in tags(root))
+    if not valid_name(args.name):
+        raise FFError(f"'{args.name}' is not a valid tag name")
+    if tag_path(root, args.name).exists() and not args.force:
+        raise FFError(f"tag '{args.name}' already exists")
+    oid = object_of(root, args.target)
+    if args.message:
+        kind = get_object(root, oid)["type"]
+        tag = make_tag(oid, kind, args.name, args.message, author(), int(time.time()))
+        oid = save_object(objdir(root), tag)
+    write_text(tag_path(root, args.name), oid)
+    return ""
+
+
+def tag_line(root: Path, name: str) -> str:
+    """Name, the type and short id of what it tags, an annotation's summary."""
+    oid = read_text(tag_path(root, name))
+    obj = get_object(root, oid)
+    if obj["type"] == "tag":
+        return f"{name:<20} {obj['target_type']:<7} {obj['object'][:7]}  {summary(obj)}"
+    return f"{name:<20} {obj['type']:<7} {oid[:7]}"
+
+
+# --- domains ---
+def cmd_domain_list(root: Path, cwd: Path, args) -> str:
+    config = read_config(root)
+    resolved = {
+        name: f"{get_object(root, oid)['type']} {oid[:7]}" if oid else None
+        for name, oid in resolve_domains(root, config).items()
+    }
+    return format_domains(config, resolved, submodule_states(root, config))
+
+
+def cmd_domain_add(root: Path, cwd: Path, args) -> str:
+    """Add a domain, or change its version/ref, mount or source."""
+    config = read_config(root)
+    name = args.name
+    if not valid_name(name):
+        raise FFError(f"'{name}' is not a valid domain name")
+    if not (args.version or args.ref):
+        raise FFError("give a version (the ref is <name>-<version>) or --ref")
+    ref = args.ref or domain_ref(name, args.version)
+    if not valid_name(ref):
+        raise FFError(f"'{ref}' is not a valid ref")
+    if name == config["self"] and (args.path or args.source):
+        raise FFError(f"'{name}' is this repo's own domain; it has no source or mount")
+
+    mounts = dict(config["submodules"])
+    if args.path:
+        mount = repo_path(root, cwd, args.path)
+        others = [m for n, m in mounts.items() if n != name]
+        if not mount or any(overlaps(mount, m) for m in others):
+            raise FFError(f"can't mount {name} at '{mount or '.'}': it overlaps")
+        if any(under(mount, p) for p in tree_paths(index_tree(root))):
+            raise FFError(f"'{mount}' has tracked files; `ff rm --cached` them first")
+        mounts[name] = mount
+    sources = dict(config["sources"])
+    if args.source:
+        sources[name] = str((cwd / args.source).resolve())
+
+    out = []
+    if name in sources and (args.source or ref != config["domains"].get(name)):
+        oid = fetch_domain(root, ref, Path(sources[name]), args.rev, args.force)
+        out.append(f"fetched {ref} -> {get_object(root, oid)['type']} {oid[:7]}")
+    new = {
+        **config,
+        "domains": {**config["domains"], name: ref},
+        "submodules": mounts,
+        "sources": sources,
+    }
+    write_config(root, new)
+    return "\n".join(out + sync_mounts(root, config, new))
+
+
+def cmd_domain_rm(root: Path, cwd: Path, args) -> str:
+    """Remove a domain from the project (its tag is kept). A submodule's
+    files are removed too, unless they've been modified."""
+    config = read_config(root)
+    name = args.name
+    if name not in config["domains"]:
+        raise FFError(f"no domain named '{name}'")
+    if name == config["self"]:
+        raise FFError(f"'{name}' is this repo's own domain")
+    mount = config["submodules"].get(name)
+    if mount and submodule_states(root, config).get(mount) == "modified":
+        raise FFError(f"submodule files at {mount} are modified")
+    drop = lambda table: {k: v for k, v in table.items() if k != name}
+    new = {
+        **config,
+        **{k: drop(config[k]) for k in ("domains", "submodules", "sources")},
+    }
+    write_config(root, new)
+    return "\n".join(sync_mounts(root, config, new))
+
+
+def cmd_domain_fetch(root: Path, cwd: Path, args) -> str:
+    """Fetch domains (all with a source, or the named ones), then sync mounts."""
+    config = read_config(root)
+    names = args.names or list(config["sources"])
+    missing = [n for n in names if n not in config["sources"]]
+    if missing:
+        raise FFError(f"no source for domain '{missing[0]}'")
+
+    def fetch(name: str) -> str:
+        ref = config["domains"][name]
+        source = Path(config["sources"][name])
+        oid = fetch_domain(root, ref, source, None, args.force)
+        return f"fetched {ref} -> {oid[:7]}"
+
+    return "\n".join([fetch(n) for n in names] + sync_mounts(root, None, config))
+
+
+def cmd_domain_sync(root: Path, cwd: Path, args) -> str:
+    """Write each submodule's tree into its mount."""
+    config = read_config(root)
+    states = submodule_states(root, config)
+    modified = [m for m, st in states.items() if st == "modified"]
+    if modified and not args.force:
+        raise FFError(
+            "submodule files are modified (--force overwrites): " + ", ".join(modified)
+        )
+    return "\n".join(sync_mounts(root, None, config))
 
 
 def cmd_archive(root: Path, cwd: Path, args) -> str:
@@ -838,7 +1443,7 @@ def build_parser() -> argparse.ArgumentParser:
     log.add_argument("rev", nargs="?")
     log.add_argument("--oneline", action="store_true")
     log.add_argument("-n", type=int, help="limit the number of commits")
-    command("show", cmd_show, "show a commit and its changes").add_argument(
+    command("show", cmd_show, "show a commit, tag, tree or any object").add_argument(
         "rev", nargs="?", default="HEAD"
     )
     diff = command("diff", cmd_diff, "show changes")
@@ -853,6 +1458,38 @@ def build_parser() -> argparse.ArgumentParser:
     checkout.add_argument(
         "-b", metavar="new_branch", help="create and switch to a branch"
     )
+    tag = command("tag", cmd_tag, "list, create or delete tags of any object")
+    tag.add_argument("name", nargs="?")
+    tag.add_argument(
+        "target", nargs="?", default="HEAD", help="any revision, e.g. HEAD:src/app.py"
+    )
+    tag.add_argument("-m", "--message", help="make an annotated tag")
+    tag.add_argument("-d", "--delete", metavar="name")
+    tag.add_argument("-f", "--force", action="store_true", help="replace a tag")
+    tag.add_argument("-v", "--verbose", action="store_true", help="list targets")
+
+    domain = command("domain", cmd_domain_list, "list or change the project's domains")
+    dsub = domain.add_subparsers(dest="action")
+    dadd = dsub.add_parser("add", help="add or update a domain")
+    dadd.set_defaults(func=cmd_domain_add)
+    dadd.add_argument("name")
+    dadd.add_argument("version", nargs="?", help="the ref becomes <name>-<version>")
+    dadd.add_argument("--ref", help="use this ref instead of <name>-<version>")
+    dadd.add_argument("--source", help="ff repo or archive file to fetch from")
+    dadd.add_argument("--rev", help="revision in the source (default: the ref)")
+    dadd.add_argument("--path", help="mount it as a submodule at this path")
+    dadd.add_argument("-f", "--force", action="store_true", help="move an existing tag")
+    drm = dsub.add_parser("rm", help="remove a domain")
+    drm.set_defaults(func=cmd_domain_rm)
+    drm.add_argument("name")
+    dfetch = dsub.add_parser("fetch", help="fetch domains from their sources")
+    dfetch.set_defaults(func=cmd_domain_fetch)
+    dfetch.add_argument("names", nargs="*")
+    dfetch.add_argument("-f", "--force", action="store_true", help="move changed tags")
+    dsync = dsub.add_parser("sync", help="write submodules into their mounts")
+    dsync.set_defaults(func=cmd_domain_sync)
+    dsync.add_argument("-f", "--force", action="store_true", help="overwrite edits")
+
     ls_files = command("ls-files", cmd_ls_files, "list tracked files")
     ls_files.add_argument(
         "-f", "--format", action="store_true", help="show each file's format"

@@ -1,10 +1,29 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from ff import (
-    FFError, changes, decode_file, encode_file, flatten, format_for, lookup, nest, parse_rules,
-    run, status_of, store_files, tree_paths, tree_store,
+    FFError,
+    changes,
+    child_id,
+    default_config,
+    domain_changes,
+    mount_state,
+    project_of,
+    valid_name,
+    decode_file,
+    encode_file,
+    flatten,
+    format_for,
+    lookup,
+    nest,
+    parse_rules,
+    run,
+    status_of,
+    store_files,
+    tree_paths,
+    tree_store,
 )
 from formats import Parsed
 
@@ -25,7 +44,9 @@ class PureTests(unittest.TestCase):
         self.assertEqual(store_files(tree_store(files)), files)
 
     def test_directories_and_files_become_shards(self):
-        store = tree_store({"src/lib/a.py": ["x\n"], "top.txt": ["y\n"], "img": b"\x89"})
+        store = tree_store(
+            {"src/lib/a.py": ["x\n"], "top.txt": ["y\n"], "img": b"\x89"}
+        )
         self.assertEqual(set(store.shards()), {"src", "top.txt"})  # binary stays a leaf
         self.assertIs(store.structure["src"].kind, dict)  # directory
         self.assertIs(store.structure["top.txt"].kind, list)  # file: list of lines
@@ -54,7 +75,9 @@ class PureTests(unittest.TestCase):
         big = {f"lib/f{i}.txt": [f"{i}\n"] for i in range(50)}
         old = tree_store({**big, "x": ["file\n"]})
         new = tree_store({**big, "x/inner.txt": ["now a dir\n"]})
-        self.assertEqual(old.structure["lib"].id, new.structure["lib"].id)  # skipped by id
+        self.assertEqual(
+            old.structure["lib"].id, new.structure["lib"].id
+        )  # skipped by id
         self.assertEqual(changes(old, new), {"x": "deleted", "x/inner.txt": "new file"})
 
     def test_parsed_files_are_marked_apart_from_directories(self):
@@ -73,6 +96,46 @@ class PureTests(unittest.TestCase):
         self.assertEqual(format_for((), "notes.txt"), "text")
         with self.assertRaisesRegex(FFError, "unknown format 'yaml'"):
             parse_rules("*.yml yaml")
+
+
+class DomainPureTests(unittest.TestCase):
+    def test_valid_name(self):
+        for good in ("v1", "difflib-3.12", "rel/1.0", "a_b.c"):
+            self.assertTrue(valid_name(good), good)
+        for bad in ("", "-x", "a b", "a:b", "a~1", "a..b", "a/", "x.", "HEAD^"):
+            self.assertFalse(valid_name(bad), bad)
+
+    def test_domain_changes(self):
+        config = default_config("app")
+        old = project_of(config, {})
+        dep = {**config, "domains": {**config["domains"], "lib": "lib-1"}}
+        self.assertEqual(domain_changes(None, old), {"app": "new domain"})
+        self.assertEqual(domain_changes(old, old), {})
+        self.assertEqual(
+            domain_changes(old, project_of(dep, {})), {"lib": "new domain"}
+        )
+        moved = project_of(dep, {"lib": "abc"})  # same ref, tag now resolves
+        self.assertEqual(
+            domain_changes(project_of(dep, {}), moved), {"lib": "modified"}
+        )
+        self.assertEqual(domain_changes(moved, old), {"lib": "removed"})
+
+    def test_mount_state(self):
+        expected = {"a": b"1", "b": b"2"}
+        self.assertIsNone(mount_state(expected, dict(expected)))
+        self.assertEqual(mount_state(expected, {"a": b"1"}), "incomplete")
+        self.assertEqual(mount_state(expected, {**expected, "a": b"x"}), "modified")
+        self.assertEqual(mount_state(expected, {**expected, "c": b"3"}), "modified")
+
+    def test_child_id_reads_objects_alone(self):
+        store = {"type": "store", "kind": "dict", "entries": [["a", "id1"]]}
+        lines = {"type": "store", "kind": "list", "entries": ["id2", "id3"]}
+        node = {"type": "node", "kind": "formats:Parsed", "children": [["data", "id4"]]}
+        self.assertEqual(child_id(store, "a"), "id1")
+        self.assertEqual(child_id(lines, "1"), "id3")
+        self.assertEqual(child_id(node, "data"), "id4")
+        self.assertIsNone(child_id(lines, "2"))
+        self.assertIsNone(child_id({"type": "leaf", "value": 1}, "a"))
 
 
 class CommandTests(unittest.TestCase):
@@ -103,7 +166,9 @@ class CommandTests(unittest.TestCase):
         self.assertIn("new file:   src/app.py", self.ff("status"))
         self.assertIn("(root-commit)", self.ff("commit", "-m", "first"))
         self.assertIn("nothing to commit, working tree clean", self.ff("status"))
-        self.assertEqual(self.ff("commit", "-m", "again"), "nothing to commit, working tree clean")
+        self.assertEqual(
+            self.ff("commit", "-m", "again"), "nothing to commit, working tree clean"
+        )
 
         self.write("README.md", "hello\nworld\n")
         status = self.ff("status")
@@ -111,7 +176,10 @@ class CommandTests(unittest.TestCase):
         self.assertIn("+world", self.ff("diff"))
         self.ff("commit", "-am", "second")
         self.assertEqual(
-            [line.split(" ", 1)[1] for line in self.ff("log", "--oneline").splitlines()],
+            [
+                line.split(" ", 1)[1]
+                for line in self.ff("log", "--oneline").splitlines()
+            ],
             ["second", "first"],
         )
         self.assertEqual(self.ff("ls-files"), "README.md\nsrc/app.py")
@@ -136,7 +204,9 @@ class CommandTests(unittest.TestCase):
         self.ff("add", ".")
         self.ff("commit", "-m", "base")
 
-        self.assertEqual(self.ff("checkout", "-b", "feature"), "Switched to branch 'feature'")
+        self.assertEqual(
+            self.ff("checkout", "-b", "feature"), "Switched to branch 'feature'"
+        )
         self.write("shared.txt", "base\nfeature\n")
         self.write("dir/new.txt", "only on feature\n")
         self.ff("add", ".")
@@ -168,7 +238,9 @@ class CommandTests(unittest.TestCase):
         self.write("big.txt", "".join(f"line {i}\n" for i in range(100)))
         self.ff("add", ".")
         self.ff("commit", "-m", "big")
-        count = lambda: sum(1 for p in (self.root / ".ff/objects").rglob("*") if p.is_file())
+        count = lambda: sum(
+            1 for p in (self.root / ".ff/objects").rglob("*") if p.is_file()
+        )
         before = count()
         self.write("big.txt", "".join(f"line {i}\n" for i in range(100)) + "one more\n")
         self.ff("commit", "-am", "append")
@@ -193,7 +265,10 @@ class CommandTests(unittest.TestCase):
         self.write("odd.json", '{ "a" :1}\n')
         self.write("parts.csv", "name,qty\nbolt,3\n")
         self.ff("add", ".")
-        self.assertEqual(self.ff("ls-files", "-f"), "json    conf.json\ntext    odd.json\ncsv     parts.csv")
+        self.assertEqual(
+            self.ff("ls-files", "-f"),
+            "json    conf.json\ntext    odd.json\ncsv     parts.csv",
+        )
         self.ff("commit", "-m", "one")
 
         self.write("conf.json", conf.replace("80", "8080"))
@@ -213,6 +288,182 @@ class CommandTests(unittest.TestCase):
         self.ff("commit", "-m", "c")
         self.write(".ffformats", "")  # same bytes, different value: shows as modified
         self.assertIn("modified:   a.json", self.ff("status"))
+
+    def test_tags_name_any_object(self):
+        self.write("conf.json", '{"server": {"port": 80}, "tags": ["x"]}')
+        self.write("notes.txt", "a\nb\n")
+        self.ff("add", ".")
+        self.ff("commit", "-m", "one")
+        self.ff("tag", "v1")
+        self.ff("tag", "-m", "the port\nmore", "port", "v1:conf.json/data/server/port")
+        self.ff("tag", "line", "HEAD:notes.txt/1")
+        self.ff("tag", "src", "HEAD:")  # the root tree
+        self.assertEqual(self.ff("tag"), "line\nport\nsrc\nv1")
+        listing = self.ff("tag", "-v")
+        self.assertRegex(listing, r"port +leaf +[0-9a-f]{7}  the port")
+        self.assertRegex(listing, r"v1 +commit")
+        self.assertRegex(listing, r"src +store")
+        self.assertEqual(self.ff("cat-file", "-t", "port"), "tag")
+        self.assertIn("tag port", self.ff("show", "port"))
+        self.assertTrue(self.ff("show", "port").endswith("80"))
+        self.assertEqual(self.ff("show", "line"), '"b\\n"')
+        self.assertIn("Store[sharded]", self.ff("show", "src"))
+
+        self.write("conf.json", '{"server": {"port": 8080}, "tags": ["x"]}')
+        self.ff("commit", "-am", "two")
+        self.ff("tag", "v2")
+        self.assertIn("conf.json", self.ff("diff", "v1", "v2"))  # commits: file diff
+        self.assertEqual(
+            self.ff("diff", "v1:conf.json/data", "v2:conf.json/data"),
+            "~ server.port: 80 -> 8080",
+        )
+        self.assertEqual(
+            self.ff("log", "--oneline", "v1"), self.ff("log", "--oneline", "HEAD~1")
+        )
+
+        with self.assertRaisesRegex(FFError, "already exists"):
+            self.ff("tag", "v1")
+        self.ff("tag", "-f", "v1", "v2")
+        self.assertEqual(self.ff("cat-file", "v1"), self.ff("cat-file", "v2"))
+        with self.assertRaisesRegex(FFError, "not a valid tag name"):
+            self.ff("tag", "a:b")
+        with self.assertRaisesRegex(FFError, "does not exist"):
+            self.ff("tag", "x", "HEAD:nope.txt")
+        with self.assertRaisesRegex(FFError, "not a commit"):
+            self.ff("checkout", "port")
+        self.assertEqual(self.ff("tag", "-d", "line"), "Deleted tag 'line'")
+
+    def make_dependency(self) -> Path:
+        """Another repo, "lib", with tags lib-1 (annotated) and lib-2."""
+        lib = self.root.parent / (self.root.name + "-lib")
+        lib.mkdir()
+        self.addCleanup(lambda: __import__("shutil").rmtree(lib))
+        run(["init"], lib)
+        (lib / "lib.py").write_text("v = 1\n")
+        run(["add", "."], lib)
+        run(["commit", "-m", "one"], lib)
+        run(["tag", "-m", "first", "lib-1"], lib)
+        (lib / "lib.py").write_text("v = 2\n")
+        run(["commit", "-am", "two"], lib)
+        run(["tag", "lib-2"], lib)
+        return lib
+
+    def config(self) -> dict:
+        return json.loads(self.read(".ff/config.json"))
+
+    def test_init_describes_the_repo_as_a_domain(self):
+        config = self.config()
+        name = self.root.name
+        self.assertEqual(config["self"], name)
+        self.assertEqual(config["domains"], {name: f"{name}-0.0.0"})
+        self.assertRegex(self.ff("domain"), rf"{name} +{name}-0.0.0 +self +untagged")
+
+    def test_dependencies_and_submodules(self):
+        lib = self.make_dependency()
+        self.write("main.py", "import lib\n")
+        self.ff("add", ".")
+        self.assertIn(
+            "fetched lib-1", self.ff("domain", "add", "lib", "1", "--source", str(lib))
+        )
+        self.ff(
+            "domain",
+            "add",
+            "vendored",
+            "--ref",
+            "lib-2",
+            "--source",
+            str(lib),
+            "--path",
+            "vendor/lib",
+        )
+        self.assertEqual(self.read("vendor/lib/lib.py"), "v = 2\n")
+        self.assertEqual(self.config()["domains"]["lib"], "lib-1")
+        self.assertEqual(self.config()["submodules"], {"vendored": "vendor/lib"})
+        domains = self.ff("domain")
+        self.assertRegex(domains, r"lib +lib-1 +dependency +tag [0-9a-f]{7}")
+        self.assertRegex(
+            domains, r"vendored +lib-2 +submodule +commit [0-9a-f]{7}  at vendor/lib"
+        )
+
+        status = self.ff("status")
+        self.assertIn("new domain: lib", status)
+        self.assertNotIn("vendor/", status)  # mounts aren't part of the repo
+        self.ff("commit", "-m", "with deps")
+        self.assertIn("nothing to commit", self.ff("status"))
+        self.assertEqual(self.ff("ls-files"), "main.py")
+        project = json.loads(self.ff("cat-file", "HEAD"))["project"]
+        self.assertEqual(set(project["pins"]), {"lib", "vendored"})
+
+        # upgrade the submodule: files follow, the change is committable
+        self.ff("domain", "add", "vendored", "--ref", "lib-1")
+        self.assertEqual(self.read("vendor/lib/lib.py"), "v = 1\n")
+        self.assertIn("modified:   vendored", self.ff("status"))
+        self.ff("commit", "-m", "downgrade vendored")
+        self.assertIn("domain modified: vendored", self.ff("show"))
+
+        # checkout restores each commit's domains and their files
+        self.ff("checkout", "HEAD~1")
+        self.assertEqual(self.config()["domains"]["vendored"], "lib-2")
+        self.assertEqual(self.read("vendor/lib/lib.py"), "v = 2\n")
+        self.ff("checkout", "main")
+        self.assertEqual(self.read("vendor/lib/lib.py"), "v = 1\n")
+
+        # edited submodule files are protected
+        self.write("vendor/lib/lib.py", "edited\n")
+        self.assertIn("modified:   vendor/lib", self.ff("status"))
+        with self.assertRaisesRegex(FFError, "submodule files are modified"):
+            self.ff("checkout", "HEAD~1")
+        with self.assertRaisesRegex(FFError, "modified"):
+            self.ff("domain", "sync")
+        self.ff("domain", "sync", "--force")
+        self.assertEqual(self.read("vendor/lib/lib.py"), "v = 1\n")
+
+        # dependency history came along: the fetched tag's commit has a log
+        self.assertEqual(len(self.ff("log", "--oneline", "lib-2").splitlines()), 2)
+
+        self.ff("domain", "rm", "vendored")
+        self.assertFalse((self.root / "vendor").exists())
+        self.assertNotIn("vendored", self.config()["domains"])
+        self.assertIn("removed:    vendored", self.ff("status"))
+
+    def test_domain_from_archive_and_errors(self):
+        lib = self.make_dependency()
+        run(["archive", "lib-1", "-o", "lib.json.gz"], lib)
+        self.ff(
+            "domain",
+            "add",
+            "lib",
+            "1",
+            "--source",
+            str(lib / "lib.json.gz"),
+            "--path",
+            "lib",
+        )
+        self.assertEqual(self.read("lib/lib.py"), "v = 1\n")
+        self.assertRegex(self.ff("tag", "-v"), r"lib-1 +store")
+
+        with self.assertRaisesRegex(FFError, "already points at"):
+            self.ff(
+                "domain",
+                "add",
+                "other",
+                "--ref",
+                "lib-1",
+                "--source",
+                str(lib),
+                "--rev",
+                "lib-2",
+            )
+        with self.assertRaisesRegex(FFError, "overlaps"):
+            self.ff("domain", "add", "x", "1", "--path", "lib/inner")
+        with self.assertRaisesRegex(FFError, "own domain"):
+            self.ff("domain", "rm", self.root.name)
+        with self.assertRaisesRegex(FFError, "give a version"):
+            self.ff("domain", "add", "y")
+        self.write("tracked/a.txt", "a\n")
+        self.ff("add", ".")
+        with self.assertRaisesRegex(FFError, "has tracked files"):
+            self.ff("domain", "add", "z", "1", "--path", "tracked")
 
     def test_errors(self):
         with self.assertRaisesRegex(FFError, "does not have any commits"):

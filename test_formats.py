@@ -14,8 +14,12 @@ class DecodeTests(unittest.TestCase):
     def test_json_styles_are_detected_and_kept(self):
         obj = {"name": "é", "n": [1, 2.5, None, True], "empty": {}, "e": []}
         for kwargs in (
-            {"indent": 2}, {"indent": 4}, {"indent": "\t"}, {},
-            {"separators": (",", ":")}, {"indent": 2, "ensure_ascii": False},
+            {"indent": 2},
+            {"indent": 4},
+            {"indent": "\t"},
+            {},
+            {"separators": (",", ":")},
+            {"indent": 2, "ensure_ascii": False},
         ):
             for newline in ("", "\n"):
                 data = (json.dumps(obj, **kwargs) + newline).encode()
@@ -28,8 +32,15 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual(self.roundtrip(b'["a", "b"]', "json").data, ["a", "b"])
 
     def test_lossy_parses_fall_back_to_text(self):
-        for data in (b'{ "a" :1}\n', b'{"a": 1.50}', b'{"a": 1, "a": 2}', b"// c\n{}",
-                     b"[NaN]", b'{\n  "a": 1}', b"not json"):
+        for data in (
+            b'{ "a" :1}\n',
+            b'{"a": 1.50}',
+            b'{"a": 1, "a": 2}',
+            b"// c\n{}",
+            b"[NaN]",
+            b'{\n  "a": 1}',
+            b"not json",
+        ):
             self.assertIsInstance(self.roundtrip(data, "json"), list, data)
 
     def test_jsonl_csv_tsv(self):
@@ -38,8 +49,12 @@ class DecodeTests(unittest.TestCase):
         table = self.roundtrip(b'name,note\r\nbolt,"a, b"\r\n', "csv")
         self.assertEqual(table.data, [["name", "note"], ["bolt", "a, b"]])
         self.assertEqual(table.style["lineterminator"], "\r\n")
-        self.assertEqual(self.roundtrip(b"a\tb\n1\t2\n", "tsv").data, [["a", "b"], ["1", "2"]])
-        self.assertIsInstance(self.roundtrip(b'a,"b\n', "csv"), list)  # unterminated quote
+        self.assertEqual(
+            self.roundtrip(b"a\tb\n1\t2\n", "tsv").data, [["a", "b"], ["1", "2"]]
+        )
+        self.assertIsInstance(
+            self.roundtrip(b'a,"b\n', "csv"), list
+        )  # unterminated quote
 
     def test_text_and_binary(self):
         self.assertEqual(self.roundtrip(b"a\nb", "text"), ["a\n", "b"])
@@ -51,7 +66,9 @@ class DecodeTests(unittest.TestCase):
     def test_extensions_and_helpers(self):
         self.assertEqual(format_for_extension("a/b/C.JSON"), "json")
         self.assertEqual(format_for_extension("x.ndjson"), "jsonl")
-        self.assertEqual(format_for_extension(".json"), "text")  # a dotfile, not an extension
+        self.assertEqual(
+            format_for_extension(".json"), "text"
+        )  # a dotfile, not an extension
         self.assertEqual(format_for_extension("Makefile"), "text")
         value = decode(b'{"a": 1}', "json")
         self.assertEqual(format_of(value), "json")
@@ -77,7 +94,10 @@ class StoreTests(unittest.TestCase):
             format_changes(diff_values(old.data, new.data)),
             "~ port: 80 -> 8080\n+ tags[1]: 'z'",
         )
-        self.assertEqual(split(old, "sharded")[0].id, split(decode(encode(old), "json"), "sharded")[0].id)
+        self.assertEqual(
+            split(old, "sharded")[0].id,
+            split(decode(encode(old), "json"), "sharded")[0].id,
+        )
 
 
 if __name__ == "__main__":

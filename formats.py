@@ -50,6 +50,7 @@ class Codec:
 # JSON
 # ===================================================================
 
+
 def reject_constant(name: str) -> None:
     raise ValueError(f"{name} is not JSON")
 
@@ -81,7 +82,12 @@ def dump_json(data: Any, style: Style) -> str:
 def json_styles(indent: str | None, newline: bool) -> list[Style]:
     separators = [[",", ": "]] if indent else [[", ", ": "], [",", ":"]]
     return [
-        {"indent": indent, "separators": sep, "ensure_ascii": ascii_only, "newline": newline}
+        {
+            "indent": indent,
+            "separators": sep,
+            "ensure_ascii": ascii_only,
+            "newline": newline,
+        }
         for sep in separators
         for ascii_only in (False, True)
     ]
@@ -104,16 +110,21 @@ def parse_jsonl(text: str) -> tuple[list, list[Style]]:
 
 
 def render_jsonl(data: list, style: Style) -> str:
-    return "\n".join(dump_json(item, style) for item in data) + ("\n" if style["newline"] else "")
+    return "\n".join(dump_json(item, style) for item in data) + (
+        "\n" if style["newline"] else ""
+    )
 
 
 # ===================================================================
 # CSV / TSV: a list of rows, each a list of strings
 # ===================================================================
 
+
 def csv_parser(delimiter: str) -> Callable[[str], tuple[list, list[Style]]]:
     def parse(text: str) -> tuple[list, list[Style]]:
-        rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True))
+        rows = list(
+            csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+        )
         if not rows:
             raise ValueError("empty")
         terminator = "\r\n" if "\r\n" in text else "\n"
@@ -124,7 +135,9 @@ def csv_parser(delimiter: str) -> Callable[[str], tuple[list, list[Style]]]:
 
 def render_csv(rows: list, style: Style) -> str:
     out = io.StringIO()
-    csv.writer(out, delimiter=style["delimiter"], lineterminator=style["lineterminator"]).writerows(rows)
+    csv.writer(
+        out, delimiter=style["delimiter"], lineterminator=style["lineterminator"]
+    ).writerows(rows)
     return out.getvalue()
 
 
@@ -165,6 +178,7 @@ def format_for_extension(path: str) -> str:
 # Decode / encode
 # ===================================================================
 
+
 def decode_text(data: bytes) -> list[str] | bytes:
     try:
         return data.decode("utf-8").splitlines(keepends=True)
@@ -180,7 +194,9 @@ def parse_as(fmt: str, data: bytes) -> Parsed | None:
         value, styles = codec.parse(text)
     except (UnicodeDecodeError, ValueError, csv.Error, RecursionError):
         return None
-    return next((Parsed(fmt, value, s) for s in styles if codec.render(value, s) == text), None)
+    return next(
+        (Parsed(fmt, value, s) for s in styles if codec.render(value, s) == text), None
+    )
 
 
 def decode(data: bytes, fmt: str = "text") -> Any:
@@ -209,4 +225,8 @@ def format_of(value: Any) -> str:
 
 def text_of(value: Any) -> list[str] | None:
     """A file's lines for a text diff, or None for binary."""
-    return None if value is None or isinstance(value, bytes) else decode_text(encode(value))
+    return (
+        None
+        if value is None or isinstance(value, bytes)
+        else decode_text(encode(value))
+    )

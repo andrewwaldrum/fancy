@@ -64,9 +64,12 @@ ARCHIVE_VERSION = 1
 # Hashing
 # ===================================================================
 
+
 def canonical(obj: Object) -> bytes:
     """The one byte encoding of an object that its id is computed from."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return json.dumps(
+        obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode()
 
 
 def digest(obj: Object) -> str:
@@ -93,11 +96,17 @@ def leaf_key(value: Any) -> str:
     obj = leaf_object(value)
     if obj is not None:
         return digest(obj)
-    return sha1(f"unserializable:{type(value).__qualname__}:{value!r}".encode()).hexdigest()
+    return sha1(
+        f"unserializable:{type(value).__qualname__}:{value!r}".encode()
+    ).hexdigest()
 
 
 def kind_name(kind: type) -> str:
-    return kind.__name__ if kind in (list, dict) else f"{kind.__module__}:{kind.__qualname__}"
+    return (
+        kind.__name__
+        if kind in (list, dict)
+        else f"{kind.__module__}:{kind.__qualname__}"
+    )
 
 
 def kind_type(name: str) -> type:
@@ -110,6 +119,7 @@ def kind_type(name: str) -> type:
 # ===================================================================
 # Parts: Ref, Node, (Store below)
 # ===================================================================
+
 
 @dataclass(frozen=True)
 class Ref:
@@ -140,7 +150,11 @@ class Node:
         return digest(self.to_object())
 
     def to_object(self) -> Object:
-        return {"type": "node", "kind": kind_name(self.kind), "children": child_ids(self.children)}
+        return {
+            "type": "node",
+            "kind": kind_name(self.kind),
+            "children": child_ids(self.children),
+        }
 
 
 Shape = Ref | Node  # or a nested Store, in sharded mode
@@ -149,7 +163,11 @@ Structure = dict[str, Any] | list[Any]  # children, keyed or positional
 
 def entries(structure: Structure) -> list[tuple[Any, Any]]:
     """(key, child) pairs; keys are indices for lists."""
-    return list(structure.items()) if isinstance(structure, dict) else list(enumerate(structure))
+    return (
+        list(structure.items())
+        if isinstance(structure, dict)
+        else list(enumerate(structure))
+    )
 
 
 def map_structure(structure: Structure, f: Callable[[Any], Any]) -> Structure:
@@ -187,6 +205,7 @@ def is_instance(value: Any) -> bool:
 # Splitting values into (structure, content) and joining them back
 # ===================================================================
 
+
 def split(value: Any, mode: Mode = "unified") -> tuple[Shape, Content]:
     """Break a value into (shape, content). In sharded mode, dicts and lists
     become Stores that hold their own content."""
@@ -195,7 +214,9 @@ def split(value: Any, mode: Mode = "unified") -> tuple[Shape, Content]:
 
     if isinstance(value, dict):
         parts = {k: split(v, mode) for k, v in value.items()}
-        return Node(dict, {k: s for k, (s, _) in parts.items()}), union(c for _, c in parts.values())
+        return Node(dict, {k: s for k, (s, _) in parts.items()}), union(
+            c for _, c in parts.values()
+        )
 
     if isinstance(value, list):
         parts = [split(v, mode) for v in value]
@@ -237,18 +258,19 @@ def assoc(structure: Structure, key: Any, shape: Any) -> Structure:
         return {**structure, key: shape}
     if not isinstance(key, int) or not 0 <= key <= len(structure):
         raise IndexError(f"list store index out of range: {key!r}")
-    return [*structure[:key], shape, *structure[key + 1:]]
+    return [*structure[:key], shape, *structure[key + 1 :]]
 
 
 def dissoc(structure: Structure, key: Any) -> Structure:
     if isinstance(structure, dict):
         return {k: s for k, s in structure.items() if k != key}
-    return [*structure[:key], *structure[key + 1:]]
+    return [*structure[:key], *structure[key + 1 :]]
 
 
 # ===================================================================
 # Store
 # ===================================================================
+
 
 @dataclass(frozen=True)
 class Store(Mapping):
@@ -331,7 +353,9 @@ class Store(Mapping):
         live = set().union(*map(refs, kids(self)))
         return replace(
             self,
-            structure=map_structure(self.structure, lambda s: s.gc() if isinstance(s, Store) else s),
+            structure=map_structure(
+                self.structure, lambda s: s.gc() if isinstance(s, Store) else s
+            ),
             content={k: v for k, v in self.content.items() if k in live},
         )
 
@@ -359,7 +383,11 @@ def to_store(value: Mapping | list, mode: Mode = "unified") -> Store:
     """Any dict or list as a Store (built in one pass)."""
     if isinstance(value, Mapping):
         parts = {k: split(v, mode) for k, v in value.items()}
-        return Store({k: s for k, (s, _) in parts.items()}, union(c for _, c in parts.values()), mode)
+        return Store(
+            {k: s for k, (s, _) in parts.items()},
+            union(c for _, c in parts.values()),
+            mode,
+        )
     if isinstance(value, list):
         parts = [split(v, mode) for v in value]
         return Store([s for s, _ in parts], union(c for _, c in parts), mode)
@@ -381,6 +409,7 @@ store_to_dict = store_value
 # Serialization: Store <-> objects, and single-file archives
 # ===================================================================
 
+
 def iter_objects(
     shape: Any, content: Content, skip: Callable[[str], bool] = lambda oid: False
 ) -> Iterator[tuple[str, Object]]:
@@ -392,7 +421,9 @@ def iter_objects(
     if isinstance(shape, Ref):
         obj = leaf_object(content[shape.key])
         if obj is None:
-            raise TypeError(f"cannot serialize a {type(content[shape.key]).__name__} leaf")
+            raise TypeError(
+                f"cannot serialize a {type(content[shape.key]).__name__} leaf"
+            )
         yield shape.key, obj
         return
     own = shape.content if isinstance(shape, Store) else content
@@ -406,8 +437,11 @@ def to_objects(store: Store) -> Objects:
     return dict(iter_objects(store, store.content))
 
 
-def from_objects(get: Getter, root: str) -> Store:
-    """Rebuild a Store from its objects. Shared subtrees are decoded once."""
+def decoders(
+    get: Getter,
+) -> tuple[Callable[[str], tuple[Any, Content]], Callable[[str], "Store"]]:
+    """(shape, store) decoders over one object source; shared subtrees are
+    decoded once."""
 
     @lru_cache(maxsize=None)
     def shape(oid: str) -> tuple[Any, Content]:
@@ -437,7 +471,17 @@ def from_objects(get: Getter, root: str) -> Store:
         structure, content = decode_children(obj["kind"] == "list", obj["entries"])
         return Store(structure, content, obj["mode"])
 
-    return store(root)
+    return shape, store
+
+
+def from_objects(get: Getter, root: str) -> Store:
+    """Rebuild a Store from its objects."""
+    return decoders(get)[1](root)
+
+
+def value_from_objects(get: Getter, oid: str) -> Any:
+    """Rebuild the value of any store, node or leaf object."""
+    return join(*decoders(get)[0](oid))
 
 
 def object_children(obj: Object) -> list[str]:
@@ -449,7 +493,12 @@ def object_children(obj: Object) -> list[str]:
 
 
 def make_archive(root: str, objects: Objects) -> Object:
-    return {"format": ARCHIVE_FORMAT, "version": ARCHIVE_VERSION, "root": root, "objects": objects}
+    return {
+        "format": ARCHIVE_FORMAT,
+        "version": ARCHIVE_VERSION,
+        "root": root,
+        "objects": objects,
+    }
 
 
 def archive(store: Store) -> Object:
@@ -473,6 +522,7 @@ def unarchive(data: Object, verify: bool = True) -> Store:
 # ===================================================================
 # Diff: walk only where ids differ
 # ===================================================================
+
 
 @dataclass(frozen=True)
 class Change:
@@ -507,7 +557,13 @@ def diff_values(a: Any, b: Any) -> list[Change]:
     return list(diff_shapes(*split(a, "sharded"), *split(b, "sharded"), ()))
 
 
-def diff_shapes(a: Any, ca: Content, b: Any, cb: Content, path: tuple) -> Iterator[Change]:
+def diff_shapes(
+    a: Any,
+    ca: Content,
+    b: Any,
+    cb: Content,
+    path: tuple,
+) -> Iterator[Change]:
     if a.id == b.id:
         return
     kind = container_kind(a)
@@ -519,7 +575,13 @@ def diff_shapes(a: Any, ca: Content, b: Any, cb: Content, path: tuple) -> Iterat
     yield from (diff_lists if kind is list else diff_keyed)(xa, ca, xb, cb, path)
 
 
-def diff_keyed(xa: dict, ca: Content, xb: dict, cb: Content, path: tuple) -> Iterator[Change]:
+def diff_keyed(
+    xa: dict,
+    ca: Content,
+    xb: dict,
+    cb: Content,
+    path: tuple,
+) -> Iterator[Change]:
     for k in [*xa, *(k for k in xb if k not in xa)]:
         if k not in xb:
             yield Change((*path, k), "removed", old=join(xa[k], ca))
@@ -529,8 +591,16 @@ def diff_keyed(xa: dict, ca: Content, xb: dict, cb: Content, path: tuple) -> Ite
             yield from diff_shapes(xa[k], ca, xb[k], cb, (*path, k))
 
 
-def diff_lists(xa: list, ca: Content, xb: list, cb: Content, path: tuple) -> Iterator[Change]:
-    matcher = SequenceMatcher(None, [s.id for s in xa], [s.id for s in xb], autojunk=False)
+def diff_lists(
+    xa: list,
+    ca: Content,
+    xb: list,
+    cb: Content,
+    path: tuple,
+) -> Iterator[Change]:
+    matcher = SequenceMatcher(
+        None, [s.id for s in xa], [s.id for s in xb], autojunk=False
+    )
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
             continue
@@ -544,7 +614,10 @@ def diff_lists(xa: list, ca: Content, xb: list, cb: Content, path: tuple) -> Ite
 
 
 def format_path(path: tuple) -> str:
-    return "".join(f"[{k}]" if isinstance(k, int) else f".{k}" for k in path).lstrip(".") or "<root>"
+    return (
+        "".join(f"[{k}]" if isinstance(k, int) else f".{k}" for k in path).lstrip(".")
+        or "<root>"
+    )
 
 
 def format_changes(changes: Iterable[Change]) -> str:
@@ -562,6 +635,7 @@ def format_changes(changes: Iterable[Change]) -> str:
 # JSON and display
 # ===================================================================
 
+
 def encode_dataclass(value: Any) -> dict[str, Any]:
     """json `default` hook: dataclass instances become JSON objects."""
     if is_instance(value):
@@ -574,7 +648,11 @@ def json_to_dict(json_path: str) -> Any:
         return json.load(f)
 
 
-def store_to_json(store: Store, indent: int | None = None, width: int = 88) -> str:
+def store_to_json(
+    store: Store,
+    indent: int | None = None,
+    width: int = 88,
+) -> str:
     """Serialize store values, representing dataclasses as JSON objects.
 
     Compact single-line JSON by default; pass `indent` for the
@@ -649,7 +727,9 @@ def show(store: Store, values: bool = True, references: bool = True) -> str:
     """
 
     def header(s: Store) -> str:
-        return f"Store[{s.mode}] #{s.id[:7]} ({len(s)} entries, {len(s.content)} leaves)"
+        return (
+            f"Store[{s.mode}] #{s.id[:7]} ({len(s)} entries, {len(s.content)} leaves)"
+        )
 
     def name(key: Any) -> str:
         return f"[{key}]" if isinstance(key, int) else str(key)
@@ -683,7 +763,9 @@ def show(store: Store, values: bool = True, references: bool = True) -> str:
             shown = f" = {value!r:<{width}}" if values else ""
             yield f"  {key[:6]}{shown}  ×{counts.get(key, 0)}"
         for key, shard in s.shards().items():
-            yield from tables(shard, f"{path}{name(key) if isinstance(key, int) else '.' + key}")
+            yield from tables(
+                shard, f"{path}{name(key) if isinstance(key, int) else '.' + key}"
+            )
 
     lines = [header(store), *walk(store, store.content, "")]
     if references:
