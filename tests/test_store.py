@@ -4,10 +4,26 @@ from dataclasses import dataclass
 
 from fancy.gen_data import generate, stats
 from fancy.store import (
-    Change, archive, diff, format_changes, from_objects, leaf_key, to_objects, to_store,
+    Change,
+    archive,
+    diff,
+    format_changes,
+    from_objects,
+    leaf_key,
+    to_objects,
+    to_store,
     unarchive,
 )
-from fancy.store import Node, Ref, Store, dict_to_store, format_json, show, store_to_dict, store_to_json
+from fancy.store import (
+    Node,
+    Ref,
+    Store,
+    to_store,
+    format_json,
+    show,
+    store_value,
+    store_to_json,
+)
 
 
 @dataclass
@@ -18,7 +34,7 @@ class User:
 
 class ToJsonTests(unittest.TestCase):
     def test_serializes_nested_dataclasses_and_json_values(self):
-        store = dict_to_store(
+        store = to_store(
             {"users": [User("Alice", ["admin"]), User("Bob", [])], "enabled": True}
         )
 
@@ -34,7 +50,7 @@ class ToJsonTests(unittest.TestCase):
         )
 
     def test_rejects_unsupported_values(self):
-        store = dict_to_store({"value": {1, 2}})
+        store = to_store({"value": {1, 2}})
 
         with self.assertRaisesRegex(TypeError, "set is not JSON serializable"):
             store_to_json(store)
@@ -98,8 +114,8 @@ def every_content(store: Store):
 class ModeTests(unittest.TestCase):
     def setUp(self):
         self.data = org_data()
-        self.unified = dict_to_store(self.data)
-        self.sharded = dict_to_store(self.data, mode="sharded")
+        self.unified = to_store(self.data)
+        self.sharded = to_store(self.data, mode="sharded")
 
     def test_default_is_unified(self):
         self.assertEqual(Store().mode, "unified")
@@ -111,8 +127,8 @@ class ModeTests(unittest.TestCase):
             Store(mode="scattered")
 
     def test_both_modes_round_trip(self):
-        self.assertEqual(store_to_dict(self.unified), self.data)
-        self.assertEqual(store_to_dict(self.sharded), self.data)
+        self.assertEqual(store_value(self.unified), self.data)
+        self.assertEqual(store_value(self.sharded), self.data)
         self.assertEqual(
             json.loads(store_to_json(self.sharded)),
             json.loads(store_to_json(self.unified)),
@@ -187,7 +203,7 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(self.sharded.with_mode("unified"), self.unified)
 
     def test_merge_keeps_left_mode(self):
-        merged = self.sharded | dict_to_store({"x": 1})
+        merged = self.sharded | to_store({"x": 1})
         self.assertEqual(merged.mode, "sharded")
         self.assertEqual(merged["x"], 1)
 
@@ -195,41 +211,49 @@ class ModeTests(unittest.TestCase):
 class ShowTests(unittest.TestCase):
     def test_draws_unified_and_sharded_trees(self):
         data = {"a": 1, "d": {"x": "hi", "inner": {"y": [2, 3]}}}
-        unified = show(dict_to_store(data), values=True)
-        sharded = show(dict_to_store(data, mode="sharded"))
+        unified = show(to_store(data), values=True)
+        sharded = show(to_store(data, mode="sharded"))
 
-        self.assertRegex(unified, r"^Store\[unified\] #[0-9a-f]{7} \(2 entries, 4 leaves\)")
+        self.assertRegex(
+            unified, r"^Store\[unified\] #[0-9a-f]{7} \(2 entries, 4 leaves\)"
+        )
         self.assertIn("└── d: dict", unified)
         self.assertIn("    └── inner: dict", unified)
         self.assertIn("            ├── [0]: →", unified)
         self.assertIn("= 'hi'", unified)
 
-        self.assertRegex(sharded, r"└── d: Store\[sharded\] #\w+ \(2 entries, 1 leaves\)")
-        self.assertRegex(sharded, r"    └── inner: Store\[sharded\] #\w+ \(1 entries, 0 leaves\)")
-        self.assertRegex(sharded, r"        └── y: Store\[sharded\] #\w+ \(2 entries, 2 leaves\)")
+        self.assertRegex(
+            sharded, r"└── d: Store\[sharded\] #\w+ \(2 entries, 1 leaves\)"
+        )
+        self.assertRegex(
+            sharded, r"    └── inner: Store\[sharded\] #\w+ \(1 entries, 0 leaves\)"
+        )
+        self.assertRegex(
+            sharded, r"        └── y: Store\[sharded\] #\w+ \(2 entries, 2 leaves\)"
+        )
 
     def test_lists_references_with_counts(self):
         data = {"a": "dev", "b": ["dev", "ops"], "d": {"x": "dev", "y": {"z": 1}}}
-        unified = show(dict_to_store(data))
+        unified = show(to_store(data))
         self.assertIn("references in <base> (3):", unified)
         self.assertRegex(unified, r"= 'dev'\s+×3")
 
         # unused content shows ×0 until gc
-        stale = show(dict_to_store(data).delete("a").delete("d"))
+        stale = show(to_store(data).delete("a").delete("d"))
         self.assertRegex(stale, r"= 'dev'\s+×1")
         self.assertRegex(stale, r"= 1\s+×0")
 
-        sharded = show(dict_to_store(data, mode="sharded"))
+        sharded = show(to_store(data, mode="sharded"))
         self.assertRegex(sharded, r"references in <base> \(1\):\n.*'dev'\s+×1")
         self.assertIn("references in <base>.b (2):", sharded)
         self.assertIn("references in <base>.d (1):", sharded)
         self.assertIn("references in <base>.d.y (1):", sharded)
 
     def test_can_hide_references(self):
-        self.assertNotIn("references", show(dict_to_store({"a": 1}), references=False))
+        self.assertNotIn("references", show(to_store({"a": 1}), references=False))
 
     def test_can_hide_values(self):
-        self.assertNotIn("=", show(dict_to_store({"secret": "pw"}), values=False))
+        self.assertNotIn("=", show(to_store({"secret": "pw"}), values=False))
 
 
 class GeneratedDataTests(unittest.TestCase):
@@ -242,8 +266,12 @@ class GeneratedDataTests(unittest.TestCase):
         by_depth = [stats(generate(width=2, depth=d)) for d in (1, 4, 8)]
 
         # width adds entries and nodes
-        self.assertEqual([len(generate(width=w, depth=2)) for w in (1, 4, 8)], [2, 8, 16])
-        self.assertEqual([s["nodes"] for s in by_width], sorted(s["nodes"] for s in by_width))
+        self.assertEqual(
+            [len(generate(width=w, depth=2)) for w in (1, 4, 8)], [2, 8, 16]
+        )
+        self.assertEqual(
+            [s["nodes"] for s in by_width], sorted(s["nodes"] for s in by_width)
+        )
 
         # depth adds nesting, but not entries
         self.assertEqual({len(generate(width=2, depth=d)) for d in (1, 4, 8)}, {4})
@@ -256,14 +284,14 @@ class GeneratedDataTests(unittest.TestCase):
             data = generate(width, depth, seed=width + depth)
             for mode in ("unified", "sharded"):
                 with self.subTest(width=width, depth=depth, mode=mode):
-                    store = dict_to_store(data, mode=mode)
-                    self.assertEqual(store_to_dict(store), data)
+                    store = to_store(data, mode=mode)
+                    self.assertEqual(store_value(store), data)
                     self.assertEqual(json.loads(store_to_json(store)), data)
 
             # unified dedupes everything into one table; sharding repeats
             # leaves per shard, so it holds more content overall
-            unified = dict_to_store(data)
-            sharded = dict_to_store(data, mode="sharded")
+            unified = to_store(data)
+            sharded = to_store(data, mode="sharded")
             self.assertEqual(len(unified.content), stats(data)["unique_leaves"])
             self.assertGreater(len(every_content(sharded)), len(unified.content))
 
@@ -290,10 +318,12 @@ class FormatJsonTests(unittest.TestCase):
 
     def test_width_zero_matches_json_dumps_indent(self):
         data = {"a": [1, {"b": None}], "c": {}, "d": []}
-        self.assertEqual(format_json(data, indent=4, width=0), json.dumps(data, indent=4))
+        self.assertEqual(
+            format_json(data, indent=4, width=0), json.dumps(data, indent=4)
+        )
 
     def test_store_to_json_indent_option(self):
-        store = dict_to_store({"users": [User("Alice", ["admin"])], "n": 1})
+        store = to_store({"users": [User("Alice", ["admin"])], "n": 1})
         self.assertNotIn("\n", store_to_json(store))
         pretty = store_to_json(store, indent=2, width=20)
         self.assertIn('\n  "users": [', pretty)
@@ -322,14 +352,18 @@ class HashTests(unittest.TestCase):
         self.assertNotEqual(base.id, changed.id)
         # only the path to the change gets new ids; siblings keep theirs
         self.assertEqual(base.structure["teams"].id, changed.structure["teams"].id)
-        self.assertNotEqual(base.structure["settings"].id, changed.structure["settings"].id)
+        self.assertNotEqual(
+            base.structure["settings"].id, changed.structure["settings"].id
+        )
 
     def test_leaf_keys_keep_types_apart(self):
         keys = {leaf_key(v) for v in (1, 1.0, True, "1", b"1", None, 0, False)}
         self.assertEqual(len(keys), 8)
 
     def test_dict_order_is_part_of_the_state(self):
-        self.assertNotEqual(to_store({"a": 1, "b": 2}).id, to_store({"b": 2, "a": 1}).id)
+        self.assertNotEqual(
+            to_store({"a": 1, "b": 2}).id, to_store({"b": 2, "a": 1}).id
+        )
 
     def test_garbage_content_does_not_change_the_id(self):
         store = to_store({"a": 1, "b": 2})
@@ -380,8 +414,11 @@ class ListStoreTests(unittest.TestCase):
 
 class SerializationTests(unittest.TestCase):
     def cases(self):
-        yield {"scalars": [1, 1.0, True, None, "1", b"\x00\xff"], "point": Point(1, 2),
-               "nested": {"a": {"b": [{"c": 3}]}, "order": {"z": 1, "a": 2}}}
+        yield {
+            "scalars": [1, 1.0, True, None, "1", b"\x00\xff"],
+            "point": Point(1, 2),
+            "nested": {"a": {"b": [{"c": 3}]}, "order": {"z": 1, "a": 2}},
+        }
         yield ["a", ["b", "c"], [], {}]
         yield generate(width=3, depth=3)
 
@@ -397,6 +434,7 @@ class SerializationTests(unittest.TestCase):
 
     def test_every_object_is_named_by_its_hash(self):
         from fancy.store import digest
+
         objects = to_objects(to_store(org_data(), "sharded"))
         self.assertTrue(all(digest(obj) == oid for oid, obj in objects.items()))
 
@@ -408,13 +446,17 @@ class SerializationTests(unittest.TestCase):
 
     def test_shared_subtrees_are_one_object(self):
         same = ["x", "y"]
-        objects = to_objects(to_store({"a": same, "b": same, "c": [same, same]}, "sharded"))
+        objects = to_objects(
+            to_store({"a": same, "b": same, "c": [same, same]}, "sharded")
+        )
         # root + c + one shared list + 2 leaves
         self.assertEqual(len(objects), 5)
 
     def test_archive_is_self_contained_and_verified(self):
         store = to_store(org_data(), "sharded")
-        data = json.loads(json.dumps(archive(store)))  # survives a trip through JSON text
+        data = json.loads(
+            json.dumps(archive(store))
+        )  # survives a trip through JSON text
         self.assertEqual(unarchive(data), store)
         oid = next(k for k, o in data["objects"].items() if o.get("value") == "London")
         data["objects"][oid]["value"] = "Paris"
@@ -440,20 +482,32 @@ class DiffTests(unittest.TestCase):
         for mode in ("unified", "sharded"):
             with self.subTest(mode=mode):
                 result = diff(to_store(old, mode), to_store(new, mode))
-                self.assertEqual(result, [
-                    Change(("settings", "limits", "burst", "cpu"), "changed", 8, 16),
-                    Change(("teams", "web", "oncall", 2), "added", new={"who": "Kim", "days": 1}),
-                    Change(("empty",), "removed", old={}),
-                    Change(("motto",), "added", new="ship it"),
-                ])
+                self.assertEqual(
+                    result,
+                    [
+                        Change(
+                            ("settings", "limits", "burst", "cpu"), "changed", 8, 16
+                        ),
+                        Change(
+                            ("teams", "web", "oncall", 2),
+                            "added",
+                            new={"who": "Kim", "days": 1},
+                        ),
+                        Change(("empty",), "removed", old={}),
+                        Change(("motto",), "added", new="ship it"),
+                    ],
+                )
 
     def test_list_items_are_aligned_not_shifted(self):
         old = to_store(["a\n", "b\n", "c\n", "d\n"])
         new = to_store(["a\n", "new\n", "b\n", "c\n"])
-        self.assertEqual(diff(old, new), [
-            Change((1,), "added", new="new\n"),
-            Change((3,), "removed", old="d\n"),
-        ])
+        self.assertEqual(
+            diff(old, new),
+            [
+                Change((1,), "added", new="new\n"),
+                Change((3,), "removed", old="d\n"),
+            ],
+        )
 
     def test_dataclasses_compare_by_field(self):
         old = to_store({"p": Point(1, 2)})
@@ -463,15 +517,19 @@ class DiffTests(unittest.TestCase):
     def test_works_across_modes_and_type_changes(self):
         old = to_store({"a": [1, 2], "b": "text"}, "unified")
         new = to_store({"a": [1, 3], "b": ["now", "a", "list"]}, "sharded")
-        self.assertEqual(format_changes(diff(old, new)),
-                         "~ a[1]: 2 -> 3\n~ b: 'text' -> ['now', 'a', 'list']")
+        self.assertEqual(
+            format_changes(diff(old, new)),
+            "~ a[1]: 2 -> 3\n~ b: 'text' -> ['now', 'a', 'list']",
+        )
 
     def test_skips_equal_subtrees_without_reading_them(self):
         big = {f"k{i}": {"deep": [i, {"x": i}]} for i in range(200)}
         old = to_store({"big": big, "v": 1}, "sharded")
         new = to_store({"big": big, "v": 2}, "sharded")
         # poison the shared subtree: if diff looked inside, it would fail
-        poisoned = Store({**new.structure, "big": Store({}, {}, "sharded")}, new.content, "sharded")
+        poisoned = Store(
+            {**new.structure, "big": Store({}, {}, "sharded")}, new.content, "sharded"
+        )
         object.__setattr__(poisoned.structure["big"], "id", old.structure["big"].id)
         self.assertEqual(diff(old, poisoned), [Change(("v",), "changed", 1, 2)])
 

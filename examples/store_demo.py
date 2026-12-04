@@ -1,17 +1,17 @@
 """Demos for store.py.
 
-    python examples/store_demo.py                         # basic walkthrough
-    python examples/store_demo.py -w 2 -d 2               # generated AST data (see fancy.gen_data)
-    python examples/store_demo.py -w 2 -d 2 -m sharded    # ... in sharded mode
-    python examples/store_demo.py --json data.json        # any JSON file
-    python examples/store_demo.py -w 1 -d 2 --as-json     # readable JSON instead of the tree
+python examples/store_demo.py                         # basic walkthrough
+python examples/store_demo.py -w 2 -d 2               # generated AST data (see fancy.gen_data)
+python examples/store_demo.py -w 2 -d 2 -m sharded    # ... in sharded mode
+python examples/store_demo.py --json data.json        # any JSON file
+python examples/store_demo.py -w 1 -d 2 --as-json     # readable JSON instead of the tree
 """
 
 import argparse
 from dataclasses import dataclass
 
 from fancy.gen_data import generate
-from fancy.store import dict_to_store, json_to_dict, show, store_to_json
+from fancy.store import to_store, json_to_dict, show, store_to_json
 
 
 def basic_demo():
@@ -20,7 +20,7 @@ def basic_demo():
         name: str
         tags: list
 
-    store = dict_to_store(
+    store = to_store(
         {
             "title": "Hello",
             "count": 3,
@@ -64,10 +64,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("-w", "--width", type=int, help="generated data width")
     parser.add_argument("-d", "--depth", type=int, help="generated data depth")
     parser.add_argument("-s", "--seed", type=int, default=0)
-    parser.add_argument("-m", "--mode", choices=["unified", "sharded"], default="unified")
+    parser.add_argument(
+        "-m", "--mode", choices=["unified", "sharded"], default="unified"
+    )
     parser.add_argument("--no-refs", action="store_true", help="hide reference tables")
     parser.add_argument(
-        "--as-json", action="store_true", help="print the store's values as readable JSON"
+        "--as-json",
+        action="store_true",
+        help="print the store's values as readable JSON",
     )
     parser.add_argument("--line-width", type=int, default=88, help="for --as-json")
     args = parser.parse_args(argv)
@@ -79,7 +83,7 @@ def main(argv: list[str] | None = None) -> None:
     else:
         basic_demo()
         return
-    store = dict_to_store(data, mode=args.mode)
+    store = to_store(data, mode=args.mode)
     if args.as_json:
         print(store_to_json(store, indent=2, width=args.line_width))
     else:

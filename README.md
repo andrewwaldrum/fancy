@@ -13,6 +13,7 @@ playground for data types and other experiments.
 src/fancy/    the package
 tests/        unittest tests (also run under pytest)
 examples/     runnable demos
+benchmarks/   timing benchmarks (tests/ only runs them at tiny scale)
 ```
 
 ## Use
@@ -31,4 +32,14 @@ PYTHONPATH=src python3.12 examples/store_demo.py
 ```sh
 PYTHONPATH=src python3.12 -m unittest discover -s tests
 # or: pytest
+```
+
+## Benchmark
+
+```sh
+python3.12 benchmarks/bench_ff.py                   # scale small (~90s)
+python3.12 benchmarks/bench_ff.py -s medium -r 3    # tiny|small|medium|large, best of 3
+python3.12 benchmarks/bench_ff.py -g text -g bigfile
+python3.12 benchmarks/bench_ff.py -o before.json    # save, then later:
+python3.12 benchmarks/bench_ff.py -c before.json    # compare (±% per step)
 ```

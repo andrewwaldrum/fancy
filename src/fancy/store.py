@@ -400,11 +400,6 @@ def store_value(store: Store) -> Any:
     return {k: join(s, store.content) for k, s in store.structure.items()}
 
 
-# Older names, kept for callers.
-dict_to_store = to_store
-store_to_dict = store_value
-
-
 # ===================================================================
 # Serialization: Store <-> objects, and single-file archives
 # ===================================================================
