@@ -90,6 +90,7 @@ from .store import (
     format_json,
     object_children,
     show,
+    store_value,
     to_store,
     union,
 )
@@ -183,7 +184,7 @@ def tree_store(files: Files) -> Store:
 
 
 def store_files(tree: Store) -> Files:
-    return flatten(tree.value())
+    return flatten(store_value(tree))
 
 
 def is_dir(shape: Any) -> bool:
@@ -196,7 +197,7 @@ def tree_paths(tree: Store, prefix: str = "") -> list[str]:
     """Every file path in a tree, without reading any file."""
     return [
         path
-        for name, shape in tree.structure.items()
+        for name, shape in tree.children.items()
         for path in (
             tree_paths(shape, f"{prefix}{name}/") if is_dir(shape) else [prefix + name]
         )
@@ -206,8 +207,8 @@ def tree_paths(tree: Store, prefix: str = "") -> list[str]:
 def lookup(tree: Store, path: str) -> Any:
     """A file's value by path, or None. Only that file is read."""
     *dirs, name = path_parts(path)
-    folder = reduce(lambda s, d: s.structure.get(d) if is_dir(s) else None, dirs, tree)
-    return folder[name] if is_dir(folder) and name in folder.structure else None
+    folder = reduce(lambda s, d: s.children.get(d) if is_dir(s) else None, dirs, tree)
+    return folder[name] if is_dir(folder) and name in folder.children else None
 
 
 # ===================================================================
@@ -219,9 +220,9 @@ def tree_changes(old: Store, new: Store, prefix: str = "") -> dict[str, str]:
     """path -> "new file" | "modified" | "deleted". Equal subtrees are skipped by id."""
     if old.id == new.id:
         return {}
-    names = [*old.structure, *(n for n in new.structure if n not in old.structure)]
+    names = [*old.children, *(n for n in new.children if n not in old.children)]
     return union(
-        entry_changes(old.structure.get(n), new.structure.get(n), prefix + n)
+        entry_changes(old.children.get(n), new.children.get(n), prefix + n)
         for n in names
     )
 

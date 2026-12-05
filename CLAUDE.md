@@ -1,0 +1,1 @@
+Use clear functional style with simple composable function where possible.  

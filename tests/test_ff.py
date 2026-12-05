@@ -26,6 +26,7 @@ from fancy.ff import (
     tree_store,
 )
 from fancy.formats import Parsed
+from fancy.store import shards
 
 
 class PureTests(unittest.TestCase):
@@ -47,10 +48,10 @@ class PureTests(unittest.TestCase):
         store = tree_store(
             {"src/lib/a.py": ["x\n"], "top.txt": ["y\n"], "img": b"\x89"}
         )
-        self.assertEqual(set(store.shards()), {"src", "top.txt"})  # binary stays a leaf
-        self.assertIs(store.structure["src"].kind, dict)  # directory
-        self.assertIs(store.structure["top.txt"].kind, list)  # file: list of lines
-        self.assertEqual(set(store.structure["src"].shards()), {"lib"})
+        self.assertEqual(set(shards(store)), {"src", "top.txt"})  # binary stays a leaf
+        self.assertIs(store.children["src"].kind, dict)  # directory
+        self.assertIs(store.children["top.txt"].kind, list)  # file: list of lines
+        self.assertEqual(set(shards(store.children["src"])), {"lib"})
 
     def test_tree_paths_and_lookup_read_by_path(self):
         tree = tree_store({"a/b/c.txt": ["x\n"], "a/d.bin": b"\x00", "e": []})
@@ -76,7 +77,7 @@ class PureTests(unittest.TestCase):
         old = tree_store({**big, "x": ["file\n"]})
         new = tree_store({**big, "x/inner.txt": ["now a dir\n"]})
         self.assertEqual(
-            old.structure["lib"].id, new.structure["lib"].id
+            old.children["lib"].id, new.children["lib"].id
         )  # skipped by id
         self.assertEqual(changes(old, new), {"x": "deleted", "x/inner.txt": "new file"})
 
@@ -130,7 +131,11 @@ class DomainPureTests(unittest.TestCase):
     def test_child_id_reads_objects_alone(self):
         store = {"type": "store", "kind": "dict", "entries": [["a", "id1"]]}
         lines = {"type": "store", "kind": "list", "entries": ["id2", "id3"]}
-        node = {"type": "node", "kind": "fancy.formats:Parsed", "children": [["data", "id4"]]}
+        node = {
+            "type": "node",
+            "kind": "fancy.formats:Parsed",
+            "children": [["data", "id4"]],
+        }
         self.assertEqual(child_id(store, "a"), "id1")
         self.assertEqual(child_id(lines, "1"), "id3")
         self.assertEqual(child_id(node, "data"), "id4")

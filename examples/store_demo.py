@@ -11,7 +11,15 @@ import argparse
 from dataclasses import dataclass
 
 from fancy.gen_data import generate
-from fancy.store import to_store, json_to_dict, show, store_to_json
+from fancy.store import (
+    dissoc,
+    gc,
+    json_to_dict,
+    show,
+    store_to_json,
+    to_store,
+    with_mode,
+)
 
 
 def basic_demo():
@@ -38,13 +46,13 @@ def basic_demo():
     assert list(store.content.values()).count(3) == 1
 
     # immutable updates, and gc removes orphaned content
-    smaller = store.delete("alice")
+    smaller = dissoc(store, "alice")
     assert "alice" not in smaller and "alice" in store
     assert "admin" in smaller.content.values()
-    assert "admin" not in smaller.gc().content.values()
+    assert "admin" not in gc(smaller).content.values()
 
     print(f"{len(store)} entries, {len(store.content)} unique leaf values")
-    print("structure of 'bob':", store.structure["bob"])
+    print("structure of 'bob':", store.children["bob"])
     print("============================")
     print("content", store.content)
     print("============================")
@@ -55,7 +63,7 @@ def basic_demo():
     print()
     print(show(store))
     print()
-    print(show(store.with_mode("sharded")))
+    print(show(with_mode(store, "sharded")))
 
 
 def main(argv: list[str] | None = None) -> None:

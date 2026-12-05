@@ -1,7 +1,14 @@
 import json
 import unittest
 
-from fancy.formats import Parsed, decode, encode, format_for_extension, format_of, text_of
+from fancy.formats import (
+    Parsed,
+    decode,
+    encode,
+    format_for_extension,
+    format_of,
+    text_of,
+)
 from fancy.store import diff_values, format_changes, split, to_store
 
 
@@ -79,13 +86,13 @@ class StoreTests(unittest.TestCase):
     def test_parsed_is_a_node_not_a_dict_store(self):
         value = decode(b'{"a": {"b": 1}}', "json")
         store = to_store({"f.json": value, "dir": {"a": {"b": 1}}}, mode="sharded")
-        self.assertNotIsInstance(store.structure["f.json"], type(store))
-        self.assertEqual(store.structure["f.json"].kind, Parsed)
-        self.assertIs(store.structure["dir"].kind, dict)
+        self.assertNotIsInstance(store.children["f.json"], type(store))
+        self.assertEqual(store.children["f.json"].kind, Parsed)
+        self.assertIs(store.children["dir"].kind, dict)
         self.assertEqual(store["f.json"], value)
         # same data, same id, whether it sits in a file or a directory
-        data_id = store.structure["f.json"].children["data"].id
-        self.assertEqual(data_id, store.structure["dir"].id)
+        data_id = store.children["f.json"].children["data"].id
+        self.assertEqual(data_id, store.children["dir"].id)
 
     def test_structural_diff(self):
         old = decode(b'{"port": 80, "tags": ["x", "y"]}', "json")

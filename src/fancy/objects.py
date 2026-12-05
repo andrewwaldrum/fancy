@@ -86,9 +86,7 @@ def save_object(objdir: Path, obj: Object) -> str:
 
 def save_store(objdir: Path, store: Store) -> str:
     """Write a store as loose objects, skipping what's already there."""
-    write_objects(
-        objdir, iter_objects(store, store.content, skip=partial(has_object, objdir))
-    )
+    write_objects(objdir, iter_objects(store, skip=partial(has_object, objdir)))
     return store.id
 
 
