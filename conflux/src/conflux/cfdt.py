@@ -40,7 +40,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-from typing import Generic, TypeVar
+from typing import Generic, Literal, TypeVar, get_args
 
 State = TypeVar("State")
 Edit = TypeVar("Edit")
@@ -58,6 +58,66 @@ class Change:
             "utf-8"
         )
         return sha256(header + b"\n" + self.payload).hexdigest()
+
+
+Hash = str
+Step = Callable[[State, Change], State]
+SyncMode = Literal["all", "required"]
+SYNC_MODES: tuple[str, ...] = get_args(SyncMode)
+
+
+def ordered(changes: Mapping[Hash, Change]) -> list[Change]:
+    """Changes in the one order every replica applies them in:
+    (clock, replica, hash)."""
+    return [
+        change
+        for _, change in sorted(
+            changes.items(), key=lambda item: (item[1].clock, item[1].replica, item[0])
+        )
+    ]
+
+
+def replay(initial: State, changes: Iterable[Change], step: Step) -> State:
+    """`initial` (copied) with `changes` applied in the order given."""
+    return reduce(step, changes, copy.deepcopy(initial))
+
+
+def same_state(
+    initial: State, changes: Mapping[Hash, Change], step: Step, target: State
+) -> bool:
+    """Whether `changes` replay to `target`. A set of changes that can't be
+    replayed (an edit that needs a change that isn't there) doesn't."""
+    try:
+        return replay(initial, ordered(changes), step) == target
+    except Exception:
+        return False
+
+
+def without(changes: Mapping[Hash, Change], digest: Hash) -> dict[Hash, Change]:
+    return {h: c for h, c in changes.items() if h != digest}
+
+
+def required(
+    initial: State,
+    held: Mapping[Hash, Change],
+    offered: Mapping[Hash, Change],
+    step: Step,
+) -> list[Change]:
+    """The offered changes needed, on top of `held`, to reach the state that
+    `held` plus all of `offered` replays to. In apply order.
+
+    Each offered change, oldest first, is dropped if the state is the same
+    without it. What's left is irredundant (no single change can be dropped)
+    though not always the smallest such set. It costs one replay per offered
+    change.
+    """
+    target = replay(initial, ordered({**held, **offered}), step)
+
+    def keep_if_needed(kept: dict[Hash, Change], change: Change) -> dict[Hash, Change]:
+        trial = without(kept, change.digest())
+        return trial if same_state(initial, {**held, **trial}, step, target) else kept
+
+    return ordered(reduce(keep_if_needed, ordered(offered), dict(offered)))
 
 
 class Versioned(Generic[State, Edit]):
@@ -104,21 +164,55 @@ class Versioned(Generic[State, Edit]):
         self._changes[digest] = change
         self._clock = max(self._clock, change.clock)
 
+    def _see(self, changes: Iterable[Change]) -> None:
+        """Move the clock past `changes`, kept or not: a later write here
+        must order after everything this replica has seen."""
+        self._clock = max([self._clock, *(c.clock for c in changes)])
+
+    def _step(self, state: State, change: Change) -> State:
+        return self._apply(state, self._decode(change.payload))
+
     @property
     def value(self) -> State:
         """The current state: a fresh copy, so changing it can't change
         this replica."""
-        state = copy.deepcopy(self._initial)
-        if self._changes is None:
-            return state
+        return replay(self._initial, ordered(self._changes or {}), self._step)
 
-        ordered = sorted(
-            self._changes.items(),
-            key=lambda item: (item[1].clock, item[1].replica, item[0]),
-        )
-        for _, change in ordered:
-            state = self._apply(state, self._decode(change.payload))
-        return state
+    def required_changes(self, offered: Iterable[Change]) -> list[Change]:
+        """The offered changes this replica needs to reach the state it would
+        have with all of them, in apply order. Ones it holds are ignored."""
+        held = self._changes or {}
+        new = {c.digest(): c for c in offered if c.digest() not in held}
+        return required(self._initial, held, new, self._step)
+
+    def minimal_changes(self) -> list[Change]:
+        """An ordered list of this replica's changes, none redundant, that
+        replays from the initial state to its current state."""
+        return required(self._initial, {}, self._changes or {}, self._step)
+
+    def pull(self, other: "Versioned[State, Edit]", mode: SyncMode = "all") -> None:
+        """Merge what this replica is missing from `other`: every change, or
+        with mode="required" only those that change the final state."""
+        if mode not in SYNC_MODES:
+            raise ValueError(f"mode must be one of {SYNC_MODES}, got {mode!r}")
+        offered = other.get_changes(self.missing_hashes(other.hashes()))
+        self._see(offered)
+        self.merge(offered if mode == "all" else self.required_changes(offered))
+
+    def needs_sync(self, other: "Versioned[State, Edit]", mode: SyncMode) -> bool:
+        """Whether pulling from `other` would change anything here: it has
+        hashes this replica lacks and, for "required", a different state."""
+        lacking = self.missing_hashes(other.hashes())
+        return bool(lacking) and (mode == "all" or self.value != other.value)
+
+    def sync(self, other: "Versioned[State, Edit]", mode: SyncMode = "all") -> None:
+        """Bring both replicas up to date: pull from `other`, then let `other`
+        sync back if it still needs to. "all" leaves both holding every hash;
+        "required" leaves them in the same state, maybe with different hashes.
+        Each round leaves the puller missing nothing it needs, so it stops."""
+        self.pull(other, mode)
+        if other.needs_sync(self, mode):
+            other.sync(self, mode)
 
 
 from copy import deepcopy
