@@ -106,7 +106,9 @@ class Versioned(Generic[State, Edit]):
 
     @property
     def value(self) -> State:
-        state = self._initial
+        """The current state: a fresh copy, so changing it can't change
+        this replica."""
+        state = copy.deepcopy(self._initial)
         if self._changes is None:
             return state
 
@@ -153,9 +155,13 @@ class Value(Versioned):
             apply=apply_edit,
         )
 
-    @property
-    def value(self):
-        return deepcopy(super().value)
+    def __eq__(self, other):
+        """Equal to its value, or to another Value with an equal value."""
+        if isinstance(other, Value):
+            other = other.value
+        return self.value == other
+
+    __hash__ = None  # mutable, so unhashable (as defining __eq__ implies)
 
     def __repr__(self):
         return repr(self.value)
