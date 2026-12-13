@@ -1,58 +1,81 @@
 """Conflict-free data types: values that replicas edit apart and merge.
 
-A value is an initial state plus a log of changes. Each change is one edit
-(an op and its arguments, as JSON), stamped with a Lamport clock and the
-replica that wrote it, and named by its hash. Replicas swap the changes the
-other is missing; the value is the initial state with every change applied
-in one deterministic order, (clock, replica, hash), so replicas that hold
-the same changes hold the same value, whatever order they arrived in.
+A versioned value is an initial state plus a log of changes. Each change
+holds one encoded edit, stamped with a Lamport clock and the name of the
+replica that wrote it, and is identified by its hash. Replicas exchange the
+changes the other is missing. A value is its initial state with every change
+applied in one deterministic order, so replicas holding the same changes
+hold the same value, whatever order the changes arrived in.
 
-    Change    one edit: clock, replica, payload (JSON bytes); named by hash
-    Log       an immutable set of changes, by hash, and the highest clock
-    Adapter   a kind's ops: how each edit turns one state into the next
-    Value     a mutable handle: a replica's log, read and written like the
-              number, dict, list or set it holds
+Types:
+    Change: One encoded edit with its clock and replica, named by its hash.
+    Versioned: A replica's log of changes over any state, with pluggable
+        encoding, application, and ordering of edits.
+    Value: A Versioned that reads and writes like the int, dict, list, or
+        set it holds.
 
-Everything but Value is immutable, and the functions on it are pure.
-
-An edit can stop applying once concurrent edits land before it (deleting a
-key another replica deleted first, say). Writes check edits against the
-current state and raise, but replay skips edits that no longer apply, so
-merging never fails.
+Example:
+    >>> alice = Value(1, replica="alice")
+    >>> bob = Value(1, replica="bob")
+    >>> alice += 1
+    >>> bob += 1
+    >>> alice.sync(bob)
+    >>> alice.value, bob.value
+    (3, 3)
 """
 
 from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from functools import reduce
 from hashlib import sha256
-from types import MappingProxyType
-from typing import Any
-from dataclasses import dataclass
+from operator import index
+from typing import Any, Generic, Literal, TypeVar, get_args
 
 # (logical counter, replica ID, value)
 Revision = tuple[int, str, int]
-
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
-from hashlib import sha256
-import json
-from typing import Generic, Literal, TypeVar, get_args
-
 State = TypeVar("State")
 Edit = TypeVar("Edit")
+
+Hash = str
+"""The SHA-256 hex digest that identifies a change."""
+
+Step = Callable[[State, "Change"], State]
+"""Applies one change to a state, returning the new state."""
+
+OrderKey = Callable[["Change"], Any]
+"""Maps a change to a sort key that decides where it applies."""
+
+SyncMode = Literal["all", "required"]
+"""Which changes a sync exchanges: every one, or only those the state needs."""
+
+SYNC_MODES: tuple[str, ...] = get_args(SyncMode)
 
 
 @dataclass(frozen=True, slots=True)
 class Change:
+    """One edit, as written by one replica.
+
+    Attributes:
+        clock: The Lamport clock when the change was written: one more than
+            the highest clock its replica had seen.
+        replica: The name of the replica that wrote it.
+        payload: The encoded edit.
+    """
+
     clock: int
     replica: str
     payload: bytes
 
-    def digest(self) -> str:
+    def digest(self) -> Hash:
+        """Returns the hash that identifies this change.
+
+        Returns:
+            The SHA-256 hex digest of the clock, replica, and payload.
+        """
         # The header contains no literal newline, so the boundary is unambiguous.
         header = json.dumps([self.clock, self.replica], separators=(",", ":")).encode(
             "utf-8"
@@ -60,40 +83,87 @@ class Change:
         return sha256(header + b"\n" + self.payload).hexdigest()
 
 
-Hash = str
-Step = Callable[[State, Change], State]
-SyncMode = Literal["all", "required"]
-SYNC_MODES: tuple[str, ...] = get_args(SyncMode)
+# ===================================================================
+# Ordering and replay
+# ===================================================================
 
 
-def ordered(changes: Mapping[Hash, Change]) -> list[Change]:
-    """Changes in the one order every replica applies them in:
-    (clock, replica, hash)."""
+def clock_order(change: Change) -> tuple[int, str]:
+    """Orders changes by clock, then replica name (the default order).
+
+    Args:
+        change: The change to place.
+
+    Returns:
+        The sort key `(clock, replica)`.
+    """
+    return (change.clock, change.replica)
+
+
+def ordered(
+    changes: Mapping[Hash, Change], order: OrderKey = clock_order
+) -> list[Change]:
+    """Sorts changes into the order every replica applies them in.
+
+    Args:
+        changes: Changes by hash.
+        order: A sort key for one change. Ties are broken by hash, so the
+            result is the same on every replica whatever the input order.
+
+    Returns:
+        The changes in apply order.
+    """
     return [
         change
         for _, change in sorted(
-            changes.items(), key=lambda item: (item[1].clock, item[1].replica, item[0])
+            changes.items(), key=lambda item: (order(item[1]), item[0])
         )
     ]
 
 
 def replay(initial: State, changes: Iterable[Change], step: Step) -> State:
-    """`initial` (copied) with `changes` applied in the order given."""
+    """Applies changes to a copy of an initial state.
+
+    Args:
+        initial: The state to start from. It is copied, never modified.
+        changes: The changes to apply, already in apply order.
+        step: Applies one change to a state.
+
+    Returns:
+        The resulting state.
+    """
     return reduce(step, changes, copy.deepcopy(initial))
 
 
 def same_state(
-    initial: State, changes: Mapping[Hash, Change], step: Step, target: State
+    initial: State,
+    changes: Mapping[Hash, Change],
+    step: Step,
+    target: State,
+    order: OrderKey = clock_order,
 ) -> bool:
-    """Whether `changes` replay to `target`. A set of changes that can't be
-    replayed (an edit that needs a change that isn't there) doesn't."""
+    """Checks whether a set of changes replays to a target state.
+
+    Args:
+        initial: The state to start from.
+        changes: Changes by hash, in any order.
+        step: Applies one change to a state.
+        target: The state to compare against.
+        order: The sort key that decides apply order.
+
+    Returns:
+        True if the replayed state equals `target`. False if it differs, or
+        if the changes can't be replayed, as when an edit needs a change
+        that isn't in the set.
+    """
     try:
-        return replay(initial, ordered(changes), step) == target
+        return replay(initial, ordered(changes, order), step) == target
     except Exception:
         return False
 
 
 def without(changes: Mapping[Hash, Change], digest: Hash) -> dict[Hash, Change]:
+    """Returns a copy of `changes` without the change named by `digest`."""
     return {h: c for h, c in changes.items() if h != digest}
 
 
@@ -102,25 +172,71 @@ def required(
     held: Mapping[Hash, Change],
     offered: Mapping[Hash, Change],
     step: Step,
+    order: OrderKey = clock_order,
 ) -> list[Change]:
-    """The offered changes needed, on top of `held`, to reach the state that
-    `held` plus all of `offered` replays to. In apply order.
+    """Finds the offered changes needed to reach the fully merged state.
 
-    Each offered change, oldest first, is dropped if the state is the same
-    without it. What's left is irredundant (no single change can be dropped)
-    though not always the smallest such set. It costs one replay per offered
-    change.
+    The target is the state that `held` plus all of `offered` replays to.
+    Each offered change, in apply order, is dropped if the target is still
+    reached without it. The result is irredundant (no single kept change can
+    be dropped) but not always the smallest such set. This costs one replay
+    per offered change.
+
+    Args:
+        initial: The state to start from.
+        held: Changes the receiver already has, by hash.
+        offered: Changes the receiver could take, by hash.
+        step: Applies one change to a state.
+        order: The sort key that decides apply order.
+
+    Returns:
+        The offered changes to take, in apply order.
     """
-    target = replay(initial, ordered({**held, **offered}), step)
+    target = replay(initial, ordered({**held, **offered}, order), step)
 
     def keep_if_needed(kept: dict[Hash, Change], change: Change) -> dict[Hash, Change]:
         trial = without(kept, change.digest())
-        return trial if same_state(initial, {**held, **trial}, step, target) else kept
+        reached = same_state(initial, {**held, **trial}, step, target, order)
+        return trial if reached else kept
 
-    return ordered(reduce(keep_if_needed, ordered(offered), dict(offered)))
+    kept = reduce(keep_if_needed, ordered(offered, order), dict(offered))
+    return ordered(kept, order)
+
+
+# ===================================================================
+# Versioned
+# ===================================================================
 
 
 class Versioned(Generic[State, Edit]):
+    """A replica's log of changes over a state.
+
+    Replicas that start from the same initial state, and use the same
+    `encode`, `decode`, `apply`, and `order`, converge once they hold the
+    same changes.
+
+    Args:
+        initial: The state before any change.
+        encode: Turns an edit into payload bytes.
+        decode: Turns payload bytes back into an edit.
+        apply: Returns the state after one edit. It should not modify the
+            state it is given.
+        order: A sort key that decides the order changes apply in. Defaults
+            to `clock_order`. Ties are broken by hash. Keep the clock first
+            if later writes should win over the changes their replica saw.
+
+    Example:
+        >>> notes = Versioned(
+        ...     [],
+        ...     encode=str.encode,
+        ...     decode=bytes.decode,
+        ...     apply=lambda state, edit: [*state, edit],
+        ... )
+        >>> _ = notes.write("hello", replica="a")
+        >>> notes.value
+        ['hello']
+    """
+
     def __init__(
         self,
         initial: State,
@@ -128,99 +244,197 @@ class Versioned(Generic[State, Edit]):
         encode: Callable[[Edit], bytes],
         decode: Callable[[bytes], Edit],
         apply: Callable[[State, Edit], State],
+        order: OrderKey = clock_order,
     ):
         self._initial = initial
         self._encode = encode
         self._decode = decode
         self._apply = apply
-        self._changes: dict[str, Change] | None = None
+        self._order = order
+        self._changes: dict[Hash, Change] | None = None
         self._clock = 0
 
-    def write(self, edit: Edit, *, replica: str) -> str:
+    # --- writing ---
+
+    def write(self, edit: Edit, *, replica: str) -> Hash:
+        """Records an edit as a new change.
+
+        Args:
+            edit: The edit to record.
+            replica: The name of the replica writing it.
+
+        Returns:
+            The new change's hash.
+        """
         change = Change(self._clock + 1, replica, self._encode(edit))
         digest = change.digest()
         self._store(digest, change)
         return digest
 
-    def hashes(self) -> set[str]:
-        return set(self._changes or ())
-
-    def missing_hashes(self, offered: Iterable[str]) -> set[str]:
-        """Return the offered hashes this instance does not have."""
-        return set(offered).difference(self._changes or ())
-
-    def get_changes(self, hashes: Iterable[str]) -> list[Change]:
-        """Return the requested changes. Raise KeyError for unknown hashes."""
-        changes = self._changes if self._changes is not None else {}
-        return [changes[digest] for digest in hashes]
-
     def merge(self, changes: Iterable[Change]) -> None:
+        """Adds changes from another replica. Changes already held are no-ops.
+
+        Args:
+            changes: The changes to add.
+        """
         for change in changes:
             self._store(change.digest(), change)
 
-    def _store(self, digest: str, change: Change) -> None:
+    def _store(self, digest: Hash, change: Change) -> None:
         if self._changes is None:
             self._changes = {}
         self._changes[digest] = change
         self._clock = max(self._clock, change.clock)
 
     def _see(self, changes: Iterable[Change]) -> None:
-        """Move the clock past `changes`, kept or not: a later write here
-        must order after everything this replica has seen."""
+        """Moves the clock past `changes`, whether or not they are kept.
+
+        A later write here must come after everything this replica has seen.
+        Otherwise a skipped change could arrive later and undo it.
+        """
         self._clock = max([self._clock, *(c.clock for c in changes)])
+
+    # --- reading ---
 
     def _step(self, state: State, change: Change) -> State:
         return self._apply(state, self._decode(change.payload))
 
     @property
     def value(self) -> State:
-        """The current state: a fresh copy, so changing it can't change
-        this replica."""
-        return replay(self._initial, ordered(self._changes or {}), self._step)
+        """The current state: the initial state with every change applied.
+
+        Each read returns a fresh copy, so changing it can't change this
+        replica.
+        """
+        return replay(
+            self._initial, ordered(self._changes or {}, self._order), self._step
+        )
+
+    def hashes(self) -> set[Hash]:
+        """Returns the hashes of every change this replica holds."""
+        return set(self._changes or ())
+
+    def missing_hashes(self, offered: Iterable[Hash]) -> set[Hash]:
+        """Returns the offered hashes this replica doesn't hold.
+
+        Args:
+            offered: Hashes another replica holds.
+        """
+        return set(offered).difference(self._changes or ())
+
+    def get_changes(self, hashes: Iterable[Hash]) -> list[Change]:
+        """Returns the changes for the given hashes.
+
+        Args:
+            hashes: Hashes of changes this replica holds.
+
+        Raises:
+            KeyError: If a hash is unknown.
+        """
+        changes = self._changes if self._changes is not None else {}
+        return [changes[digest] for digest in hashes]
+
+    # --- minimal changes ---
 
     def required_changes(self, offered: Iterable[Change]) -> list[Change]:
-        """The offered changes this replica needs to reach the state it would
-        have with all of them, in apply order. Ones it holds are ignored."""
+        """Finds the offered changes this replica needs.
+
+        These are the changes needed to reach the state this replica would
+        have with all of `offered`. See `required`.
+
+        Args:
+            offered: Changes from another replica. Ones already held are
+                ignored.
+
+        Returns:
+            The changes to take, in apply order.
+        """
         held = self._changes or {}
         new = {c.digest(): c for c in offered if c.digest() not in held}
-        return required(self._initial, held, new, self._step)
+        return required(self._initial, held, new, self._step, self._order)
 
     def minimal_changes(self) -> list[Change]:
-        """An ordered list of this replica's changes, none redundant, that
-        replays from the initial state to its current state."""
-        return required(self._initial, {}, self._changes or {}, self._step)
+        """Finds an irredundant subset of this replica's changes.
 
-    def pull(self, other: "Versioned[State, Edit]", mode: SyncMode = "all") -> None:
-        """Merge what this replica is missing from `other`: every change, or
-        with mode="required" only those that change the final state."""
+        Returns:
+            Changes, in apply order, that replay from the initial state to
+            the current one.
+        """
+        return required(self._initial, {}, self._changes or {}, self._step, self._order)
+
+    # --- syncing ---
+
+    def pull(self, other: Versioned[State, Edit], mode: SyncMode = "all") -> None:
+        """Merges the changes this replica is missing from another.
+
+        Args:
+            other: The replica to pull from.
+            mode: "all" takes every missing change. "required" takes only
+                those that change the final state.
+
+        Raises:
+            ValueError: If `mode` is unknown.
+        """
         if mode not in SYNC_MODES:
             raise ValueError(f"mode must be one of {SYNC_MODES}, got {mode!r}")
         offered = other.get_changes(self.missing_hashes(other.hashes()))
         self._see(offered)
         self.merge(offered if mode == "all" else self.required_changes(offered))
 
-    def needs_sync(self, other: "Versioned[State, Edit]", mode: SyncMode) -> bool:
-        """Whether pulling from `other` would change anything here: it has
-        hashes this replica lacks and, for "required", a different state."""
+    def needs_sync(self, other: Versioned[State, Edit], mode: SyncMode) -> bool:
+        """Checks whether pulling from another replica would change anything.
+
+        Args:
+            other: The replica to compare with.
+            mode: The sync mode. For "required", the states must also
+                differ.
+
+        Returns:
+            True if `other` holds hashes this replica lacks and, for
+            "required", has a different state.
+        """
         lacking = self.missing_hashes(other.hashes())
         return bool(lacking) and (mode == "all" or self.value != other.value)
 
-    def sync(self, other: "Versioned[State, Edit]", mode: SyncMode = "all") -> None:
-        """Bring both replicas up to date: pull from `other`, then let `other`
-        sync back if it still needs to. "all" leaves both holding every hash;
-        "required" leaves them in the same state, maybe with different hashes.
-        Each round leaves the puller missing nothing it needs, so it stops."""
+    def sync(self, other: Versioned[State, Edit], mode: SyncMode = "all") -> None:
+        """Brings this replica and another up to date with each other.
+
+        This replica pulls from `other`, then `other` syncs back if it still
+        needs to. Each pull leaves the puller missing nothing it needs, so
+        this stops after at most one round each way.
+
+        Args:
+            other: The replica to sync with.
+            mode: "all" leaves both holding every hash. "required" leaves
+                both in the same state, possibly with different hashes.
+
+        Raises:
+            ValueError: If `mode` is unknown.
+        """
         self.pull(other, mode)
         if other.needs_sync(self, mode):
             other.sync(self, mode)
 
 
-from copy import deepcopy
-import json
-from operator import index
+# ===================================================================
+# Value
+# ===================================================================
 
 
-def apply_edit(state, edit):
+def apply_edit(state: Any, edit: list) -> Any:
+    """Applies one Value edit, returning a new state.
+
+    Args:
+        state: An int, dict, list, or set. It is not modified.
+        edit: `["increment", amount]`, `["set_item", key, value]`,
+            `["append", item]`, or `["add", item]`.
+
+    Returns:
+        The state after the edit.
+
+    Raises:
+        ValueError: If the edit kind is unknown.
+    """
     kind, *args = edit
 
     if kind == "increment":
@@ -240,22 +454,43 @@ def apply_edit(state, edit):
 
 
 class Value(Versioned):
-    def __init__(self, initial, *, replica):
+    """A Versioned that reads and writes like the int, dict, list, or set it
+    holds.
+
+    Edits are encoded as JSON, so values must be JSON-serializable. Tuples
+    come back as lists.
+
+    Args:
+        initial: The starting value. It is copied.
+        replica: This replica's name. Every replica needs a distinct name.
+        order: A sort key that decides the order changes apply in. See
+            `Versioned`.
+
+    Example:
+        >>> items = Value([], replica="alice")
+        >>> items.append("pear")
+        >>> list(items)
+        ['pear']
+    """
+
+    def __init__(self, initial, *, replica: str, order: OrderKey = clock_order):
         self._replica = replica
         super().__init__(
-            deepcopy(initial),
+            copy.deepcopy(initial),
             encode=lambda edit: json.dumps(edit, sort_keys=True).encode("utf-8"),
             decode=json.loads,
             apply=apply_edit,
+            order=order,
         )
 
     def __eq__(self, other):
-        """Equal to its value, or to another Value with an equal value."""
+        """Compares equal to its value, or to another Value with an equal
+        value."""
         if isinstance(other, Value):
             other = other.value
         return self.value == other
 
-    __hash__ = None  # mutable, so unhashable (as defining __eq__ implies)
+    __hash__ = None  # Mutable, so unhashable (as defining __eq__ implies).
 
     def __repr__(self):
         return repr(self.value)
@@ -276,6 +511,15 @@ class Value(Versioned):
         return self.value[key]
 
     def __setitem__(self, key, value):
+        """Sets a dict key or list item.
+
+        A negative list index is recorded as the position it refers to now.
+
+        Raises:
+            IndexError: If a list index is out of range.
+            TypeError: If the value isn't a dict or list, or a dict key isn't
+                a string.
+        """
         current = super().value
         if isinstance(current, list):
             key = index(key)
@@ -291,11 +535,21 @@ class Value(Versioned):
         self.write(("set_item", key, value), replica=self._replica)
 
     def append(self, item):
+        """Appends an item to a list.
+
+        Raises:
+            TypeError: If the value isn't a list.
+        """
         if not isinstance(super().value, list):
             raise TypeError("append requires a list")
         self.write(("append", item), replica=self._replica)
 
     def add(self, item):
+        """Adds a scalar member to a set.
+
+        Raises:
+            TypeError: If the value isn't a set, or the item isn't a scalar.
+        """
         current = super().value
         if not isinstance(current, set):
             raise TypeError("add requires a set")
@@ -311,6 +565,11 @@ class Value(Versioned):
         return other + self.value
 
     def __iadd__(self, amount):
+        """Increments an int by an int amount.
+
+        Raises:
+            TypeError: If the value or the amount isn't an int.
+        """
         if type(super().value) is not int or type(amount) is not int:
             raise TypeError("this adapter supports += for integers")
         self.write(("increment", amount), replica=self._replica)
