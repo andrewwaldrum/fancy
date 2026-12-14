@@ -1,8 +1,8 @@
-"""The `cfx` command line: git's basic commands, with conflict-free merges.
+"""The `cc` command line: git's basic commands, with conflict-free merges.
 
-Run `cfx -h` for the commands, or `cfx <command> -h` for one. `-C DIR` runs
+Run `cc -h` for the commands, or `cc <command> -h` for one. `-C DIR` runs
 as if started in DIR. The author and time of new commits come from the
-CFX_AUTHOR and CFX_TIME environment variables when set.
+CC_AUTHOR and CC_TIME environment variables when set.
 """
 
 from __future__ import annotations
@@ -53,14 +53,14 @@ def short(oid: Id | None) -> str:
 
 def author_of(repo: Repo) -> str:
     return (
-        os.environ.get("CFX_AUTHOR")
+        os.environ.get("CC_AUTHOR")
         or read_config(repo).get("user")
         or getpass.getuser()
     )
 
 
 def now() -> int:
-    return int(os.environ.get("CFX_TIME") or time.time())
+    return int(os.environ.get("CC_TIME") or time.time())
 
 
 def repo_path(repo: Repo, cwd: Path, spec: str) -> str:
@@ -129,7 +129,7 @@ def do_init(args, cwd: Path) -> None:
     target = cwd / (args.directory or ".")
     repo = init_repo(target, bare=args.bare, order=args.order)
     kind = "bare " if args.bare else ""
-    print(f"Initialized empty {kind}cfx repository in {repo.dir}")
+    print(f"Initialized empty {kind}cc repository in {repo.dir}")
 
 
 def do_clone(args, cwd: Path) -> None:
@@ -396,7 +396,7 @@ Handler = Callable[..., None]
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="cfx",
+        prog="cc",
         description="Version control on conflict-free histories: merges never conflict.",
     )
     parser.add_argument(
@@ -525,13 +525,11 @@ def build_parser() -> argparse.ArgumentParser:
 def check_remote_args(args) -> None:
     if args.command == "remote" and args.action:
         if args.name is None or (args.action == "add" and args.location is None):
-            raise CliError(
-                "usage: cfx remote add NAME LOCATION | cfx remote remove NAME"
-            )
+            raise CliError("usage: cc remote add NAME LOCATION | cc remote remove NAME")
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Runs one cfx command. Returns the exit status."""
+    """Runs one cc command. Returns the exit status."""
     args = build_parser().parse_args(argv)
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
     try:
@@ -542,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
             args.handler(args, cwd)
     except (RepoError, CliError, MissingObject) as error:
         message = error.args[0] if error.args else str(error)
-        print(f"cfx: {message}", file=sys.stderr)
+        print(f"cc: {message}", file=sys.stderr)
         return 1
     return 0
 

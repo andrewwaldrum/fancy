@@ -632,7 +632,7 @@ def diff_files(
         a, b = old.get(path), new.get(path)
         if a == b:
             continue
-        yield f"diff --cfx a/{path} b/{path}"
+        yield f"diff a/{path} b/{path}"
         before = load_old(a) if a else b""
         after = load_new(b) if b else b""
         text_a, text_b = as_text(before), as_text(after)

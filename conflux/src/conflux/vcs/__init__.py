@@ -1,4 +1,4 @@
-"""cfx: git-style version control on conflict-free histories.
+"""cc: git-style version control on conflict-free histories.
 
 The repository stores three things and the relationship between them:
 
@@ -19,5 +19,5 @@ Modules:
     history   the commit graph, and the changes behind each instance
     repo      a repository on disk: refs, HEAD, index, work tree, status
     commands  what each command does
-    cli       the `cfx` command line
+    cli       the `cc` command line
 """

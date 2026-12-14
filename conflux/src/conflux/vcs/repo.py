@@ -1,6 +1,6 @@
 """A repository on disk: config, refs, HEAD, the index, and the work tree.
 
-    <root>/.cfx/
+    <root>/.cc/
         config.json      replica id, history order, remotes, bare flag
         HEAD             "ref: refs/heads/<branch>", or a commit id
         index.json       the staged files: path -> blob id
@@ -37,8 +37,8 @@ from .objects import (
     read_object,
 )
 
-DIR = ".cfx"
-IGNORE_FILE = ".cfxignore"
+DIR = ".cc"
+IGNORE_FILE = ".ccignore"
 DEFAULT_BRANCH = "main"
 
 ORDERS: dict[str, OrderKey] = {"clock": clock_order}
@@ -56,7 +56,7 @@ class Repo:
 
     Attributes:
         root: The work tree's top directory.
-        dir: The repository directory, `<root>/.cfx`.
+        dir: The repository directory, `<root>/.cc`.
     """
 
     root: Path
@@ -82,7 +82,7 @@ def open_repo(path: Path) -> Repo:
     for candidate in (path, *path.parents):
         if (candidate / DIR / "config.json").is_file():
             return Repo(candidate, candidate / DIR)
-    raise RepoError(f"not a cfx repository: {path}")
+    raise RepoError(f"not a cc repository: {path}")
 
 
 def init_repo(path: Path, *, bare: bool = False, order: str = "clock") -> Repo:
@@ -101,7 +101,7 @@ def init_repo(path: Path, *, bare: bool = False, order: str = "clock") -> Repo:
         raise RepoError(f"unknown order {order!r}; known: {', '.join(ORDERS)}")
     repo = Repo(path.resolve(), path.resolve() / DIR)
     if (repo.dir / "config.json").exists():
-        raise RepoError(f"already a cfx repository: {repo.root}")
+        raise RepoError(f"already a cc repository: {repo.root}")
     for sub in ("objects", "refs/heads", "refs/tags", "refs/remotes"):
         (repo.dir / sub).mkdir(parents=True, exist_ok=True)
     write_config(
