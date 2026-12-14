@@ -7,3 +7,4 @@ ff_playground/
 build/
 dist/
 .pytest_cache/
+cc-copy/

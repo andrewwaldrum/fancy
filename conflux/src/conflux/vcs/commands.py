@@ -68,6 +68,10 @@ from .repo import (
 # ===================================================================
 
 
+class NothingToCommit(RepoError):
+    """A commit found the index the same as HEAD."""
+
+
 def matches(path: str, spec: str) -> bool:
     """Checks whether a repo path is `spec` or under it ("" is everything)."""
     return spec in ("", ".") or path == spec or path.startswith(spec.rstrip("/") + "/")
@@ -223,7 +227,7 @@ def commit(
     files = {path: load_blob(repo.objects, blob) for path, blob in index.items()}
     edit = tree_edit(tree, files)
     if edit is None:
-        raise RepoError("nothing to commit")
+        raise NothingToCommit("nothing to commit")
     change = Change(
         hist.next_clock(changes.values()), replica_of(repo), encode_edit(edit)
     )
@@ -537,6 +541,102 @@ def merge_fetched(
         message=f"Merge {name}/{branch}",
         ff_only=ff_only,
     )
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    """What a sync did.
+
+    Attributes:
+        kind: "up-to-date", "ahead" (they lack changes we have),
+            "fast-forward", "adopted" (we moved to their commit, which holds
+            every change ours does), or "merged".
+        commit: HEAD's commit afterwards.
+        pushed: Whether the branch was pushed (only to bare remotes).
+    """
+
+    kind: Literal["up-to-date", "ahead", "fast-forward", "adopted", "merged"]
+    commit: Id | None
+    pushed: bool = False
+
+
+def adopt(repo: Repo, commit: Id) -> None:
+    """Moves HEAD's branch and the work tree to `commit`."""
+    require_clean(repo, "sync")
+    switch_files(repo, files_of(repo, head_commit(repo)), files_of(repo, commit))
+    advance_head(repo, commit)
+
+
+def reconcile(repo: Repo, name: str, *, author: str, time: int) -> SyncResult:
+    """Brings HEAD's branch together with the remote's copy, as last fetched.
+
+    A history is its set of changes, so when their history holds every
+    change ours does, we move to their commit instead of merging: nothing is
+    lost and no merge commit is made. When both hold the same changes, the
+    smaller commit id wins, so two replicas syncing with each other settle
+    on one commit instead of merging each other's merges forever.
+
+    Raises:
+        RepoError: If HEAD is detached or there are uncommitted changes.
+    """
+    require_work_tree(repo)
+    branch = current_branch(repo)
+    if branch is None:
+        raise RepoError("HEAD is detached; check out a branch to sync")
+    ours = head_commit(repo)
+    theirs = read_ref(repo, f"refs/remotes/{name}/{branch}")
+    if theirs is None or theirs == ours:
+        return SyncResult("up-to-date" if theirs == ours else "ahead", ours)
+    objects = repo.objects
+    mine, yours = hist.change_ids(objects, ours), hist.change_ids(objects, theirs)
+    if ours is None or hist.is_ancestor(objects, ours, theirs):
+        adopt(repo, theirs)
+        return SyncResult("fast-forward", theirs)
+    if yours >= mine and (yours != mine or theirs < ours):
+        adopt(repo, theirs)
+        return SyncResult("adopted", theirs)
+    if mine >= yours:
+        return SyncResult("ahead", ours)
+    result = merge(
+        repo,
+        f"{name}/{branch}",
+        author=author,
+        time=time,
+        message=f"Sync {name}/{branch}",
+    )
+    return SyncResult("merged", result.commit)
+
+
+def sync(repo: Repo, name: str, *, author: str, time: int) -> SyncResult:
+    """Fetches a remote, reconciles HEAD's branch with it, and pushes the
+    result if the remote is bare. Never conflicts.
+
+    Raises:
+        RepoError: As `reconcile`, or if the remote can't be opened.
+    """
+    fetch(repo, name)
+    result = reconcile(repo, name, author=author, time=time)
+    other = open_remote(repo, name)
+    branch = current_branch(repo)
+    if result.commit is None or not is_bare(other):
+        return result
+    if read_ref(other, f"refs/heads/{branch}") == result.commit:
+        return result
+    push(repo, name, branch)
+    return SyncResult(result.kind, result.commit, pushed=True)
+
+
+def sync_needed(repo: Repo, name: str) -> bool:
+    """Checks cheaply whether `sync` would do anything: the remote's branch
+    moved since the last fetch, or a bare remote lacks our commit."""
+    branch = current_branch(repo)
+    if branch is None:
+        return False
+    other = open_remote(repo, name)
+    theirs = read_ref(other, f"refs/heads/{branch}")
+    if theirs != read_ref(repo, f"refs/remotes/{name}/{branch}"):
+        return True
+    return is_bare(other) and theirs != head_commit(repo)
 
 
 def clone(source: Path, target: Path, *, bare: bool = False) -> Repo:

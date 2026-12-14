@@ -18,9 +18,12 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
 import secrets
-from collections.abc import Mapping
+import time
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -119,6 +122,63 @@ def init_repo(path: Path, *, bare: bool = False, order: str = "clock") -> Repo:
 
 
 # ===================================================================
+# Locking
+# ===================================================================
+
+LOCK = "lock"
+
+
+def lock_holder(path: Path) -> int | None:
+    """The live process holding a lock file, or None if it's stale."""
+    try:
+        pid = int(path.read_text() or "0")
+    except (FileNotFoundError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    except PermissionError:
+        pass
+    return pid
+
+
+@contextmanager
+def locked(repo: Repo, wait: float = 10.0) -> Iterator[None]:
+    """Holds the repository's lock, so one command changes it at a time.
+
+    Waits up to `wait` seconds for another process to finish. A lock left
+    by a process that no longer exists is taken over.
+
+    Raises:
+        RepoError: If another process still holds it after `wait`.
+    """
+    path = repo.dir / LOCK
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            holder = lock_holder(path)
+            if holder is None and path.stat().st_mtime < time.time() - 1:
+                path.unlink(missing_ok=True)
+            elif time.monotonic() > deadline:
+                raise RepoError(f"the repository is locked by process {holder}")
+            else:
+                time.sleep(0.02)
+            continue
+        with os.fdopen(fd, "w") as f:
+            f.write(str(os.getpid()))
+        break
+    try:
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
+# ===================================================================
 # Config
 # ===================================================================
 
@@ -175,9 +235,12 @@ def read_ref(repo: Repo, ref: str) -> Id | None:
 
 
 def write_ref(repo: Repo, ref: str, oid: Id) -> None:
+    """Points a ref at a commit. Readers never see a half-written ref."""
     path = repo.dir / ref
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(oid + "\n")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(oid + "\n")
+    tmp.replace(path)
 
 
 def delete_ref(repo: Repo, ref: str) -> None:

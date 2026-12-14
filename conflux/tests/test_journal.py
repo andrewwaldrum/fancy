@@ -215,14 +215,24 @@ class JournalTests(Sandbox):
 
     def test_undo_that_breaks_a_later_command_changes_nothing(self):
         self.commit_file(self.repo, "a.txt", "1\n", "first")
+        self.run_cc(self.repo, "branch", "topic")
+        self.run_cc(self.repo, "checkout", "topic")
         self.commit_file(self.repo, "a.txt", "2\n", "second")
         before = self.log()
-        err = self.run_cc(self.repo, "undo", self.number("add a.txt"), ok=False)
+        err = self.run_cc(self.repo, "undo", self.number("branch topic"), ok=False)
         self.assertIn("would now fail", err)
         self.assertEqual(self.log(), before)
         self.assertEqual(self.read(f"{self.repo}/a.txt"), "2\n")
         failed = [line for line in self.journal() if "undo" in line]
         self.assertTrue(failed[-1].endswith("(failed)"))
+
+    def test_commit_left_empty_by_an_undo_is_skipped(self):
+        self.commit_file(self.repo, "a.txt", "1\n", "first")
+        self.commit_file(self.repo, "a.txt", "2\n", "second")
+        self.run_cc(self.repo, "undo", self.number("changed outside cc: a.txt"))
+        self.assertEqual(self.read(f"{self.repo}/a.txt"), "1\n")
+        self.assertNotIn("second", self.log())
+        self.assertEqual(self.run_cc(self.repo, "status", "-s"), "")
 
     def test_redo_by_undoing_the_undo(self):
         self.commit_file(self.repo, "a.txt", "1\n", "first")

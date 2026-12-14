@@ -14,11 +14,14 @@ Each record that ran is written with its result, the state it left, so the
 journal's value is the repository's state without running anything again.
 Undoing record N writes an undo record and replays: records before N reuse
 their results, N is skipped, and each later record runs again on the state
-it now meets, unless it already ran on that same state.
+it now meets, unless it already ran on that same state. A commit left with
+nothing to commit (its changes were the ones undone) is skipped; any other
+command that would now fail makes the undo refuse.
 
 Commands are re-run through an executor the command line supplies. Remote
 commands don't contact the remote again: fetch and push re-apply the ref
-changes they made, and pull re-applies its fetch and then merges again.
+changes they made, and pull and sync re-apply their fetch and then merge
+(or reconcile) again.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from typing import Any, Literal
 
 from conflux.cfdt import Change, Hash, Versioned
 
-from .commands import delete_work_file, write_work_file
+from .commands import NothingToCommit, delete_work_file, write_work_file
 from .objects import (
     Id,
     canonical,
@@ -70,14 +73,14 @@ SECTIONS = ("refs", "index", "config", "work")
 
 READ_ONLY = frozenset(
     {"status", "log", "show", "diff", "instance", "history", "verify"}
-    | {"cat-file", "journal"}
+    | {"cat-file", "journal", "serve"}
 )
 """Commands that never change the state, so replay skips them."""
 
 LISTERS = frozenset({"branch", "tag", "remote"})
 """Commands that only list when given nothing but flags."""
 
-REMOTE = frozenset({"fetch", "push", "pull"})
+REMOTE = frozenset({"fetch", "push", "pull", "sync"})
 """Commands whose effect on remote-tracking refs and tags is recorded, so
 replay never contacts the remote."""
 
@@ -309,6 +312,8 @@ def step(repo: Repo, execute: Executor, sid: StateId, record: Record) -> StateId
     materialize(repo, state)
     try:
         execute(repo, record)
+    except NothingToCommit:
+        return sid if state == load_state(repo, sid) else save_state(repo, state)
     except RepoError as error:
         raise UndoError(f"`{describe(record)}` would now fail: {error}") from None
     return save_state(repo, capture(repo))

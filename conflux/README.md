@@ -75,6 +75,32 @@ Replay never contacts a remote: fetch and push re-apply the refs they
 changed, and pull merges what its fetch recorded. Undo can't take back what
 a push already sent.
 
+### Serve and sync
+
+```sh
+cc serve [--sync REMOTE]... [--interval S] [--settle S] [--sync-every S] [--max-wait S]
+cc sync [REMOTE]
+```
+
+`cc serve` is an always-on cc. It polls the work tree; once changed files
+have been still for `--settle` seconds it stages and commits them as
+`save <files>`, so every change becomes a revision. On a terminal it redraws
+a status screen (files, recent revisions, journal, sync state, events, the
+last command's output) and takes cc commands at its prompt (`log`, `undo`,
+`checkout -b idea`, ...; `help`, `quit`). Piped, it prints events as lines.
+All of its work goes through ordinary commands, so it is all in the journal.
+A bare `undo` typed into serve takes back the last save together with the
+edit it saved, so the file goes back too.
+
+`cc sync` fetches, then reconciles: fast-forward; *adopt* their commit if
+its history already holds every change ours does (a history is its change
+set, so nothing is lost and no merge commit is needed; equal sets pick the
+smaller commit id); otherwise merge. It pushes to bare remotes. With
+`--sync`, serve runs it whenever the remote moved, so two servers stay in
+step through a bare hub or directly with each other, and settle on one
+commit instead of merging each other's merges. Commands take a lock in
+`.cc/lock`, so serve and another terminal never write at once.
+
 To try cc on a real project, `scripts/cc_snapshot.py` copies the files of the
 git repository you're in (everything git tracks or would track, never `.git`)
 into a subfolder, `cc-copy` by default, and commits them there with cc:

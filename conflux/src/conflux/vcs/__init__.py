@@ -20,5 +20,6 @@ Modules:
     repo      a repository on disk: refs, HEAD, index, work tree, status
     commands  what each command does
     journal   every command run, as a Versioned over repository states; undo
+    serve     the always-on `cc serve`: save, sync, status screen
     cli       the `cc` command line
 """

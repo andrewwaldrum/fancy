@@ -24,11 +24,13 @@ from pathlib import Path
 
 from . import commands as cmd
 from . import journal as jr
+from . import serve as srv
 from .files import touched
 from .history import log_order
 from .objects import Commit, Id, MissingObject, find_prefix, load_commit, read_object
 from .repo import (
     ORDERS,
+    locked,
     Repo,
     RepoError,
     current_branch,
@@ -358,6 +360,38 @@ def do_push(args, repo: Repo, cwd: Path) -> None:
         print(f"  {short(old)}..{short(new)}  {branch} -> {args.remote}/{branch}")
 
 
+def sync_line(name: str, result: cmd.SyncResult) -> str:
+    pushed = ", pushed" if result.pushed else ""
+    return f"{name}: {result.kind} at {short(result.commit)}{pushed}"
+
+
+def do_sync(args, repo: Repo, cwd: Path) -> None:
+    result = cmd.sync(repo, args.remote, author=args.author, time=args.time)
+    print(sync_line(args.remote, result))
+
+
+def run_captured(root: Path, argv: list[str]) -> tuple[int, str]:
+    """Runs a cc command in `root`, returning its exit status and output."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        try:
+            code = main(["-C", str(root), *argv])
+        except SystemExit as exit:  # argparse errors and -h
+            code = exit.code if isinstance(exit.code, int) else 1
+    return code, out.getvalue()
+
+
+def do_serve(args, repo: Repo, cwd: Path) -> None:
+    options = srv.ServeOptions(
+        interval=args.interval,
+        settle=args.settle,
+        remotes=tuple(args.sync or ()),
+        sync_every=args.sync_every,
+        max_wait=args.max_wait,
+    )
+    srv.serve(repo, options, lambda argv: run_captured(repo.root, argv))
+
+
 def do_instance(args, repo: Repo, cwd: Path) -> None:
     info = cmd.instance_info(repo, args.rev)
     print(f"instance {info.instance}")
@@ -426,7 +460,12 @@ def do_undo(args, repo: Repo, cwd: Path) -> None:
     )
     numbers = {e.digest: e.number for e in jr.entries(journal)}
     entry = result.undone
-    print(f"Undid {entry.number}: {jr.describe(entry.record, numbers)}")
+    if entry.record.kind == "undo":
+        target = numbers[entry.record.target]
+        redone = jr.describe(jr.entries(journal)[target - 1].record, numbers)
+        print(f"Redid {target}: {redone} (by undoing {entry.number})")
+    else:
+        print(f"Undid {entry.number}: {jr.describe(entry.record, numbers)}")
     for record in result.rerun:
         print(f"  re-ran: {jr.describe(record)}")
 
@@ -438,7 +477,8 @@ def do_undo(args, repo: Repo, cwd: Path) -> None:
 
 def execute(repo: Repo, record: jr.Record) -> None:
     """Runs a recorded command again, quietly, as its author at its time.
-    A pull merges what its fetch recorded instead of fetching again."""
+    A pull or sync merges what its fetch recorded instead of fetching again,
+    and a sync doesn't push again."""
     args = build_parser().parse_args(record.argv)
     args.author, args.time = record.author, record.time
     with contextlib.redirect_stdout(io.StringIO()):
@@ -450,6 +490,8 @@ def execute(repo: Repo, record: jr.Record) -> None:
                 time=args.time,
                 ff_only=args.ff_only,
             )
+        elif args.command == "sync":
+            cmd.reconcile(repo, args.remote, author=args.author, time=args.time)
         else:
             args.handler(args, repo, repo.root / record.cwd)
 
@@ -566,6 +608,40 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("branch", nargs="?")
 
     p = command(
+        "sync",
+        do_sync,
+        "fetch, reconcile without conflicts, and push to a bare remote",
+    )
+    p.add_argument("remote", nargs="?", default="origin")
+
+    p = command(
+        "serve",
+        do_serve,
+        "stay on: save each file change as a commit, sync, and take commands",
+    )
+    p.add_argument(
+        "--sync", action="append", metavar="REMOTE", help="keep in sync (repeatable)"
+    )
+    p.add_argument(
+        "--interval", type=float, default=0.5, help="seconds between file checks"
+    )
+    p.add_argument(
+        "--settle",
+        type=float,
+        default=1.0,
+        help="seconds files must be still before they're saved",
+    )
+    p.add_argument(
+        "--sync-every", type=float, default=2.0, help="seconds between sync checks"
+    )
+    p.add_argument(
+        "--max-wait",
+        type=float,
+        default=30.0,
+        help="save after this many seconds even if files keep changing",
+    )
+
+    p = command(
         "instance", do_instance, "show an instance and the histories that reach it"
     )
     p.add_argument("rev", nargs="?", default="HEAD")
@@ -624,6 +700,9 @@ def run_recorded(args, repo: Repo, cwd: Path) -> None:
     record = jr.Record(
         "command", args.time, args.author, argv=args.argv, cwd="" if rel == "." else rel
     )
+    if args.command == "serve":  # recorded as started; runs unlocked
+        jr.record_command(journal, record, current, lambda: None)
+        return
     if args.command != "undo":
         jr.record_command(
             journal, record, current, lambda: args.handler(args, repo, cwd)
@@ -648,7 +727,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         check_remote_args(args)
         if args.needs_repo:
-            run_recorded(args, open_repo(cwd), cwd)
+            repo = open_repo(cwd)
+            with locked(repo):
+                run_recorded(args, repo, cwd)
+            if args.command == "serve":
+                args.handler(args, repo, cwd)
         else:
             args.author, args.time = author_of(None), now()
             args.handler(args, cwd)
