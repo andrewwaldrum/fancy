@@ -3,12 +3,17 @@
 Run `cc -h` for the commands, or `cc <command> -h` for one. `-C DIR` runs
 as if started in DIR. The author and time of new commits come from the
 CC_AUTHOR and CC_TIME environment variables when set.
+
+Every command run in a repository is recorded in its journal (see
+journal.py): `cc journal` lists them, and `cc undo [N]` undoes one.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
+import io
 import json
 import os
 import sys
@@ -18,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import commands as cmd
+from . import journal as jr
 from .files import touched
 from .history import log_order
 from .objects import Commit, Id, MissingObject, find_prefix, load_commit, read_object
@@ -51,10 +57,10 @@ def short(oid: Id | None) -> str:
     return oid[:SHORT] if oid else "(none)"
 
 
-def author_of(repo: Repo) -> str:
+def author_of(repo: Repo | None) -> str:
     return (
         os.environ.get("CC_AUTHOR")
-        or read_config(repo).get("user")
+        or (read_config(repo).get("user") if repo else None)
         or getpass.getuser()
     )
 
@@ -125,9 +131,14 @@ def oneline(oid: Id, commit: Commit, names: list[str]) -> str:
 # ===================================================================
 
 
+def created_by(args) -> jr.Record:
+    return jr.Record("command", args.time, args.author, argv=args.argv)
+
+
 def do_init(args, cwd: Path) -> None:
     target = cwd / (args.directory or ".")
     repo = init_repo(target, bare=args.bare, order=args.order)
+    jr.start_journal(repo, created_by(args), execute)
     kind = "bare " if args.bare else ""
     print(f"Initialized empty {kind}cc repository in {repo.dir}")
 
@@ -136,6 +147,7 @@ def do_clone(args, cwd: Path) -> None:
     source = (cwd / args.source).resolve()
     target = cwd / (args.directory or source.name)
     repo = cmd.clone(source, target, bare=args.bare)
+    jr.start_journal(repo, created_by(args), execute)
     print(f"Cloned {source} into {repo.root}")
 
 
@@ -192,7 +204,7 @@ def do_status(args, repo: Repo, cwd: Path) -> None:
 
 def do_commit(args, repo: Repo, cwd: Path) -> None:
     oid = cmd.commit(
-        repo, args.message, author=author_of(repo), time=now(), all_tracked=args.all
+        repo, args.message, author=args.author, time=args.time, all_tracked=args.all
     )
     where = current_branch(repo) or "detached HEAD"
     subject = args.message.splitlines()[0] if args.message else ""
@@ -279,8 +291,8 @@ def do_merge(args, repo: Repo, cwd: Path) -> None:
     result = cmd.merge(
         repo,
         args.rev,
-        author=author_of(repo),
-        time=now(),
+        author=args.author,
+        time=args.time,
         message=args.message,
         ff_only=args.ff_only,
         no_ff=args.no_ff,
@@ -331,7 +343,7 @@ def do_fetch(args, repo: Repo, cwd: Path) -> None:
 def do_pull(args, repo: Repo, cwd: Path) -> None:
     report_merge(
         cmd.pull(
-            repo, args.remote, author=author_of(repo), time=now(), ff_only=args.ff_only
+            repo, args.remote, author=args.author, time=args.time, ff_only=args.ff_only
         )
     )
 
@@ -385,6 +397,61 @@ def do_cat_file(args, repo: Repo, cwd: Path) -> None:
         data["payload"] = json.loads(data["payload"])
     print(f"{kind} {found[0]}")
     print(json.dumps(data, indent=2, sort_keys=True))
+
+
+def journal_line(entry: jr.Entry, numbers: dict[str, int]) -> str:
+    record = entry.record
+    mark = "x" if entry.undone_by is not None else " "
+    note = f"  (undone by {entry.undone_by})" if entry.undone_by is not None else ""
+    when = format_time(record.time)[:-4]
+    text = jr.describe(record, numbers)
+    return f"{entry.number:>4}{mark} {when}  {record.author:<10} {text}{note}"
+
+
+def do_journal(args, repo: Repo, cwd: Path) -> None:
+    journal = jr.open_journal(repo, execute)
+    listed = jr.entries(journal)
+    numbers = {e.digest: e.number for e in listed}
+    if journal.created is not None:
+        created = jr.Entry(0, "", journal.created, None)
+        print(journal_line(created, numbers))
+    for entry in listed[-args.max_count :] if args.max_count else listed:
+        print(journal_line(entry, numbers))
+
+
+def do_undo(args, repo: Repo, cwd: Path) -> None:
+    journal = jr.open_journal(repo, execute)
+    result = jr.undo(
+        journal, args.number, author=args.author, time=args.time, execute=execute
+    )
+    numbers = {e.digest: e.number for e in jr.entries(journal)}
+    entry = result.undone
+    print(f"Undid {entry.number}: {jr.describe(entry.record, numbers)}")
+    for record in result.rerun:
+        print(f"  re-ran: {jr.describe(record)}")
+
+
+# ===================================================================
+# Replay
+# ===================================================================
+
+
+def execute(repo: Repo, record: jr.Record) -> None:
+    """Runs a recorded command again, quietly, as its author at its time.
+    A pull merges what its fetch recorded instead of fetching again."""
+    args = build_parser().parse_args(record.argv)
+    args.author, args.time = record.author, record.time
+    with contextlib.redirect_stdout(io.StringIO()):
+        if args.command == "pull":
+            cmd.merge_fetched(
+                repo,
+                args.remote,
+                author=args.author,
+                time=args.time,
+                ff_only=args.ff_only,
+            )
+        else:
+            args.handler(args, repo, repo.root / record.cwd)
 
 
 # ===================================================================
@@ -519,6 +586,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("cat-file", do_cat_file, "print a stored object")
     p.add_argument("id")
 
+    p = command("journal", do_journal, "list every command run here, numbered")
+    p.add_argument("-n", "--max-count", type=int, default=None)
+
+    p = command(
+        "undo",
+        do_undo,
+        "undo a command (default: the last that changed anything) and replay "
+        "the ones after it",
+    )
+    p.add_argument("number", nargs="?", type=int, help="journal entry to undo")
+
     return parser
 
 
@@ -528,15 +606,51 @@ def check_remote_args(args) -> None:
             raise CliError("usage: cc remote add NAME LOCATION | cc remote remove NAME")
 
 
+def command_argv(argv: list[str]) -> list[str]:
+    """The arguments from the command name on, without -C options."""
+    rest = list(argv)
+    while rest and rest[0].startswith("-C"):
+        rest = rest[2:] if rest[0] == "-C" else rest[1:]
+    return rest
+
+
+def run_recorded(args, repo: Repo, cwd: Path) -> None:
+    """Runs a command in a repository and records it in the journal. Undo
+    records itself when it succeeds."""
+    args.author, args.time = author_of(repo), now()
+    journal = jr.open_journal(repo, execute)
+    current = jr.catch_up(journal, args.author, args.time)
+    rel = cwd.relative_to(repo.root).as_posix()
+    record = jr.Record(
+        "command", args.time, args.author, argv=args.argv, cwd="" if rel == "." else rel
+    )
+    if args.command != "undo":
+        jr.record_command(
+            journal, record, current, lambda: args.handler(args, repo, cwd)
+        )
+        return
+    try:
+        args.handler(args, repo, cwd)
+    except Exception as error:
+
+        def fail() -> None:
+            raise error
+
+        jr.record_command(journal, record, current, fail)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Runs one cc command. Returns the exit status."""
+    argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(argv)
+    args.argv = command_argv(argv)
     cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
     try:
         check_remote_args(args)
         if args.needs_repo:
-            args.handler(args, open_repo(cwd), cwd)
+            run_recorded(args, open_repo(cwd), cwd)
         else:
+            args.author, args.time = author_of(None), now()
             args.handler(args, cwd)
     except (RepoError, CliError, MissingObject) as error:
         message = error.args[0] if error.args else str(error)

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Mapping, MutableMapping
 from dataclasses import dataclass
 from functools import reduce
 from hashlib import sha256
@@ -53,6 +53,13 @@ SyncMode = Literal["all", "required"]
 """Which changes a sync exchanges: every one, or only those the state needs."""
 
 SYNC_MODES: tuple[str, ...] = get_args(SyncMode)
+
+Undoes = Callable[["Change"], "Hash | None"]
+"""Names the change a change undoes, or None for an ordinary change."""
+
+Memo = MutableMapping[tuple[Hashable, "Hash"], Any]
+"""Results of steps already taken: (key of the state before, change hash)
+-> the state after."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +177,78 @@ def same_state(
         return False
 
 
+def cancelled(changes: list[Change], undoes: Undoes) -> set[Hash]:
+    """Finds the changes that undos cancel.
+
+    An undo cancels an earlier change unless the undo is itself cancelled
+    by a later undo, so undoing an undo redoes the change.
+
+    Args:
+        changes: Changes in apply order.
+        undoes: Names the change a change undoes, or None.
+
+    Returns:
+        The hashes of cancelled changes, undos among them.
+    """
+    found: set[Hash] = set()
+    seen: set[Hash] = set()
+    for change in reversed(changes):
+        digest = change.digest()
+        seen.add(digest)
+        target = undoes(change)
+        if digest not in found and target is not None and target not in seen:
+            found.add(target)
+    return found
+
+
+def active(changes: list[Change], undoes: Undoes) -> list[Change]:
+    """Picks the changes that apply once undos are taken into account.
+
+    Args:
+        changes: Changes in apply order.
+        undoes: Names the change a change undoes, or None.
+
+    Returns:
+        The changes to apply, in apply order: none of the undos, and none
+        of the changes they cancel.
+
+    Example:
+        >>> a, b = Change(1, "r", b"a"), Change(2, "r", b"b")
+        >>> undo_b = Change(3, "r", b.digest().encode())
+        >>> targets = {undo_b.digest(): b.digest()}
+        >>> [c.payload for c in active([a, b, undo_b], lambda c: targets.get(c.digest()))]
+        [b'a']
+    """
+    gone = cancelled(changes, undoes)
+    return [c for c in changes if c.digest() not in gone and undoes(c) is None]
+
+
+def memoized(step: Step, key: Callable[[State], Hashable], memo: Memo) -> Step:
+    """Wraps a step so each (state, change) pair is computed once.
+
+    Useful when a step is expensive or has effects, such as running a
+    command: a replay that reaches the same state as before reuses the
+    recorded result instead of running the step again.
+
+    Args:
+        step: The step to wrap.
+        key: Maps a state to a hashable key. States with equal keys must be
+            equal.
+        memo: Where results are kept. It is updated in place.
+
+    Returns:
+        A step with the same results as `step`.
+    """
+
+    def cached(state: State, change: Change) -> State:
+        slot = (key(state), change.digest())
+        if slot not in memo:
+            memo[slot] = step(state, change)
+        return copy.deepcopy(memo[slot])
+
+    return cached
+
+
 def without(changes: Mapping[Hash, Change], digest: Hash) -> dict[Hash, Change]:
     """Returns a copy of `changes` without the change named by `digest`."""
     return {h: c for h, c in changes.items() if h != digest}
@@ -218,6 +297,8 @@ def required(
 # Versioned
 # ===================================================================
 
+_UNSET: Any = object()
+
 
 class Versioned(Generic[State, Edit]):
     """A replica's log of changes over a state.
@@ -235,6 +316,13 @@ class Versioned(Generic[State, Edit]):
         order: A sort key that decides the order changes apply in. Defaults
             to `clock_order`. Ties are broken by hash. Keep the clock first
             if later writes should win over the changes their replica saw.
+        undoes: Names the change an edit undoes, or None for an ordinary
+            edit. With it, the value skips undone changes (see `active`).
+            Defaults to no undo.
+        key: Maps a state to a hashable key. With it, each step's result is
+            remembered by (state key, change hash) and reused, so `apply`
+            runs once per distinct state and change. Defaults to no memo.
+        results: Remembered results to start from, as `results` returns.
 
     Example:
         >>> notes = Versioned(
@@ -256,29 +344,46 @@ class Versioned(Generic[State, Edit]):
         decode: Callable[[bytes], Edit],
         apply: Callable[[State, Edit], State],
         order: OrderKey = clock_order,
+        undoes: Callable[[Edit], Hash | None] | None = None,
+        key: Callable[[State], Hashable] | None = None,
+        results: Mapping[tuple[Hashable, Hash], State] | None = None,
     ):
         self._initial = initial
         self._encode = encode
         self._decode = decode
         self._apply = apply
         self._order = order
+        self._undoes = undoes
+        self._key = key
+        self._results: dict[tuple[Hashable, Hash], State] = dict(results or {})
         self._changes: dict[Hash, Change] | None = None
         self._clock = 0
 
     # --- writing ---
 
-    def write(self, edit: Edit, *, replica: str) -> Hash:
+    def write(self, edit: Edit, *, replica: str, result: Any = _UNSET) -> Hash:
         """Records an edit as a new change.
 
         Args:
             edit: The edit to record.
             replica: The name of the replica writing it.
+            result: The state after the edit, when it was already carried
+                out (a command that ran). It is remembered as the step's
+                result from the current value, so replay won't redo it.
+                Needs `key`.
 
         Returns:
             The new change's hash.
+
+        Raises:
+            ValueError: If `result` is given without `key`.
         """
         change = Change(self._clock + 1, replica, self._encode(edit))
         digest = change.digest()
+        if result is not _UNSET:
+            if self._key is None:
+                raise ValueError("result needs a key to remember it by")
+            self._results[(self._key(self.value), digest)] = copy.deepcopy(result)
         self._store(digest, change)
         return digest
 
@@ -307,19 +412,57 @@ class Versioned(Generic[State, Edit]):
 
     # --- reading ---
 
-    def _step(self, state: State, change: Change) -> State:
+    def _undo_target(self, change: Change) -> Hash | None:
+        if self._undoes is None:
+            return None
+        return self._undoes(self._decode(change.payload))
+
+    def _apply_change(self, state: State, change: Change) -> State:
+        if self._undo_target(change) is not None:
+            return state  # undos act by cancelling, never by applying
         return self._apply(state, self._decode(change.payload))
 
     @property
+    def _step(self) -> Step:
+        if self._key is None:
+            return self._apply_change
+        return memoized(self._apply_change, self._key, self._results)
+
+    def changes(self) -> list[Change]:
+        """Returns every change held, in apply order, undone or not."""
+        return ordered(self._changes or {}, self._order)
+
+    def applied(self) -> list[Change]:
+        """Returns the changes the value applies: all but undos and the
+        changes they undo, in apply order."""
+        return active(self.changes(), self._undo_target)
+
+    def undone(self) -> set[Hash]:
+        """Returns the hashes of changes an undo cancels, undos among them."""
+        return cancelled(self.changes(), self._undo_target)
+
+    @property
     def value(self) -> State:
-        """The current state: the initial state with every change applied.
+        """The current state: the initial state with every applied change.
 
         Each read returns a fresh copy, so changing it can't change this
         replica.
         """
-        return replay(
-            self._initial, ordered(self._changes or {}, self._order), self._step
-        )
+        return replay(self._initial, self.applied(), self._step)
+
+    def trace(self) -> list[tuple[Change, State, State]]:
+        """Returns each applied change with the states before and after it."""
+        state, steps = copy.deepcopy(self._initial), []
+        for change in self.applied():
+            after = self._step(state, change)
+            steps.append((change, state, after))
+            state = after
+        return steps
+
+    @property
+    def results(self) -> dict[tuple[Hashable, Hash], State]:
+        """The remembered step results, to save and pass back as `results`."""
+        return dict(self._results)
 
     def hashes(self) -> set[Hash]:
         """Returns the hashes of every change this replica holds."""

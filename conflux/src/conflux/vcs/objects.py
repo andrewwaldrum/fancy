@@ -29,7 +29,7 @@ Id = str
 Files = Mapping[str, Id]
 """A snapshot's files: posix path -> blob id."""
 
-KINDS = ("blob", "instance", "change", "commit")
+KINDS = ("blob", "instance", "change", "commit", "state")
 
 
 class MissingObject(KeyError):

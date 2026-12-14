@@ -513,10 +513,20 @@ def pull(
     repo: Repo, name: str, *, author: str, time: int, ff_only: bool = False
 ) -> MergeResult:
     """Fetches a remote, then merges its copy of the current branch."""
+    if current_branch(repo) is None:
+        raise RepoError("HEAD is detached; check out a branch to pull into")
+    fetch(repo, name)
+    return merge_fetched(repo, name, author=author, time=time, ff_only=ff_only)
+
+
+def merge_fetched(
+    repo: Repo, name: str, *, author: str, time: int, ff_only: bool = False
+) -> MergeResult:
+    """Merges a remote's copy of the current branch, as last fetched: the
+    second half of pull."""
     branch = current_branch(repo)
     if branch is None:
         raise RepoError("HEAD is detached; check out a branch to pull into")
-    fetch(repo, name)
     if read_ref(repo, f"refs/remotes/{name}/{branch}") is None:
         raise RepoError(f"{name} has no branch {branch!r}")
     return merge(

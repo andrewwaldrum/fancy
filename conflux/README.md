@@ -52,6 +52,29 @@ cc cat-file ID
 
 Remotes are local paths. Push to a bare repository (`cc init --bare`).
 
+### Journal and undo
+
+Every cc command run in a repository is recorded in `.cc/journal.json`,
+including read-only and failed ones, and so is anything changed between
+commands without cc (edited files, a push arriving from another clone).
+
+```sh
+cc journal            # numbered list; x marks an undone entry
+cc undo               # undo the last command that changed anything
+cc undo N             # undo entry N and replay everything after it
+```
+
+The repository's state (HEAD, refs, index, config, work tree) is saved as
+an object, and the journal is a `Versioned` whose edits are these records
+and whose value is the current state id. Each record is written with the
+state it produced, so undo only re-runs commands that now meet a different
+state; the rest reuse their results. Undo is itself a journal entry, so
+undoing an undo redoes. If a replayed command would fail (say, a commit
+with nothing left to commit), the undo is refused and nothing changes.
+Replay never contacts a remote: fetch and push re-apply the refs they
+changed, and pull merges what its fetch recorded. Undo can't take back what
+a push already sent.
+
 To try cc on a real project, `scripts/cc_snapshot.py` copies the files of the
 git repository you're in (everything git tracks or would track, never `.git`)
 into a subfolder, `cc-copy` by default, and commits them there with cc:

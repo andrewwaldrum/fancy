@@ -19,5 +19,6 @@ Modules:
     history   the commit graph, and the changes behind each instance
     repo      a repository on disk: refs, HEAD, index, work tree, status
     commands  what each command does
+    journal   every command run, as a Versioned over repository states; undo
     cli       the `cc` command line
 """
