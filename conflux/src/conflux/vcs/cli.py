@@ -1,0 +1,551 @@
+"""The `cfx` command line: git's basic commands, with conflict-free merges.
+
+Run `cfx -h` for the commands, or `cfx <command> -h` for one. `-C DIR` runs
+as if started in DIR. The author and time of new commits come from the
+CFX_AUTHOR and CFX_TIME environment variables when set.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import sys
+import time
+from collections.abc import Callable, Iterable
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import commands as cmd
+from .files import touched
+from .history import log_order
+from .objects import Commit, Id, MissingObject, find_prefix, load_commit, read_object
+from .repo import (
+    ORDERS,
+    Repo,
+    RepoError,
+    current_branch,
+    head_commit,
+    init_repo,
+    list_refs,
+    open_repo,
+    read_config,
+    resolve,
+    status,
+)
+
+SHORT = 8
+
+
+class CliError(Exception):
+    pass
+
+
+# ===================================================================
+# Helpers
+# ===================================================================
+
+
+def short(oid: Id | None) -> str:
+    return oid[:SHORT] if oid else "(none)"
+
+
+def author_of(repo: Repo) -> str:
+    return (
+        os.environ.get("CFX_AUTHOR")
+        or read_config(repo).get("user")
+        or getpass.getuser()
+    )
+
+
+def now() -> int:
+    return int(os.environ.get("CFX_TIME") or time.time())
+
+
+def repo_path(repo: Repo, cwd: Path, spec: str) -> str:
+    """Turns a path relative to `cwd` into a path in the repository."""
+    full = (cwd / spec).resolve()
+    try:
+        rel = full.relative_to(repo.root)
+    except ValueError:
+        raise CliError(f"{spec!r} is outside the repository") from None
+    return "" if rel == Path(".") else rel.as_posix()
+
+
+def repo_paths(repo: Repo, cwd: Path, specs: Iterable[str]) -> list[str]:
+    return [repo_path(repo, cwd, s) for s in specs]
+
+
+def decorations(repo: Repo) -> dict[Id, list[str]]:
+    """Names to show next to commits in logs: HEAD, branches, tags."""
+    names: dict[Id, list[str]] = {}
+    branch, head = current_branch(repo), head_commit(repo)
+    for name, oid in list_refs(repo, "refs/heads").items():
+        label = f"HEAD -> {name}" if name == branch else name
+        names.setdefault(oid, []).append(label)
+    if branch is None and head:
+        names.setdefault(head, []).insert(0, "HEAD")
+    for name, oid in list_refs(repo, "refs/remotes").items():
+        names.setdefault(oid, []).append(name)
+    for name, oid in list_refs(repo, "refs/tags").items():
+        names.setdefault(oid, []).append(f"tag: {name}")
+    return names
+
+
+def format_time(seconds: int) -> str:
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime(
+        "%Y-%m-%d %H:%M:%S UTC"
+    )
+
+
+def commit_lines(oid: Id, commit: Commit, names: list[str]) -> list[str]:
+    deco = f" ({', '.join(names)})" if names else ""
+    lines = [f"commit {oid}{deco}"]
+    if len(commit.parents) > 1:
+        lines.append("Merge: " + " ".join(short(p) for p in commit.parents))
+    lines += [
+        f"Instance: {commit.instance[:12]}",
+        f"Author: {commit.author}",
+        f"Date:   {format_time(commit.time)}",
+        "",
+        *(f"    {line}" for line in commit.message.splitlines() or [""]),
+    ]
+    return lines
+
+
+def oneline(oid: Id, commit: Commit, names: list[str]) -> str:
+    deco = f" ({', '.join(names)})" if names else ""
+    subject = commit.message.splitlines()[0] if commit.message else ""
+    return f"{short(oid)}{deco} {subject}"
+
+
+# ===================================================================
+# Commands
+# ===================================================================
+
+
+def do_init(args, cwd: Path) -> None:
+    target = cwd / (args.directory or ".")
+    repo = init_repo(target, bare=args.bare, order=args.order)
+    kind = "bare " if args.bare else ""
+    print(f"Initialized empty {kind}cfx repository in {repo.dir}")
+
+
+def do_clone(args, cwd: Path) -> None:
+    source = (cwd / args.source).resolve()
+    target = cwd / (args.directory or source.name)
+    repo = cmd.clone(source, target, bare=args.bare)
+    print(f"Cloned {source} into {repo.root}")
+
+
+def do_add(args, repo: Repo, cwd: Path) -> None:
+    cmd.add(repo, repo_paths(repo, cwd, args.paths))
+
+
+def do_rm(args, repo: Repo, cwd: Path) -> None:
+    for path in cmd.remove(repo, repo_paths(repo, cwd, args.paths), cached=args.cached):
+        print(f"rm '{path}'")
+
+
+def do_restore(args, repo: Repo, cwd: Path) -> None:
+    cmd.restore(repo, repo_paths(repo, cwd, args.paths), staged=args.staged)
+
+
+STATUS_CODES = {"added": "A", "modified": "M", "deleted": "D"}
+
+
+def do_status(args, repo: Repo, cwd: Path) -> None:
+    st = status(repo)
+    if args.short:
+        for path in sorted(set(st.staged) | set(st.unstaged)):
+            x = STATUS_CODES.get(st.staged.get(path, ""), " ")
+            y = STATUS_CODES.get(st.unstaged.get(path, ""), " ")
+            print(f"{x}{y} {path}")
+        for path in st.untracked:
+            print(f"?? {path}")
+        return
+    print(
+        f"On branch {st.branch}" if st.branch else f"HEAD detached at {short(st.head)}"
+    )
+    if st.head is None:
+        print("\nNo commits yet")
+    sections = [
+        ("Changes to be committed:", st.staged),
+        ("Changes not staged for commit:", st.unstaged),
+    ]
+    for title, changes in sections:
+        if changes:
+            print(f"\n{title}")
+            for path, kind in changes.items():
+                print(f"  {kind + ':':<10}{path}")
+    if st.untracked:
+        print("\nUntracked files:")
+        for path in st.untracked:
+            print(f"  {path}")
+    if st.clean:
+        tail = "nothing to commit" + (
+            ", working tree clean" if not st.untracked else ""
+        )
+        print(f"\n{tail}")
+
+
+def do_commit(args, repo: Repo, cwd: Path) -> None:
+    oid = cmd.commit(
+        repo, args.message, author=author_of(repo), time=now(), all_tracked=args.all
+    )
+    where = current_branch(repo) or "detached HEAD"
+    subject = args.message.splitlines()[0] if args.message else ""
+    print(f"[{where} {short(oid)}] {subject}")
+
+
+def do_log(args, repo: Repo, cwd: Path) -> None:
+    tip = resolve(repo, args.rev)
+    names = decorations(repo)
+    entries = log_order(repo.objects, tip)[: args.max_count]
+    for n, (oid, commit) in enumerate(entries):
+        if args.oneline:
+            print(oneline(oid, commit, names.get(oid, [])))
+        else:
+            if n:
+                print()
+            print("\n".join(commit_lines(oid, commit, names.get(oid, []))))
+
+
+def do_show(args, repo: Repo, cwd: Path) -> None:
+    oid = resolve(repo, args.rev)
+    commit = load_commit(repo.objects, oid)
+    print("\n".join(commit_lines(oid, commit, decorations(repo).get(oid, []))))
+    print(
+        f"\nChanges: {len(commit.changes)} new"
+        + (" (merge)" if not commit.changes else "")
+    )
+    parent = commit.parents[0] if commit.parents else None
+    old = cmd.files_of(repo, parent)
+    new = cmd.files_of(repo, oid)
+    load = cmd.snapshot(repo, "index")[1]
+    lines = list(cmd.diff_files(old, new, load, load))
+    if lines:
+        print()
+        print("\n".join(lines))
+
+
+def do_diff(args, repo: Repo, cwd: Path) -> None:
+    revs = args.revs
+    if len(revs) > 2:
+        raise CliError("diff takes at most two revisions")
+    if len(revs) == 2:
+        old_src, new_src = revs
+    elif len(revs) == 1:
+        old_src, new_src = revs[0], ("index" if args.staged else "work")
+    elif args.staged:
+        old_src, new_src = ("HEAD" if head_commit(repo) else None), "index"
+    else:
+        old_src, new_src = "index", "work"
+    old, load_old = cmd.snapshot(repo, old_src) if old_src else ({}, None)
+    new, load_new = cmd.snapshot(repo, new_src)
+    if new_src == "work" and old_src == "index":
+        new = {p: b for p, b in new.items() if p in old}  # tracked files only
+    for line in cmd.diff_files(old, new, load_old, load_new):
+        print(line)
+
+
+def do_branch(args, repo: Repo, cwd: Path) -> None:
+    if args.delete or args.force_delete:
+        name = args.delete or args.force_delete
+        oid = cmd.delete_branch(repo, name, force=bool(args.force_delete))
+        print(f"Deleted branch {name} (was {short(oid)})")
+    elif args.name:
+        cmd.create_branch(repo, args.name, args.start or "HEAD")
+    else:
+        current = current_branch(repo)
+        for name in cmd.branches(repo):
+            print(f"{'*' if name == current else ' '} {name}")
+
+
+def do_checkout(args, repo: Repo, cwd: Path) -> None:
+    if args.target is None and args.branch is None:
+        raise CliError("checkout needs a branch or revision")
+    oid = cmd.checkout(repo, args.target or "HEAD", new_branch=args.branch)
+    branch = current_branch(repo)
+    if branch:
+        new = " a new" if args.branch else ""
+        print(f"Switched to{new} branch '{branch}'")
+    else:
+        print(f"HEAD is now at {short(oid)}")
+
+
+def do_merge(args, repo: Repo, cwd: Path) -> None:
+    result = cmd.merge(
+        repo,
+        args.rev,
+        author=author_of(repo),
+        time=now(),
+        message=args.message,
+        ff_only=args.ff_only,
+        no_ff=args.no_ff,
+    )
+    report_merge(result)
+
+
+def report_merge(result: cmd.MergeResult) -> None:
+    if result.kind == "up-to-date":
+        print("Already up to date.")
+    elif result.kind == "fast-forward":
+        print(f"Fast-forward to {short(result.commit)}")
+    else:
+        print(f"Merged without conflicts: {short(result.commit)}")
+        if result.overlaps:
+            print("Combined concurrent edits in:")
+            for path in result.overlaps:
+                print(f"  {path}")
+
+
+def do_tag(args, repo: Repo, cwd: Path) -> None:
+    if args.delete:
+        oid = cmd.delete_tag(repo, args.delete)
+        print(f"Deleted tag '{args.delete}' (was {short(oid)})")
+    elif args.name:
+        cmd.create_tag(repo, args.name, args.rev or "HEAD", force=args.force)
+    else:
+        for name in cmd.tags(repo):
+            print(name)
+
+
+def do_remote(args, repo: Repo, cwd: Path) -> None:
+    if args.action == "add":
+        location = (cwd / args.location).resolve()
+        cmd.add_remote(repo, args.name, str(location))
+    elif args.action == "remove":
+        cmd.remove_remote(repo, args.name)
+    else:
+        for name, location in cmd.remotes(repo).items():
+            print(f"{name}\t{location}" if args.verbose else name)
+
+
+def do_fetch(args, repo: Repo, cwd: Path) -> None:
+    for branch, (old, new) in cmd.fetch(repo, args.remote).items():
+        print(f"  {short(old)}..{short(new)}  {args.remote}/{branch}")
+
+
+def do_pull(args, repo: Repo, cwd: Path) -> None:
+    report_merge(
+        cmd.pull(
+            repo, args.remote, author=author_of(repo), time=now(), ff_only=args.ff_only
+        )
+    )
+
+
+def do_push(args, repo: Repo, cwd: Path) -> None:
+    update = cmd.push(repo, args.remote, args.branch)
+    if update is None:
+        print("Everything up to date")
+    else:
+        old, new = update
+        branch = args.branch or current_branch(repo)
+        print(f"  {short(old)}..{short(new)}  {branch} -> {args.remote}/{branch}")
+
+
+def do_instance(args, repo: Repo, cwd: Path) -> None:
+    info = cmd.instance_info(repo, args.rev)
+    print(f"instance {info.instance}")
+    print(f"reached by {len(info.paths)} commit(s):")
+    for oid, commit, n in info.paths:
+        subject = commit.message.splitlines()[0] if commit.message else ""
+        print(f"  {short(oid)}  {n:>4} changes  {subject}")
+    print(f"minimal history: {info.minimal} changes")
+
+
+def do_history(args, repo: Repo, cwd: Path) -> None:
+    for oid, change in cmd.changes_of(repo, args.rev, minimal=args.minimal):
+        paths = ", ".join(sorted(touched(change)))
+        print(f"{oid[:12]}  clock {change.clock:<4} {change.replica}  {paths}")
+
+
+def do_verify(args, repo: Repo, cwd: Path) -> None:
+    recorded, rebuilt = cmd.verify(repo, args.rev)
+    if recorded != rebuilt:
+        raise CliError(
+            f"history builds instance {rebuilt[:12]}, but the commit records {recorded[:12]}"
+        )
+    print(f"ok: history builds instance {recorded[:12]}")
+
+
+def do_cat_file(args, repo: Repo, cwd: Path) -> None:
+    found = find_prefix(repo.objects, args.id)
+    if len(found) != 1:
+        raise CliError(f"{'ambiguous' if found else 'unknown'} object: {args.id}")
+    kind, body = read_object(repo.objects, found[0])
+    if kind == "blob":
+        sys.stdout.buffer.write(body)
+        sys.stdout.flush()
+        return
+    data = json.loads(body)
+    if kind == "change":
+        data["payload"] = json.loads(data["payload"])
+    print(f"{kind} {found[0]}")
+    print(json.dumps(data, indent=2, sort_keys=True))
+
+
+# ===================================================================
+# Parser
+# ===================================================================
+
+Handler = Callable[..., None]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="cfx",
+        description="Version control on conflict-free histories: merges never conflict.",
+    )
+    parser.add_argument(
+        "-C", dest="cwd", metavar="DIR", help="run as if started in DIR"
+    )
+    sub = parser.add_subparsers(dest="command", required=True, metavar="<command>")
+
+    def command(name: str, handler: Handler, help: str, *, needs_repo: bool = True):
+        p = sub.add_parser(name, help=help, description=help)
+        p.set_defaults(handler=handler, needs_repo=needs_repo)
+        return p
+
+    p = command("init", do_init, "create an empty repository", needs_repo=False)
+    p.add_argument("directory", nargs="?")
+    p.add_argument("--bare", action="store_true", help="no work tree (to push to)")
+    p.add_argument(
+        "--order", default="clock", choices=sorted(ORDERS), help="history order"
+    )
+
+    p = command("clone", do_clone, "copy a repository", needs_repo=False)
+    p.add_argument("source")
+    p.add_argument("directory", nargs="?")
+    p.add_argument("--bare", action="store_true")
+
+    p = command("add", do_add, "stage files")
+    p.add_argument("paths", nargs="+")
+
+    p = command("rm", do_rm, "remove tracked files")
+    p.add_argument("paths", nargs="+")
+    p.add_argument("--cached", action="store_true", help="only unstage; keep the files")
+
+    p = command("restore", do_restore, "restore files from the index (or HEAD)")
+    p.add_argument("paths", nargs="+")
+    p.add_argument("--staged", action="store_true", help="restore the index from HEAD")
+
+    p = command("status", do_status, "show what changed")
+    p.add_argument("-s", "--short", action="store_true")
+
+    p = command("commit", do_commit, "record the staged files")
+    p.add_argument("-m", "--message", required=True)
+    p.add_argument(
+        "-a", "--all", action="store_true", help="stage tracked changes first"
+    )
+
+    p = command("log", do_log, "show history")
+    p.add_argument("rev", nargs="?", default="HEAD")
+    p.add_argument("--oneline", action="store_true")
+    p.add_argument("-n", "--max-count", type=int, default=None)
+
+    p = command("show", do_show, "show a commit and its diff")
+    p.add_argument("rev", nargs="?", default="HEAD")
+
+    p = command("diff", do_diff, "show differences")
+    p.add_argument("revs", nargs="*")
+    p.add_argument("--staged", "--cached", action="store_true", help="index vs HEAD")
+
+    p = command("branch", do_branch, "list, create, or delete branches")
+    p.add_argument("name", nargs="?")
+    p.add_argument("start", nargs="?")
+    p.add_argument("-d", "--delete", metavar="NAME")
+    p.add_argument(
+        "-D", dest="force_delete", metavar="NAME", help="delete even if unmerged"
+    )
+
+    p = command("checkout", do_checkout, "switch branches or check out a revision")
+    p.add_argument(
+        "target", nargs="?", help="branch or revision (default with -b: HEAD)"
+    )
+    p.add_argument(
+        "-b", dest="branch", metavar="NEW", help="create branch NEW at target"
+    )
+
+    p = command("merge", do_merge, "merge a revision into HEAD (never conflicts)")
+    p.add_argument("rev")
+    p.add_argument("-m", "--message")
+    p.add_argument("--ff-only", action="store_true")
+    p.add_argument("--no-ff", action="store_true")
+
+    p = command("tag", do_tag, "list, create, or delete tags")
+    p.add_argument("name", nargs="?")
+    p.add_argument("rev", nargs="?")
+    p.add_argument("-d", "--delete", metavar="NAME")
+    p.add_argument("-f", "--force", action="store_true")
+
+    p = command("remote", do_remote, "manage remotes")
+    p.add_argument("action", nargs="?", choices=["add", "remove"])
+    p.add_argument("name", nargs="?")
+    p.add_argument("location", nargs="?")
+    p.add_argument("-v", "--verbose", action="store_true")
+
+    p = command("fetch", do_fetch, "copy a remote's branches")
+    p.add_argument("remote", nargs="?", default="origin")
+
+    p = command("pull", do_pull, "fetch, then merge the current branch")
+    p.add_argument("remote", nargs="?", default="origin")
+    p.add_argument("--ff-only", action="store_true")
+
+    p = command("push", do_push, "send a branch to a remote")
+    p.add_argument("remote", nargs="?", default="origin")
+    p.add_argument("branch", nargs="?")
+
+    p = command(
+        "instance", do_instance, "show an instance and the histories that reach it"
+    )
+    p.add_argument("rev", nargs="?", default="HEAD")
+
+    p = command(
+        "history", do_history, "list the changes behind a revision, in apply order"
+    )
+    p.add_argument("rev", nargs="?", default="HEAD")
+    p.add_argument(
+        "--minimal", action="store_true", help="only the changes the files need"
+    )
+
+    p = command(
+        "verify", do_verify, "check that a revision's history builds its instance"
+    )
+    p.add_argument("rev", nargs="?", default="HEAD")
+
+    p = command("cat-file", do_cat_file, "print a stored object")
+    p.add_argument("id")
+
+    return parser
+
+
+def check_remote_args(args) -> None:
+    if args.command == "remote" and args.action:
+        if args.name is None or (args.action == "add" and args.location is None):
+            raise CliError(
+                "usage: cfx remote add NAME LOCATION | cfx remote remove NAME"
+            )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Runs one cfx command. Returns the exit status."""
+    args = build_parser().parse_args(argv)
+    cwd = Path(args.cwd).resolve() if args.cwd else Path.cwd()
+    try:
+        check_remote_args(args)
+        if args.needs_repo:
+            args.handler(args, open_repo(cwd), cwd)
+        else:
+            args.handler(args, cwd)
+    except (RepoError, CliError, MissingObject) as error:
+        message = error.args[0] if error.args else str(error)
+        print(f"cfx: {message}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -3,5 +3,6 @@
   "editor.unusualLineTerminators": "auto",
   "window.autoDetectColorScheme": false,
   "workbench.colorTheme": "Astral Green 🪐"
-
+  "python.useEnvironmentsExtension": true
+  
 }

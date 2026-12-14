@@ -1,0 +1,23 @@
+"""cfx: git-style version control on conflict-free histories.
+
+The repository stores three things and the relationship between them:
+
+    instance  A snapshot of files, named by the hash of its content alone.
+    change    One edit to the files: a `conflux.cfdt.Change` whose payload
+              edits lines (see files.py), so concurrent edits merge.
+    commit    An instance and the history that makes it: parents plus the
+              changes the commit adds. Replaying the history, in the
+              repository's order, rebuilds the instance.
+
+The same instance can be reached by many histories, so one instance id can
+belong to many commits. Merging takes the union of two histories, which
+never conflicts.
+
+Modules:
+    objects   the content-addressed store
+    files     the files CRDT: how changes edit files, and how to make them
+    history   the commit graph, and the changes behind each instance
+    repo      a repository on disk: refs, HEAD, index, work tree, status
+    commands  what each command does
+    cli       the `cfx` command line
+"""

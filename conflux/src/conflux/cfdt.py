@@ -121,6 +121,11 @@ def ordered(
     ]
 
 
+def identity(value: Any) -> Any:
+    """Returns `value` unchanged."""
+    return value
+
+
 def replay(initial: State, changes: Iterable[Change], step: Step) -> State:
     """Applies changes to a copy of an initial state.
 
@@ -139,8 +144,9 @@ def same_state(
     initial: State,
     changes: Mapping[Hash, Change],
     step: Step,
-    target: State,
+    target: Any,
     order: OrderKey = clock_order,
+    view: Callable[[State], Any] = identity,
 ) -> bool:
     """Checks whether a set of changes replays to a target state.
 
@@ -148,16 +154,18 @@ def same_state(
         initial: The state to start from.
         changes: Changes by hash, in any order.
         step: Applies one change to a state.
-        target: The state to compare against.
+        target: The view of the state to compare against.
         order: The sort key that decides apply order.
+        view: Projects a state to the part that matters, such as the files
+            a state renders to. Defaults to the whole state.
 
     Returns:
-        True if the replayed state equals `target`. False if it differs, or
-        if the changes can't be replayed, as when an edit needs a change
-        that isn't in the set.
+        True if the replayed state's view equals `target`. False if it
+        differs, or if the changes can't be replayed, as when an edit needs
+        a change that isn't in the set.
     """
     try:
-        return replay(initial, ordered(changes, order), step) == target
+        return view(replay(initial, ordered(changes, order), step)) == target
     except Exception:
         return False
 
@@ -173,6 +181,7 @@ def required(
     offered: Mapping[Hash, Change],
     step: Step,
     order: OrderKey = clock_order,
+    view: Callable[[State], Any] = identity,
 ) -> list[Change]:
     """Finds the offered changes needed to reach the fully merged state.
 
@@ -188,15 +197,17 @@ def required(
         offered: Changes the receiver could take, by hash.
         step: Applies one change to a state.
         order: The sort key that decides apply order.
+        view: Projects a state to the part that must match. Defaults to the
+            whole state.
 
     Returns:
         The offered changes to take, in apply order.
     """
-    target = replay(initial, ordered({**held, **offered}, order), step)
+    target = view(replay(initial, ordered({**held, **offered}, order), step))
 
     def keep_if_needed(kept: dict[Hash, Change], change: Change) -> dict[Hash, Change]:
         trial = without(kept, change.digest())
-        reached = same_state(initial, {**held, **trial}, step, target, order)
+        reached = same_state(initial, {**held, **trial}, step, target, order, view)
         return trial if reached else kept
 
     kept = reduce(keep_if_needed, ordered(offered, order), dict(offered))

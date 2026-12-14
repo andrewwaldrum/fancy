@@ -9,6 +9,9 @@ requires-python = ">=3.10"
 dependencies = []
 dynamic = ["version"]
 
+[project.scripts]
+cfx = "conflux.vcs.cli:main"
+
 [tool.setuptools.dynamic]
 version = { attr = "conflux.__version__" }
 

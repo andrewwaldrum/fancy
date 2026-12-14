@@ -1,0 +1,426 @@
+"""A repository on disk: config, refs, HEAD, the index, and the work tree.
+
+    <root>/.cfx/
+        config.json      replica id, history order, remotes, bare flag
+        HEAD             "ref: refs/heads/<branch>", or a commit id
+        index.json       the staged files: path -> blob id
+        objects/         blobs, instances, changes, commits (see objects.py)
+        refs/heads/      branches
+        refs/tags/       tags
+        refs/remotes/    each remote's branches, as last fetched
+
+Every repository has its own replica id, so the changes made in different
+clones never collide. All clones must replay history in the same order, so
+the order is named in the config and copied by `clone`.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import re
+import secrets
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from conflux.cfdt import OrderKey, clock_order
+
+from .objects import (
+    Files,
+    Id,
+    blob_id,
+    find_prefix,
+    load_commit,
+    load_instance,
+    read_object,
+)
+
+DIR = ".cfx"
+IGNORE_FILE = ".cfxignore"
+DEFAULT_BRANCH = "main"
+
+ORDERS: dict[str, OrderKey] = {"clock": clock_order}
+"""Named history orders a repository can use. Each must sort by clock first
+so every change applies after the changes it saw."""
+
+
+class RepoError(Exception):
+    """A command can't be carried out; the message says why."""
+
+
+@dataclass(frozen=True)
+class Repo:
+    """A repository.
+
+    Attributes:
+        root: The work tree's top directory.
+        dir: The repository directory, `<root>/.cfx`.
+    """
+
+    root: Path
+    dir: Path
+
+    @property
+    def objects(self) -> Path:
+        return self.dir / "objects"
+
+
+# ===================================================================
+# Finding and creating
+# ===================================================================
+
+
+def open_repo(path: Path) -> Repo:
+    """Opens the repository at `path` or the nearest directory above it.
+
+    Raises:
+        RepoError: If there's none.
+    """
+    path = path.resolve()
+    for candidate in (path, *path.parents):
+        if (candidate / DIR / "config.json").is_file():
+            return Repo(candidate, candidate / DIR)
+    raise RepoError(f"not a cfx repository: {path}")
+
+
+def init_repo(path: Path, *, bare: bool = False, order: str = "clock") -> Repo:
+    """Creates an empty repository at `path`.
+
+    Args:
+        path: The work tree's top directory.
+        bare: Whether it has no work tree (for pushing to).
+        order: The name of the history order (see ORDERS).
+
+    Raises:
+        RepoError: If there's already a repository there, or the order is
+            unknown.
+    """
+    if order not in ORDERS:
+        raise RepoError(f"unknown order {order!r}; known: {', '.join(ORDERS)}")
+    repo = Repo(path.resolve(), path.resolve() / DIR)
+    if (repo.dir / "config.json").exists():
+        raise RepoError(f"already a cfx repository: {repo.root}")
+    for sub in ("objects", "refs/heads", "refs/tags", "refs/remotes"):
+        (repo.dir / sub).mkdir(parents=True, exist_ok=True)
+    write_config(
+        repo,
+        {
+            "replica": secrets.token_hex(4),
+            "order": order,
+            "bare": bare,
+            "remotes": {},
+        },
+    )
+    (repo.dir / "HEAD").write_text(f"ref: refs/heads/{DEFAULT_BRANCH}\n")
+    write_index(repo, {})
+    return repo
+
+
+# ===================================================================
+# Config
+# ===================================================================
+
+
+def read_config(repo: Repo) -> dict[str, Any]:
+    return json.loads((repo.dir / "config.json").read_text())
+
+
+def write_config(repo: Repo, config: Mapping[str, Any]) -> None:
+    (repo.dir / "config.json").write_text(
+        json.dumps(config, indent=2, sort_keys=True) + "\n"
+    )
+
+
+def order_of(repo: Repo) -> OrderKey:
+    return ORDERS[read_config(repo)["order"]]
+
+
+def replica_of(repo: Repo) -> str:
+    return read_config(repo)["replica"]
+
+
+def is_bare(repo: Repo) -> bool:
+    return bool(read_config(repo).get("bare"))
+
+
+def require_work_tree(repo: Repo) -> None:
+    if is_bare(repo):
+        raise RepoError("this operation needs a work tree; the repository is bare")
+
+
+# ===================================================================
+# Refs and HEAD
+# ===================================================================
+
+VALID_NAME = re.compile(r"^(?!/)(?!.*//)(?!.*\.\.)[A-Za-z0-9._/-]+(?<!/)$")
+
+
+def check_name(name: str, what: str = "name") -> str:
+    """Returns `name` if it's usable as a ref name.
+
+    Raises:
+        RepoError: If it isn't.
+    """
+    if not VALID_NAME.match(name) or name.endswith(".lock") or name == "HEAD":
+        raise RepoError(f"invalid {what}: {name!r}")
+    return name
+
+
+def read_ref(repo: Repo, ref: str) -> Id | None:
+    """Returns the commit a ref ("refs/heads/main") points at, if it exists."""
+    path = repo.dir / ref
+    return path.read_text().strip() if path.is_file() else None
+
+
+def write_ref(repo: Repo, ref: str, oid: Id) -> None:
+    path = repo.dir / ref
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(oid + "\n")
+
+
+def delete_ref(repo: Repo, ref: str) -> None:
+    path = repo.dir / ref
+    path.unlink()
+    for parent in path.parents:
+        if parent == repo.dir / "refs" or any(parent.iterdir()):
+            break
+        parent.rmdir()
+
+
+def list_refs(repo: Repo, prefix: str) -> dict[str, Id]:
+    """Returns the refs under `prefix` ("refs/heads"), by short name."""
+    base = repo.dir / prefix
+    if not base.is_dir():
+        return {}
+    return {
+        path.relative_to(base).as_posix(): path.read_text().strip()
+        for path in sorted(base.rglob("*"))
+        if path.is_file()
+    }
+
+
+def head_ref(repo: Repo) -> str | None:
+    """Returns the ref HEAD follows ("refs/heads/main"), or None if HEAD is
+    detached at a commit."""
+    text = (repo.dir / "HEAD").read_text().strip()
+    return text[len("ref: ") :] if text.startswith("ref: ") else None
+
+
+def current_branch(repo: Repo) -> str | None:
+    ref = head_ref(repo)
+    return ref[len("refs/heads/") :] if ref and ref.startswith("refs/heads/") else None
+
+
+def head_commit(repo: Repo) -> Id | None:
+    """Returns the commit HEAD is at, or None on a branch with no commits."""
+    ref = head_ref(repo)
+    if ref is None:
+        return (repo.dir / "HEAD").read_text().strip()
+    return read_ref(repo, ref)
+
+
+def point_head(
+    repo: Repo, *, branch: str | None = None, commit: Id | None = None
+) -> None:
+    """Makes HEAD follow a branch, or detaches it at a commit."""
+    text = f"ref: refs/heads/{branch}" if branch is not None else commit
+    (repo.dir / "HEAD").write_text(f"{text}\n")
+
+
+def advance_head(repo: Repo, commit: Id) -> None:
+    """Moves HEAD's branch (or a detached HEAD) to `commit`."""
+    ref = head_ref(repo)
+    if ref is None:
+        point_head(repo, commit=commit)
+    else:
+        write_ref(repo, ref, commit)
+
+
+# ===================================================================
+# Revisions
+# ===================================================================
+
+SUFFIX = re.compile(r"(~\d*|\^)$")
+
+
+def resolve(repo: Repo, rev: str) -> Id:
+    """Returns the commit a revision names.
+
+    A revision is HEAD, a branch, a tag, a remote branch ("origin/main"), a
+    full ref, or a commit id prefix, followed by any number of `~N` (N
+    first parents back) or `^` (one back).
+
+    Raises:
+        RepoError: If it names no commit.
+    """
+    match = SUFFIX.search(rev)
+    if match and match.start() > 0:
+        base = resolve(repo, rev[: match.start()])
+        steps = 1 if match.group() in ("^", "~") else int(match.group()[1:])
+        for _ in range(steps):
+            parents = load_commit(repo.objects, base).parents
+            if not parents:
+                raise RepoError(f"{rev}: goes back past the first commit")
+            base = parents[0]
+        return base
+    oid = resolve_name(repo, rev)
+    if oid is None:
+        raise RepoError(f"unknown revision: {rev}")
+    return oid
+
+
+def resolve_name(repo: Repo, name: str) -> Id | None:
+    if name == "HEAD":
+        oid = head_commit(repo)
+        if oid is None:
+            raise RepoError("HEAD has no commits yet")
+        return oid
+    for ref in (
+        name,
+        f"refs/heads/{name}",
+        f"refs/tags/{name}",
+        f"refs/remotes/{name}",
+    ):
+        if ref.startswith("refs/") and ".." not in ref and (oid := read_ref(repo, ref)):
+            return oid
+    commits = [
+        oid
+        for oid in find_prefix(repo.objects, name)
+        if read_object(repo.objects, oid)[0] == "commit"
+    ]
+    if len(commits) > 1:
+        raise RepoError(f"ambiguous commit prefix: {name}")
+    return commits[0] if commits else None
+
+
+# ===================================================================
+# Index and work tree
+# ===================================================================
+
+
+def read_index(repo: Repo) -> dict[str, Id]:
+    path = repo.dir / "index.json"
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def write_index(repo: Repo, index: Files) -> None:
+    (repo.dir / "index.json").write_text(
+        json.dumps(dict(sorted(index.items())), indent=0) + "\n"
+    )
+
+
+def ignore_patterns(repo: Repo) -> list[str]:
+    path = repo.root / IGNORE_FILE
+    if not path.is_file():
+        return []
+    lines = (line.strip() for line in path.read_text().splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def ignored(path: str, patterns: list[str]) -> bool:
+    """Checks a posix path against ignore patterns. A pattern matches the
+    whole path or any one part; "name/" matches directories only."""
+    parts = path.split("/")
+    for pattern in patterns:
+        if pattern.endswith("/"):
+            if any(fnmatch.fnmatch(p, pattern[:-1]) for p in parts[:-1]):
+                return True
+        elif fnmatch.fnmatch(path, pattern) or any(
+            fnmatch.fnmatch(p, pattern) for p in parts
+        ):
+            return True
+    return False
+
+
+def work_paths(repo: Repo) -> list[str]:
+    """Returns every file in the work tree that isn't ignored."""
+    patterns = ignore_patterns(repo)
+    found = []
+    for path in repo.root.rglob("*"):
+        rel = path.relative_to(repo.root)
+        if rel.parts[0] == DIR or not path.is_file() or path.is_symlink():
+            continue
+        posix = rel.as_posix()
+        if not ignored(posix, patterns):
+            found.append(posix)
+    return sorted(found)
+
+
+def read_work(repo: Repo, paths: list[str] | None = None) -> dict[str, bytes]:
+    """Returns work tree files' bytes: all of them, or just `paths`."""
+    return {
+        p: (repo.root / p).read_bytes()
+        for p in (work_paths(repo) if paths is None else paths)
+    }
+
+
+def work_files(repo: Repo) -> dict[str, Id]:
+    """Returns the work tree as path -> blob id, without storing blobs."""
+    return {path: blob_id(data) for path, data in read_work(repo).items()}
+
+
+def head_files(repo: Repo) -> dict[str, Id]:
+    """Returns the files of HEAD's instance (none before the first commit)."""
+    commit = head_commit(repo)
+    if commit is None:
+        return {}
+    return load_instance(repo.objects, load_commit(repo.objects, commit).instance)
+
+
+# ===================================================================
+# Status
+# ===================================================================
+
+FileStatus = Literal["added", "modified", "deleted"]
+
+
+def compare(old: Files, new: Files) -> dict[str, FileStatus]:
+    """Returns how each path differs from `old` to `new`."""
+    out: dict[str, FileStatus] = {}
+    for path in sorted(set(old) | set(new)):
+        if path not in new:
+            out[path] = "deleted"
+        elif path not in old:
+            out[path] = "added"
+        elif old[path] != new[path]:
+            out[path] = "modified"
+    return out
+
+
+@dataclass(frozen=True)
+class Status:
+    """How the work tree and index differ from HEAD.
+
+    Attributes:
+        branch: The current branch, or None if HEAD is detached.
+        head: HEAD's commit, or None before the first commit.
+        staged: Index vs HEAD.
+        unstaged: Work tree vs index, for tracked files.
+        untracked: Work tree files not in the index.
+    """
+
+    branch: str | None
+    head: Id | None
+    staged: dict[str, FileStatus]
+    unstaged: dict[str, FileStatus]
+    untracked: list[str]
+
+    @property
+    def clean(self) -> bool:
+        """Whether tracked files match HEAD (untracked files aside)."""
+        return not self.staged and not self.unstaged
+
+
+def status(repo: Repo) -> Status:
+    require_work_tree(repo)
+    index, work = read_index(repo), work_files(repo)
+    tracked = {p: i for p, i in work.items() if p in index}
+    return Status(
+        branch=current_branch(repo),
+        head=head_commit(repo),
+        staged=compare(head_files(repo), index),
+        unstaged=compare(index, tracked),
+        untracked=sorted(set(work) - set(index)),
+    )
