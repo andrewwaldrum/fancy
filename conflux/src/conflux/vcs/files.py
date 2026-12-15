@@ -13,6 +13,12 @@ A change's payload is JSON: `{"files": {path: [op, ...]}}`, with ops
     ["binary", base64]            the file is these bytes
     ["delete", [line_id, ...]]    tombstone these lines
     ["insert", anchor, [text]]    insert lines after `anchor` (None: start)
+    ["insert", anchor, [text], [line_id]]
+                                  the same, with the lines' ids given: a line
+                                  whose id is already in the file is kept
+                                  where it is, and the lines after it follow
+                                  it. Squashes use this to keep line
+                                  identity (see squash.py).
 
 Every op but "remove" also makes the file exist. Applied in one total order,
 concurrent edits never conflict:
@@ -136,6 +142,11 @@ def decode_edit(payload: bytes) -> Edit:
     return json.loads(payload)
 
 
+def line_change(line_id: LineId) -> str:
+    """The digest prefix of the change that first wrote a line."""
+    return line_id.split(".", 1)[0]
+
+
 def touched(change: Change) -> set[str]:
     """Returns the paths a change edits."""
     return set(decode_edit(change.payload)["files"])
@@ -150,6 +161,28 @@ def index_of(lines: tuple[Line, ...], line_id: LineId) -> int:
         if line.id == line_id:
             return i
     raise UnknownLine(line_id)
+
+
+def insert_with_ids(
+    lines: tuple[Line, ...],
+    anchor: LineId | None,
+    texts: list[str],
+    ids: list[LineId],
+) -> tuple[Line, ...]:
+    """Inserts lines with given ids as a chain after `anchor`.
+
+    Each line goes right after the one before it in the chain. A line whose
+    id is already present stays where it is and the chain continues from
+    it, so applying the same insert twice changes nothing.
+    """
+    known = {line.id for line in lines}
+    for line_id, text in zip(ids, texts, strict=True):
+        if line_id not in known:
+            at = 0 if anchor is None else index_of(lines, anchor) + 1
+            lines = lines[:at] + (Line(line_id, text),) + lines[at:]
+            known.add(line_id)
+        anchor = line_id
+    return lines
 
 
 def apply_op(state: FileState, op: Op, new_ids: Iterator[LineId]) -> FileState:
@@ -168,6 +201,8 @@ def apply_op(state: FileState, op: Op, new_ids: Iterator[LineId]) -> FileState:
             for line in state.lines
         )
         return replace(as_text_file(state), lines=lines)
+    if name == "insert" and len(args) == 3:
+        return replace(as_text_file(state), lines=insert_with_ids(state.lines, *args))
     if name == "insert":
         anchor, texts = args
         at = 0 if anchor is None else index_of(state.lines, anchor) + 1

@@ -73,7 +73,7 @@ SECTIONS = ("refs", "index", "config", "work")
 
 READ_ONLY = frozenset(
     {"status", "log", "show", "diff", "instance", "history", "verify"}
-    | {"cat-file", "journal", "serve"}
+    | {"cat-file", "journal", "serve", "blame"}
 )
 """Commands that never change the state, so replay skips them."""
 

@@ -17,6 +17,8 @@ from typing import Literal
 from conflux.cfdt import Change
 
 from . import history as hist
+from . import squash as sq
+from .blame import BlameLine, NotInRevision, blame
 from .files import apply_change, as_text, encode_edit, render, tree_edit
 from .objects import (
     Commit,
@@ -704,6 +706,70 @@ def changes_of(
         else hist.history(repo.objects, oid, order)
     )
     return [(c.digest(), c) for c in changes]
+
+
+def blame_file(repo: Repo, path: str, rev: str = "HEAD") -> list[BlameLine]:
+    """Blames each line of a file in a revision (see blame.py).
+
+    Raises:
+        RepoError: If the file isn't in the revision.
+    """
+    try:
+        return blame(repo.objects, resolve(repo, rev), path, order_of(repo))
+    except NotInRevision:
+        raise RepoError(f"{path!r} isn't a file in {rev}") from None
+
+
+def squash_message(repo: Repo, base: Id, head: Id) -> str:
+    """The default message: how many commits, then each one's subject."""
+    kept = hist.ancestors(repo.objects, base)
+    commits = [c for oid, c in hist.log_order(repo.objects, head) if oid not in kept]
+    subjects = [c.message.splitlines()[0] if c.message else "" for c in commits]
+    lines = "\n".join(f"* {s}" for s in reversed(subjects))
+    return f"Squash {len(commits)} commits\n\n{lines}"
+
+
+def squash(
+    repo: Repo,
+    base_rev: str,
+    *,
+    author: str,
+    time: int,
+    strategy: sq.Strategy = "blame",
+    message: str | None = None,
+) -> sq.Squash:
+    """Replaces the commits after `base_rev` up to HEAD with one commit
+    whose single change does what they did (see squash.py). The files,
+    index, and work tree stay as they are.
+
+    Raises:
+        RepoError: If HEAD has no commits, `base_rev` isn't before HEAD, or
+            the squash fails.
+    """
+    head = head_commit(repo)
+    if head is None:
+        raise RepoError("HEAD has no commits yet")
+    base = resolve(repo, base_rev)
+    if base == head or not hist.is_ancestor(repo.objects, base, head):
+        raise RepoError(f"{base_rev} must come before HEAD")
+    try:
+        result = sq.squash(
+            repo.objects,
+            base,
+            head,
+            order=order_of(repo),
+            strategy=strategy,
+            replica=replica_of(repo),
+            author=author,
+            time=time,
+            message=message or squash_message(repo, base, head),
+        )
+    except sq.SquashError as error:
+        raise RepoError(str(error)) from None
+    if result.change is not None:
+        save_change(repo.objects, result.change)
+    advance_head(repo, save_commit(repo.objects, result.commit))
+    return result
 
 
 def verify(repo: Repo, rev: str) -> tuple[Id, Id]:

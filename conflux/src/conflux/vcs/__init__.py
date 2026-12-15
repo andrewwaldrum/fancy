@@ -18,6 +18,8 @@ Modules:
     files     the files CRDT: how changes edit files, and how to make them
     history   the commit graph, and the changes behind each instance
     repo      a repository on disk: refs, HEAD, index, work tree, status
+    blame     who wrote each line, through squashes
+    squash    one change for a run of commits: diff or blame strategy
     commands  what each command does
     journal   every command run, as a Versioned over repository states; undo
     serve     the always-on `cc serve`: save, sync, status screen

@@ -52,6 +52,34 @@ cc cat-file ID
 
 Remotes are local paths. Push to a bare repository (`cc init --bare`).
 
+### Blame and squash
+
+```sh
+cc blame PATH [REV]                     # who wrote each line
+cc squash BASE [--strategy blame|diff] [-m MSG]
+```
+
+A line's id starts with the digest of the change that wrote it, so blame
+reads each line's change straight from the replayed tree.
+
+`cc squash BASE` replaces the commits after BASE with one commit holding one
+change; the files (the instance) stay the same. Two strategies:
+
+- **diff**: the change from a diff of base's files to head's: a patch
+  addressed by line identity. Every line the run wrote gets a new id, so
+  blame credits the squash, and merging with the unsquashed history
+  duplicates those lines (as with git).
+- **blame** (default), the sum of blames: re-insert the run's surviving
+  lines under their original ids, anchored to the base lines they follow,
+  and delete what the run deleted. Inserting a line that already exists is
+  a no-op, so the squash merges with the unsquashed history, or with work
+  branched from a squashed commit, giving the same files as the original
+  history. Blame still names the original authors, through the squash
+  commit (`squash<-original` in `cc blame`).
+
+Either way the result is checked: base's history plus the new change must
+rebuild head's files.
+
 ### Journal and undo
 
 Every cc command run in a repository is recorded in `.cc/journal.json`,

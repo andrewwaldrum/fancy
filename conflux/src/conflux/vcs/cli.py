@@ -392,6 +392,35 @@ def do_serve(args, repo: Repo, cwd: Path) -> None:
     srv.serve(repo, options, lambda argv: run_captured(repo.root, argv))
 
 
+def do_blame(args, repo: Repo, cwd: Path) -> None:
+    for b in cmd.blame_file(repo, repo_path(repo, cwd, args.path), args.rev):
+        carried = b.origin.change != b.change
+        via = (
+            f"{short(b.commit)}<-{short(b.origin.commit)}"
+            if carried
+            else short(b.commit)
+        )
+        when = format_time(b.origin.time)[:10]
+        print(f"{via:<18} ({b.origin.author:<10} {when} {b.number:>4}) {b.text}")
+
+
+def do_squash(args, repo: Repo, cwd: Path) -> None:
+    old = head_commit(repo)
+    result = cmd.squash(
+        repo,
+        args.base,
+        author=args.author,
+        time=args.time,
+        strategy=args.strategy,
+        message=args.message,
+    )
+    print(
+        f"Squashed {result.squashed} changes ({args.strategy}): "
+        f"{short(old)} -> {short(head_commit(repo))}, same instance "
+        f"{result.commit.instance[:12]}"
+    )
+
+
 def do_instance(args, repo: Repo, cwd: Path) -> None:
     info = cmd.instance_info(repo, args.rev)
     print(f"instance {info.instance}")
@@ -658,6 +687,22 @@ def build_parser() -> argparse.ArgumentParser:
         "verify", do_verify, "check that a revision's history builds its instance"
     )
     p.add_argument("rev", nargs="?", default="HEAD")
+
+    p = command("blame", do_blame, "show who wrote each line of a file")
+    p.add_argument("path")
+    p.add_argument("rev", nargs="?", default="HEAD")
+
+    p = command(
+        "squash", do_squash, "replace the commits after BASE with one (same files)"
+    )
+    p.add_argument("base", help="the last commit to keep as it is")
+    p.add_argument("-m", "--message")
+    p.add_argument(
+        "--strategy",
+        choices=["blame", "diff"],
+        default="blame",
+        help="blame: keep line identity and authors (default); diff: a fresh patch",
+    )
 
     p = command("cat-file", do_cat_file, "print a stored object")
     p.add_argument("id")
