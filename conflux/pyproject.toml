@@ -10,7 +10,7 @@ dependencies = []
 dynamic = ["version"]
 
 [project.scripts]
-cc = "conflux.vcs.cli:main"
+cit = "conflux.vcs.cli:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "conflux.__version__" }

@@ -217,10 +217,10 @@ class CliTests(Sandbox):
         self.cc("domain", "pin", "lib")
         pinned = self.config()["domains"]["lib"]["value"]
         self.assertEqual(len(pinned), 64)
-        self.assertNotIn("cc domain pin", self.cc("config"))
+        self.assertNotIn("cit domain pin", self.cc("config"))
         self.write(f"{self.repo}/vendor/lib/lib.py", "v2\n")
         self.run_cc(f"{self.repo}/vendor/lib", "commit", "-am", "v2")
-        self.assertIn("cc domain pin lib", self.cc("config"))
+        self.assertIn("cit domain pin lib", self.cc("config"))
         self.cc("domain", "pin", "lib")
         self.assertNotEqual(self.config()["domains"]["lib"]["value"], pinned)
         self.assertIn("no submodule", self.cc("domain", "pin", "nope", ok=False))
@@ -244,7 +244,7 @@ class CliTests(Sandbox):
         self.assertEqual(
             project["pandas"]["value"], "9"
         )  # different domain: no conflict
-        self.assertIn("conflict: cc domain set numpy", self.cc("config"))
+        self.assertIn("conflict: cit domain set numpy", self.cc("config"))
         self.cc("domain", "set", "numpy", "3")
         self.assertEqual(
             self.config()["domains"]["numpy"], {"kind": "external", "value": "3"}

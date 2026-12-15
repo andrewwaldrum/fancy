@@ -50,7 +50,7 @@ Fingerprint = dict[str, tuple[int, int]]
 whenever the file does."""
 
 HELP = """\
-Type a cc command without the "cc", for example:
+Type a cit command without the "cit", for example:
   log --oneline        journal          undo [N]       status
   checkout -b idea     sync origin      diff HEAD~1
 Files are saved as commits once they have been still for a moment.
@@ -238,7 +238,7 @@ def sync_remote(server: Server, name: str) -> bool:
         return False
     if needed and not server.pending and status(repo).clean:
         code, out = server.run(["sync", name])
-        note(server, out.strip().removeprefix("cc: "))
+        note(server, out.strip().removeprefix("cit: "))
         rebaseline(server)
     try:
         server.remote_state[name] = remote_line(repo, name)
@@ -330,7 +330,7 @@ def handle(server: Server, line: str) -> bool:
     except ValueError as error:
         server.output = f"$ {line}\n{error}"
         return True
-    if argv[:1] == ["cc"]:
+    if argv[:1] in (["cit"], ["cc"]):
         argv = argv[1:]
     if not argv:
         return True
@@ -344,7 +344,7 @@ def handle(server: Server, line: str) -> bool:
         if argv == ["undo"] and (target := undo_target(server)) is not None:
             argv = ["undo", str(target)]
         code, out = server.run(argv)
-        server.output = f"$ cc {shlex.join(argv)}\n{out}"
+        server.output = f"$ cit {shlex.join(argv)}\n{out}"
         rebaseline(server)
     return True
 
@@ -409,14 +409,14 @@ def screen(server: Server) -> str:
     ]
     output = server.output.rstrip().splitlines()[-12:]
     sections = [
-        [f"cc serve  {repo.root}  on {branch}"],
+        [f"cit serve  {repo.root}  on {branch}"],
         ["Files", *file_lines(server)],
         ["Revisions", *revision_lines(repo)],
         ["Journal", *journal_lines(repo)],
         *([["Sync", *remotes]] if remotes else []),
         ["Events", *(f"  {e}" for e in server.events[-6:])],
         *([["Output", *(f"  {line}" for line in output)]] if output else []),
-        ["Type a cc command (help, quit):"],
+        ["Type a cit command (help, quit):"],
     ]
     return "\n\n".join("\n".join(s) for s in sections)
 

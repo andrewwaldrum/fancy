@@ -177,7 +177,7 @@ class SaveTests(ServeSandbox):
                 self.root / self.repo, ["serve", "--interval", "0.01"]
             )
         self.assertEqual(code, 0, out)
-        self.assertIn("$ cc status -s", out)
+        self.assertIn("$ cit status -s", out)
         self.assertTrue(
             self.run_cc(self.repo, "journal")
             .splitlines()[1]

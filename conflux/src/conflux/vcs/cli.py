@@ -423,12 +423,12 @@ def do_squash(args, repo: Repo, cwd: Path) -> None:
 
 
 DOMAIN_USAGE = """usage:
-  cc domain                                  list the domains
-  cc domain add NAME KIND [--path P] [--source S] [--value V]
+  cit domain                                  list the domains
+  cit domain add NAME KIND [--path P] [--source S] [--value V]
                                              KIND: folder, submodule, external, meta
-  cc domain set NAME VALUE                   assign a value (resolves a conflict)
-  cc domain pin NAME                         pin a submodule to its current commit
-  cc domain rm NAME"""
+  cit domain set NAME VALUE                   assign a value (resolves a conflict)
+  cit domain pin NAME                         pin a submodule to its current commit
+  cit domain rm NAME"""
 
 
 def domain_line(domain: dom.Domain) -> str:
@@ -477,7 +477,7 @@ def submodule_notes(repo: Repo, domains: list[dom.Domain]) -> dict[str, str]:
             notes[name] = f"{found[0].path} is missing"
         elif current != found[0].value:
             notes[name] = (
-                f"{found[0].path} is at {short(current)}; cc domain pin {name}"
+                f"{found[0].path} is at {short(current)}; cit domain pin {name}"
             )
     return notes
 
@@ -498,7 +498,7 @@ def do_config(args, repo: Repo, cwd: Path) -> None:
     for equation in configuration:
         note = notes.get(equation.domain, "")
         if equation.conflict:
-            note = f"conflict: cc domain set {equation.domain} VALUE"
+            note = f"conflict: cit domain set {equation.domain} VALUE"
         text = dom.equation_text(equation)
         print(f"{text:<40}  ({note})" if note else text)
 
@@ -616,7 +616,7 @@ Handler = Callable[..., None]
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="cc",
+        prog="cit",
         description="Version control on conflict-free histories: merges never conflict.",
     )
     parser.add_argument(
@@ -826,7 +826,9 @@ def build_parser() -> argparse.ArgumentParser:
 def check_remote_args(args) -> None:
     if args.command == "remote" and args.action:
         if args.name is None or (args.action == "add" and args.location is None):
-            raise CliError("usage: cc remote add NAME LOCATION | cc remote remove NAME")
+            raise CliError(
+                "usage: cit remote add NAME LOCATION | cit remote remove NAME"
+            )
 
 
 def command_argv(argv: list[str]) -> list[str]:
@@ -884,7 +886,7 @@ def main(argv: list[str] | None = None) -> int:
             args.handler(args, cwd)
     except (RepoError, CliError, MissingObject) as error:
         message = error.args[0] if error.args else str(error)
-        print(f"cc: {message}", file=sys.stderr)
+        print(f"cit: {message}", file=sys.stderr)
         return 1
     return 0
 
