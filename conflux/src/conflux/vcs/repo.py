@@ -397,17 +397,28 @@ def ignored(path: str, patterns: list[str]) -> bool:
     return False
 
 
+def is_repo_dir(path: Path) -> bool:
+    return (path / DIR / "config.json").is_file()
+
+
 def work_paths(repo: Repo) -> list[str]:
-    """Returns every file in the work tree that isn't ignored."""
+    """Returns every file in the work tree that isn't ignored.
+
+    Nested repositories (submodules) are skipped: their files belong to
+    them, and the parent records only the commit they're pinned to.
+    """
     patterns = ignore_patterns(repo)
     found = []
-    for path in repo.root.rglob("*"):
-        rel = path.relative_to(repo.root)
-        if rel.parts[0] == DIR or not path.is_file() or path.is_symlink():
-            continue
-        posix = rel.as_posix()
-        if not ignored(posix, patterns):
-            found.append(posix)
+    for folder, dirs, names in os.walk(repo.root):
+        here = Path(folder)
+        dirs[:] = [d for d in dirs if d != DIR and not is_repo_dir(here / d)]
+        for name in names:
+            path = here / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            posix = path.relative_to(repo.root).as_posix()
+            if not ignored(posix, patterns):
+                found.append(posix)
     return sorted(found)
 
 

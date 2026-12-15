@@ -52,6 +52,38 @@ cc cat-file ID
 
 Remotes are local paths. Push to a bare repository (`cc init --bare`).
 
+### Domains and configurations
+
+A project is described as a set of domains, each with a value:
+
+| kind        | is                               | its value                              |
+|-------------|----------------------------------|----------------------------------------|
+| `folder`    | a path in the work tree          | computed: the instance id of its files |
+| `submodule` | a nested cc repository at a path | the commit it is pinned to             |
+| `external`  | a dependency (`--source pypi`)   | the version it is pinned to            |
+| `meta`      | project metadata, anything else  | any JSON                               |
+
+```sh
+cc domain add project meta --value '{"name": "demo", "version": "0.1.0"}'
+cc domain add src folder --path src
+cc domain add numpy external --source pypi --value 1.26.4
+cc domain add lib submodule --path vendor/lib && cc domain pin lib
+cc domain                     # list the declarations
+cc config [REV] [--json]      # the configuration: one equation per domain
+```
+
+An equation is `domain=value` (`numpy=1.26.4`); a configuration is the
+equations of a revision (`work`, `index`, or any revision), and has a
+content id like an instance: equal equations, equal ids. `--json` gives the
+project as a dict of domains and values.
+
+Declarations live in `domains.jsonl`, a tracked file with one JSON object per
+line, so they version and merge with the code: concurrent edits to different
+domains both land, and concurrent assignments to the same domain show up as
+a conflict (`numpy=1.26.5 | 2.0.0`) until `cc domain set` picks one. A nested
+repository's files are skipped by the parent; `cc config` notes when it has
+moved off its pin.
+
 ### Blame and squash
 
 ```sh

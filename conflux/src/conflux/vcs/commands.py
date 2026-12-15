@@ -16,6 +16,7 @@ from typing import Literal
 
 from conflux.cfdt import Change
 
+from . import domains as dom
 from . import history as hist
 from . import squash as sq
 from .blame import BlameLine, NotInRevision, blame
@@ -37,6 +38,8 @@ from .objects import (
     write_raw,
 )
 from .repo import (
+    DIR,
+    is_repo_dir,
     Repo,
     RepoError,
     advance_head,
@@ -706,6 +709,77 @@ def changes_of(
         else hist.history(repo.objects, oid, order)
     )
     return [(c.digest(), c) for c in changes]
+
+
+# ===================================================================
+# Domains and configurations
+# ===================================================================
+
+
+def read_domains(repo: Repo, source: str = "work") -> list[dom.Domain]:
+    """The domains declared in the work tree, the index, or a revision.
+
+    Raises:
+        RepoError: If the declarations are malformed.
+    """
+    files, load = snapshot(repo, source)
+    blob = files.get(dom.DOMAINS_FILE)
+    try:
+        return dom.parse(load(blob).decode()) if blob else []
+    except dom.DomainError as error:
+        raise RepoError(str(error)) from None
+
+
+def edit_domains(
+    repo: Repo, change: Callable[[list[dom.Domain]], list[dom.Domain]]
+) -> list[dom.Domain]:
+    """Applies `change` to the work tree's declarations and writes them.
+
+    Raises:
+        RepoError: If the change is invalid.
+    """
+    require_work_tree(repo)
+    try:
+        domains = change(read_domains(repo))
+    except dom.DomainError as error:
+        raise RepoError(str(error)) from None
+    write_work_file(repo, dom.DOMAINS_FILE, dom.dump(domains).encode())
+    return domains
+
+
+def nested_repo(repo: Repo, domain: dom.Domain) -> Repo | None:
+    """The repository a submodule domain points at, if it's there."""
+    root = repo.root / (domain.path or "")
+    return Repo(root, root / DIR) if is_repo_dir(root) else None
+
+
+def pin_value(repo: Repo, name: str) -> Id:
+    """The commit a submodule's repository is at now.
+
+    Raises:
+        RepoError: If the domain isn't a submodule, or its repository is
+            missing or has no commits.
+    """
+    found = dom.by_name(read_domains(repo)).get(name)
+    if not found or found[0].kind != "submodule":
+        raise RepoError(f"no submodule domain {name!r}")
+    nested = nested_repo(repo, found[0])
+    commit = head_commit(nested) if nested else None
+    if commit is None:
+        raise RepoError(
+            f"no commit to pin: {found[0].path} isn't a cc repository with commits"
+        )
+    return commit
+
+
+def configuration(
+    repo: Repo, source: str = "work"
+) -> tuple[list[dom.Domain], dom.Configuration]:
+    """The declarations and the configuration of the work tree, the index,
+    or a revision."""
+    files, _ = snapshot(repo, source)
+    domains = read_domains(repo, source)
+    return domains, dom.configure(domains, files)
 
 
 def blame_file(repo: Repo, path: str, rev: str = "HEAD") -> list[BlameLine]:

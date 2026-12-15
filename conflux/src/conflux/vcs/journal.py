@@ -73,11 +73,11 @@ SECTIONS = ("refs", "index", "config", "work")
 
 READ_ONLY = frozenset(
     {"status", "log", "show", "diff", "instance", "history", "verify"}
-    | {"cat-file", "journal", "serve", "blame"}
+    | {"cat-file", "journal", "serve", "blame", "config"}
 )
 """Commands that never change the state, so replay skips them."""
 
-LISTERS = frozenset({"branch", "tag", "remote"})
+LISTERS = frozenset({"branch", "tag", "remote", "domain"})
 """Commands that only list when given nothing but flags."""
 
 REMOTE = frozenset({"fetch", "push", "pull", "sync"})
