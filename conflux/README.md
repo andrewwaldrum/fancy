@@ -169,6 +169,54 @@ into a subfolder, `cc-copy` by default, and commits them there with cit:
 python3.12 scripts/cc_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
 ```
 
+### Plugins and completion
+
+Most commands are plugins: a module with a `COMMANDS` list of `Command`s,
+each with its own options, completions, and journal effect. The core
+(`cli.py`) parses, opens the repository, takes the lock, and journals; it
+keeps only init, clone, journal, undo, serve, plugin, and completion.
+
+```python
+from conflux.vcs import completers
+from conflux.vcs.plugin import Command, Context
+
+def run(ctx: Context) -> None:          # ctx: args, repo, cwd, author, time
+    print(ctx.args.rev)
+
+COMMANDS = [
+    Command("echo-rev", "print a revision", run,
+            lambda p: p.add_argument("rev", nargs="?", default="HEAD"),
+            effect="reads",              # reads | writes | refs | remote
+            complete={"rev": completers.revisions}),
+]
+```
+
+The effect is recorded with each journal entry, so undo replays plugin
+commands correctly: `reads` are skipped, `writes` run again, `refs` re-apply
+their recorded ref changes, and `remote` commands run their `replay`
+function instead of contacting the remote.
+
+Commands load in four scopes, each able to replace the one before (except
+core): core, builtin (`conflux.vcs.plugins`), user, project. User plugins
+are listed under `"plugins"` in `~/.config/cit/config.json` (or
+`$CIT_CONFIG`), project plugins in `.cc/config.json`. An entry is a module
+name, a `.py` file, or a folder of them (`tools/`); relative paths are
+relative to the config's folder (user) or the work tree (project). A plugin
+that fails to load is a warning, not an error.
+
+```sh
+cit plugin                                   # every command and its scope
+cit plugin add examples/plugins/todo.py      # this repository
+cit plugin add examples/plugins/ --user      # every repository of yours
+cit plugin rm examples/plugins/todo.py
+eval "$(cit completion zsh)"                 # or bash; init.sh does this
+```
+
+Examples: the built-ins in `src/conflux/vcs/plugins/` (`blame`, `squash`,
+`domains`, and `remotes`, which shows the remote effects), and
+`examples/plugins/`: `stats` (commits and lines per author), `todo` (TODO
+lines with their authors), and `wip` (commit everything; undoable).
+
 ### Performance benchmarks
 
 `benchmarks/` generates file trees procedurally (random, but the same bytes

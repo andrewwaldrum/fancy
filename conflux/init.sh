@@ -5,4 +5,10 @@ alias python="python3.12"
 
 alias example="python examples/cftd_example.py"
 
-alias cit="python3.12 -m conflux.vcs"
+# A function rather than an alias, so the shell can complete it.
+cit() { python3.12 -m conflux.vcs "$@"; }
+if [ -n "$ZSH_VERSION" ]; then
+    eval "$(cit completion zsh)"
+elif [ -n "$BASH_VERSION" ]; then
+    eval "$(cit completion bash)"
+fi

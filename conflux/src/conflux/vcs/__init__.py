@@ -23,6 +23,11 @@ Modules:
     squash    one change for a run of commits: diff or blame strategy
     commands  what each command does
     journal   every command run, as a Versioned over repository states; undo
-    serve     the always-on `cc serve`: save, sync, status screen
-    cli       the `cc` command line
+    serve     the always-on `cit serve`: save, sync, status screen
+    plugin    the plugin API: Command, Context, effects
+    completers  argument completers for plugins (branches, paths, ...)
+    registry  finding commands: core, built-in, user, and project plugins
+    complete  shell completion from each command's options
+    plugins   the built-in commands, as plugins
+    cli       the `cit` command line: the core plugins plug into
 """

@@ -71,21 +71,21 @@ RecordKind = Literal["command", "outside", "undo"]
 
 SECTIONS = ("refs", "index", "config", "work")
 
-READ_ONLY = frozenset(
-    {"status", "log", "show", "diff", "instance", "history", "verify"}
-    | {"cat-file", "journal", "serve", "blame", "config"}
-)
-"""Commands that never change the state, so replay skips them."""
+LEGACY_EFFECTS = {
+    **dict.fromkeys(
+        ["status", "log", "show", "diff", "instance", "history", "verify"]
+        + ["cat-file", "journal", "serve", "blame", "config"],
+        "reads",
+    ),
+    **dict.fromkeys(["fetch", "push"], "refs"),
+    **dict.fromkeys(["pull", "sync"], "remote"),
+}
+"""Effects of commands recorded before records carried their own (see
+Record.effect); anything else wrote."""
 
-LISTERS = frozenset({"branch", "tag", "remote", "domain"})
-"""Commands that only list when given nothing but flags."""
-
-REMOTE = frozenset({"fetch", "push", "pull", "sync"})
-"""Commands whose effect on remote-tracking refs and tags is recorded, so
-replay never contacts the remote."""
-
-NOT_RERUN = frozenset({"fetch", "push"})
-"""Remote commands that replay by re-applying their recorded refs alone."""
+LEGACY_LISTERS = frozenset({"branch", "tag", "remote", "domain"})
+"""Commands that, in those old records, only listed when given nothing but
+flags."""
 
 
 class UndoError(RepoError):
@@ -218,6 +218,11 @@ class Record:
         patch: For "outside", what changed; for remote commands, the refs
             they changed.
         target: For "undo", the hash of the record it cancels.
+        effect: For a command, how it replays: "reads" (skipped),
+            "writes" (run again), "refs" (its recorded ref changes are
+            re-applied; it isn't run), or "remote" (its recorded refs are
+            re-applied, then it runs without contacting the remote). See
+            plugin.py.
     """
 
     kind: RecordKind
@@ -228,6 +233,7 @@ class Record:
     ok: bool = True
     patch: Patch = field(default_factory=dict)
     target: Hash | None = None
+    effect: str | None = None
 
 
 def encode_record(record: Record) -> bytes:
@@ -238,14 +244,23 @@ def decode_record(payload: bytes) -> Record:
     return Record(**json.loads(payload))
 
 
+def effect_of(record: Record) -> str:
+    """How a command record replays: its recorded effect, or for old
+    records, the effect its command had then."""
+    if record.effect is not None:
+        return record.effect
+    name, rest = record.argv[0], record.argv[1:]
+    if name in LEGACY_LISTERS and all(a.startswith("-") for a in rest):
+        return "reads"
+    return LEGACY_EFFECTS.get(name, "writes")
+
+
 def changes_nothing(record: Record) -> bool:
     """Checks whether a record can never change a state: a failed or
     read-only command, or a listing like a bare `branch`."""
     if record.kind != "command":
         return False
-    name, rest = record.argv[0], record.argv[1:]
-    listing = name in LISTERS and all(a.startswith("-") for a in rest)
-    return not record.ok or name in READ_ONLY or listing
+    return not record.ok or effect_of(record) == "reads"
 
 
 def undo_target(record: Record) -> Hash | None:
@@ -307,7 +322,7 @@ def step(repo: Repo, execute: Executor, sid: StateId, record: Record) -> StateId
     if record.kind != "command" or changes_nothing(record):
         return sid
     state = patched(load_state(repo, sid), record.patch)
-    if record.argv[0] in NOT_RERUN:
+    if effect_of(record) == "refs":
         return save_state(repo, state)
     materialize(repo, state)
     try:
@@ -406,7 +421,8 @@ def record_command(
     finally:
         repo = journal.repo
         after = capture(repo)
-        patch = remote_refs_patch(before, after) if record.argv[0] in REMOTE else {}
+        remote = effect_of(record) in ("refs", "remote")
+        patch = remote_refs_patch(before, after) if remote else {}
         journal.log.write(
             replace(record, ok=ok, patch=patch),
             replica=replica_of(repo),

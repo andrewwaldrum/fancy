@@ -28,7 +28,10 @@ class Sandbox(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.time = 1_700_000_000
-        env = mock.patch.dict(os.environ, {"CC_AUTHOR": "tester"})
+        env = mock.patch.dict(
+            os.environ,
+            {"CC_AUTHOR": "tester", "CIT_CONFIG": str(self.root / "user-config.json")},
+        )
         env.start()
         self.addCleanup(env.stop)
 
