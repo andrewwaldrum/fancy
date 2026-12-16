@@ -54,6 +54,7 @@ BUILTIN = tuple(
         "blame",
         "squash",
         "domains",
+        "changes",
     )
 )
 

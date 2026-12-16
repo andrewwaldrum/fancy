@@ -112,6 +112,32 @@ change; the files (the instance) stay the same. Two strategies:
 Either way the result is checked: base's history plus the new change must
 rebuild head's files.
 
+### Changes: show, save, replay
+
+```sh
+cit changes [-n N] [-p] [REV]       # the last N commits that change files (10)
+cit export FILE [-n N] [REV]        # save the last N (1) to FILE ("-": stdout)
+cit replay FILE                     # add them to HEAD here
+```
+
+`cit changes` lists the commits that add changes (merges add none), newest
+first, with lines added and removed per file; `-p` shows each diff.
+
+`cit export` saves those commits as JSON: each one's author, time, message,
+and changes, plus every change their edits build on (the changes that wrote
+the lines they edit, through squashes too), so the file replays anywhere,
+even into an empty repository. Every change is checked against its id when
+it's read back.
+
+`cit replay` adds each saved commit to HEAD as a new commit with the same
+author, time, and message, bringing in any change it builds on that HEAD
+lacks. HEAD's history and the commit's changes are merged by union, so a
+replay never conflicts, like `cit merge`, but takes only those commits. A
+commit HEAD already has is skipped, so replaying a file twice changes nothing;
+replayed onto the commit it was saved from, it rebuilds the same commit ids.
+Replay is journaled, so `cit undo` takes it back; a later undo may replay it
+again, so it reads a file, not stdin.
+
 ### Journal and undo
 
 Every cit command run in a repository is recorded in `.cc/journal.json`,

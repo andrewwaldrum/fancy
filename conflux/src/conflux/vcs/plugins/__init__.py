@@ -10,4 +10,5 @@ order registry.BUILTIN lists them:
     blame     blame (a small read-only plugin)
     squash    squash (a plugin that writes)
     domains   domain, config (subcommand-aware completions)
+    changes   changes, export, replay (series of changes in a file)
 """
