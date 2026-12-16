@@ -16,6 +16,12 @@ user scope, and to the work tree for the project scope; "~" is expanded.
 
 A plugin that fails to load is reported, not fatal: the other commands
 still work.
+
+Loading is lazy: an index (see `index_path`) keeps each plugin file's
+command names and help, keyed by the file's content, so cit imports only
+the plugin of the command it runs or completes. A plugin's COMMANDS should
+therefore be the same each time it's imported. `cit plugin` imports every
+plugin afresh and updates the index.
 """
 
 from __future__ import annotations
@@ -26,8 +32,9 @@ import importlib.util
 import json
 import os
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property, partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal
@@ -66,31 +73,81 @@ class Source:
     base: Path | None = None
 
 
+class PluginError(Exception):
+    """A command's plugin failed to load when the command was needed."""
+
+
+Loader = Callable[[], Command]
+
+
 @dataclass(frozen=True)
-class Loaded:
-    """A command and where it came from.
+class Offer:
+    """A command a source offers, not yet imported.
 
     Attributes:
-        command: The command.
+        name: The command's name.
+        help: Its one-line help.
+        origin: The module name or file it comes from.
+        loader: Imports the module and returns the command.
+    """
+
+    name: str
+    help: str
+    origin: str
+    loader: Loader = field(compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class Loaded:
+    """A command and where it came from. Its plugin is imported the first
+    time `command` is used.
+
+    Attributes:
+        name: The command's name.
+        help: Its one-line help.
         scope: The scope that gave it.
         origin: The module name or file it came from.
         replaces: The scope of the command it replaced, if any.
     """
 
-    command: Command
+    name: str
+    help: str
     scope: Scope
     origin: str
     replaces: Scope | None = None
+    loader: Loader = field(default=lambda: None, compare=False, repr=False)
+
+    @cached_property
+    def command(self) -> Command:
+        """The command, importing its plugin.
+
+        Raises:
+            PluginError: If the plugin no longer loads, or no longer has
+                this command.
+        """
+        try:
+            return self.loader()
+        except PluginError:
+            raise
+        except Exception as error:
+            raise PluginError(
+                f"{self.scope} plugin {self.origin}: {type(error).__name__}: {error}"
+            ) from error
 
 
 @dataclass(frozen=True)
 class Registry:
-    """Every command, by name, and what went wrong loading them."""
+    """Every command, by name, and what went wrong finding them."""
 
     commands: Mapping[str, Loaded] = field(default_factory=dict)
     problems: tuple[str, ...] = ()
 
     def get(self, name: str) -> Command | None:
+        """The command called `name`, imported, or None.
+
+        Raises:
+            PluginError: If its plugin fails to load.
+        """
         found = self.commands.get(name)
         return found.command if found else None
 
@@ -153,7 +210,10 @@ def is_path(spec: str) -> bool:
     return "/" in spec or spec.endswith(".py") or spec.startswith(("~", "."))
 
 
-def targets(source: Source) -> list[str | Path]:
+Target = str | Path  # a module name, or a .py file
+
+
+def targets(source: Source) -> list[Target]:
     """The modules a source names: a module name, or .py files."""
     if not is_path(source.spec):
         return [source.spec]
@@ -187,7 +247,7 @@ def load_file(path: Path) -> ModuleType:
     return module
 
 
-def load_module(target: str | Path) -> ModuleType:
+def load_module(target: Target) -> ModuleType:
     return (
         load_file(target)
         if isinstance(target, Path)
@@ -211,21 +271,126 @@ def commands_of(module: ModuleType) -> list[Command]:
     return found
 
 
-def load_source(source: Source) -> tuple[list[tuple[Command, str]], list[str]]:
-    """The commands a source gives, each with its origin, and problems."""
-    commands, problems = [], []
+def command_named(target: Target, name: str) -> Command:
+    """Imports `target` and returns its command `name`.
+
+    Raises:
+        PluginError: If it no longer has that command.
+    """
+    for command in commands_of(load_module(target)):
+        if command.name == name:
+            return command
+    raise PluginError(f"plugin {target} no longer has the command {name!r}")
+
+
+# ===================================================================
+# The index: each plugin file's command names, so only used plugins load
+# ===================================================================
+
+Index = dict[str, dict[str, Any]]  # file -> {"sha1": ..., "commands": [[name, help]]}
+Described = list[tuple[str, str]]  # (name, help) of each command
+
+
+def index_path() -> Path:
+    """$CIT_CACHE, or cit/plugins.json in $XDG_CACHE_HOME (~/.cache)."""
+    if os.environ.get("CIT_CACHE"):
+        return Path(os.environ["CIT_CACHE"]).expanduser()
+    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(base) / "cit" / "plugins.json"
+
+
+def read_index() -> Index:
+    """The index; {} if it's missing or unreadable (it's only a cache)."""
+    try:
+        found = json.loads(index_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def write_index(index: Index) -> None:
+    """Saves the index, dropping files that are gone. Failing is fine."""
+    kept = {f: e for f, e in index.items() if Path(f).is_file()}
+    path = index_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        temp.write_text(json.dumps(kept, indent=1, sort_keys=True) + "\n")
+        temp.replace(path)
+    except OSError:
+        pass
+
+
+def file_of(target: Target) -> Path | None:
+    """The source file of a plugin module, without importing it (a module
+    name's parent packages are imported)."""
+    if isinstance(target, Path):
+        return target.resolve()
+    try:
+        spec = importlib.util.find_spec(target)
+    except (ImportError, ValueError):
+        return None
+    origin = spec.origin if spec is not None else None
+    return Path(origin) if origin and origin.endswith(".py") else None
+
+
+def fingerprint(target: Target) -> tuple[str, str] | None:
+    """(file, sha1 of its text) for a plugin module, or None if it has no
+    .py file to look at."""
+    path = file_of(target)
+    if path is None:
+        return None
+    try:
+        return str(path), hashlib.sha1(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def describe(target: Target, index: Index, fresh: bool) -> tuple[Described, Index]:
+    """The commands a plugin module offers, from the index when its file is
+    unchanged, else by importing it. Returns them and any new index entry.
+
+    Raises:
+        Exception: Whatever importing a broken plugin raises.
+    """
+    key = fingerprint(target)
+    hit = index.get(key[0]) if key else None
+    if not fresh and hit and hit.get("sha1") == key[1]:
+        return [tuple(pair) for pair in hit["commands"]], {}
+    described = [(c.name, c.help) for c in commands_of(load_module(target))]
+    entry = {key[0]: {"sha1": key[1], "commands": described}} if key else {}
+    return described, entry
+
+
+def offers_of(
+    source: Source, index: Index, fresh: bool = False
+) -> tuple[list[Offer], list[str], Index]:
+    """What a source offers, its problems, and new index entries."""
+    offers, problems, found = [], [], {}
     try:
         listed = targets(source)
     except OSError as error:
-        return [], [f"{source.scope} plugin {source.spec}: {error}"]
+        return [], [f"{source.scope} plugin {source.spec}: {error}"], {}
     for target in listed:
         try:
-            commands += [(c, str(target)) for c in commands_of(load_module(target))]
+            described, entry = describe(target, index, fresh)
         except Exception as error:  # a broken plugin must not break cit
             problems.append(
                 f"{source.scope} plugin {target}: {type(error).__name__}: {error}"
             )
-    return commands, problems
+            continue
+        found |= entry
+        offers += [
+            Offer(name, help, str(target), partial(command_named, target, name))
+            for name, help in described
+        ]
+    return offers, problems, found
+
+
+def load_source(source: Source) -> tuple[list[Command], list[str]]:
+    """Imports every command of a source now; and the problems."""
+    offers, problems, _ = offers_of(source, {}, fresh=True)
+    return [o.loader() for o in offers], problems
 
 
 # ===================================================================
@@ -233,21 +398,22 @@ def load_source(source: Source) -> tuple[list[tuple[Command, str]], list[str]]:
 # ===================================================================
 
 
-def add_commands(
-    registry: Registry, scope: Scope, commands: Iterable[tuple[Command, str]]
-) -> Registry:
+def add_offers(registry: Registry, scope: Scope, offers: Iterable[Offer]) -> Registry:
     """Adds commands; each replaces one of the same name unless that one
     is core."""
     found, problems = dict(registry.commands), list(registry.problems)
-    for command, origin in commands:
-        old = found.get(command.name)
+    for offer in offers:
+        old = found.get(offer.name)
         if old is not None and old.scope == "core":
             problems.append(
-                f"{scope} plugin {origin}: can't replace the core command {command.name!r}"
+                f"{scope} plugin {offer.origin}: can't replace the core "
+                f"command {offer.name!r}"
             )
             continue
         replaces = old.scope if old is not None else None
-        found[command.name] = Loaded(command, scope, origin, replaces)
+        found[offer.name] = Loaded(
+            offer.name, offer.help, scope, offer.origin, replaces, offer.loader
+        )
     return Registry(found, tuple(problems))
 
 
@@ -255,14 +421,32 @@ def with_problems(registry: Registry, problems: Iterable[str]) -> Registry:
     return Registry(registry.commands, registry.problems + tuple(problems))
 
 
-def load(repo: Repo | None, core: Iterable[Command] = ()) -> Registry:
-    """Every command available in `repo` (or outside any repository)."""
-    registry = add_commands(Registry(), "core", [(c, "core") for c in core])
+def core_offer(command: Command) -> Offer:
+    return Offer(command.name, command.help, "core", lambda: command)
+
+
+def load(
+    repo: Repo | None, core: Iterable[Command] = (), fresh: bool = False
+) -> Registry:
+    """Every command available in `repo` (or outside any repository).
+
+    Plugins are only imported when a command is used, or when their file
+    changed since the index last saw it.
+
+    Args:
+        repo: The repository, for its project plugins.
+        core: The core commands.
+        fresh: Import every plugin, ignoring the index.
+    """
+    registry = add_offers(Registry(), "core", map(core_offer, core))
     listed, problems = sources(repo)
     registry = with_problems(registry, problems)
+    index = read_index()
+    changed: Index = {}
     for source in [Source("builtin", m) for m in BUILTIN] + listed:
-        commands, problems = load_source(source)
-        registry = with_problems(
-            add_commands(registry, source.scope, commands), problems
-        )
+        offers, problems, found = offers_of(source, index, fresh)
+        changed |= found
+        registry = with_problems(add_offers(registry, source.scope, offers), problems)
+    if changed:
+        write_index({**index, **changed})
     return registry

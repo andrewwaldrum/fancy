@@ -220,7 +220,7 @@ def run_plugin(ctx: Context) -> None:
     a = ctx.args
     repo = find_repo(ctx.cwd)
     if a.action in (None, "list"):
-        print("\n".join(plugin_lines(reg.load(repo, CORE))))
+        print("\n".join(plugin_lines(reg.load(repo, CORE, fresh=True))))
         return
     require(a.source is not None, PLUGIN_USAGE)
     adding = a.action == "add"
@@ -353,7 +353,18 @@ def help_order(registry: Registry) -> list[str]:
     return sorted(names, key=lambda n: group[n])
 
 
-def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
+def build_parser(
+    registry: Registry | None = None, only: str | None = None
+) -> argparse.ArgumentParser:
+    """The parser for every command, or for just `only`.
+
+    With `only`, that command's plugin is imported for its options. Without
+    it, each command is listed by name and help, which needs no imports:
+    enough for `cit -h` and for an unknown command's error.
+
+    Raises:
+        PluginError: If the plugin of `only` fails to load.
+    """
     registry = registry or reg.load(None, CORE)
     parser = argparse.ArgumentParser(
         prog="cit",
@@ -363,12 +374,22 @@ def build_parser(registry: Registry | None = None) -> argparse.ArgumentParser:
         "-C", dest="cwd", metavar="DIR", help="run as if started in DIR"
     )
     sub = parser.add_subparsers(dest="command", required=True, metavar="<command>")
-    for name in help_order(registry):
-        command = registry.get(name)
+    if only is not None:
+        command = registry.get(only)
         command.options(
-            sub.add_parser(name, help=command.help, description=command.help)
+            sub.add_parser(only, help=command.help, description=command.help)
         )
+        return parser
+    for name in help_order(registry):
+        entry = registry.commands[name]
+        sub.add_parser(name, help=entry.help, description=entry.help)
     return parser
+
+
+def wanted(argv: list[str], registry: Registry) -> str | None:
+    """The command argv names, if it's one of the registry's."""
+    rest = command_argv(argv)
+    return rest[0] if rest and rest[0] in registry.commands else None
 
 
 def command_argv(argv: list[str]) -> list[str]:
@@ -399,10 +420,13 @@ def execute(repo: Repo, record: jr.Record) -> None:
         RepoError: If the command isn't available (its plugin is gone).
     """
     registry = reg.load(repo, CORE)
-    command = registry.get(record.argv[0])
+    try:
+        command = registry.get(record.argv[0])
+    except reg.PluginError as error:
+        raise RepoError(str(error)) from None
     if command is None:
         raise RepoError(f"no command {record.argv[0]!r} (was its plugin removed?)")
-    args = build_parser(registry).parse_args(record.argv)
+    args = build_parser(registry, command.name).parse_args(record.argv)
     ctx = Context(
         args, repo, repo.root / record.cwd, record.author, record.time, replaying=True
     )
@@ -477,11 +501,11 @@ def main(argv: list[str] | None = None) -> int:
     registry = reg.load(find_repo(cwd), CORE)
     for problem in registry.problems:
         print(f"cit: warning: {problem}", file=sys.stderr)
-    args = build_parser(registry).parse_args(argv)
-    args.argv = command_argv(argv)
     try:
+        args = build_parser(registry, wanted(argv, registry)).parse_args(argv)
+        args.argv = command_argv(argv)
         run_command(registry.get(args.command), args, cwd)
-    except (RepoError, CliError, MissingObject) as error:
+    except (RepoError, CliError, MissingObject, reg.PluginError) as error:
         message = error.args[0] if error.args else str(error)
         print(f"cit: {message}", file=sys.stderr)
         return 1

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .completers import paths
 from .plugin import Command, Completer, Completion
-from .registry import Registry
+from .registry import PluginError, Registry
 from .repo import Repo
 
 GLOBAL_OPTIONS = ["-C", "-h", "--help"]
@@ -134,7 +134,10 @@ def complete(
         if partial.startswith("-"):
             return matching(GLOBAL_OPTIONS, partial)
         return matching(sorted(registry.commands), partial)
-    command = registry.get(words[0])
+    try:
+        command = registry.get(words[0])  # imports only this command's plugin
+    except PluginError:
+        return []
     if command is None:
         return []
     parser = parser_of(command)

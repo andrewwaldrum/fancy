@@ -128,6 +128,88 @@ class PluginTests(Sandbox):
         self.assertIn("isn't listed", self.cc("plugin", "rm", "nope", ok=False))
 
 
+class LazyLoadingTests(Sandbox):
+    """Each run is a new process, so sys.modules shows what it imported."""
+
+    COUNTING = """
+from pathlib import Path
+from conflux.vcs.plugin import Command
+
+with open(Path(__file__).with_name("imports.log"), "a") as log:
+    log.write("x")
+
+COMMANDS = [Command("hello", HELP, lambda ctx: print("hi"), effect="reads")]
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.init()
+
+    def cit(self, *argv, show="", ok=True):
+        """Runs cit in a new process; then prints the names in sys.modules
+        that contain `show`."""
+        code = (
+            "import sys\n"
+            "from conflux.vcs import cli\n"
+            "try:\n"
+            f"    status = cli.main({['-C', str(self.root / self.repo), *argv]!r})\n"
+            "except SystemExit as exit:  # -h\n"
+            "    status = exit.code\n"
+            f"print(sorted(m for m in sys.modules if {show!r} and {show!r} in m))\n"
+            "sys.exit(status)"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[2])},
+        )
+        self.assertEqual(done.returncode == 0, ok, done.stderr)
+        return done.stdout + done.stderr
+
+    def test_only_the_used_builtin_is_imported(self):
+        self.cit("status")  # the first run fills the index
+        out = self.cit("status", show="vcs.plugins.")
+        self.assertIn("['conflux.vcs.plugins.basic']", out)
+        self.assertIn("[]", self.cit("-h", show="vcs.plugins."))
+        self.assertIn("squash", self.cit("-h"))
+        self.assertIn("--strategy", self.cit("squash", "-h"))
+
+    def test_a_plugin_is_imported_when_used_or_changed(self):
+        imports = self.root / "repo" / "tools" / "imports.log"
+        count = lambda: len(imports.read_text()) if imports.exists() else 0
+        self.write("repo/tools/hello.py", "HELP = 'say hi'\n" + self.COUNTING)
+        repo = open_repo(self.root / self.repo)
+        write_config(repo, {**read_config(repo), "plugins": ["tools/hello.py"]})
+        self.cit("status")
+        self.assertEqual(count(), 1)  # new: imported once for the index
+        self.cit("status")
+        self.assertIn("say hi", self.cit("-h"))
+        self.assertEqual(count(), 1)  # from the index
+        self.assertIn("hi", self.cit("hello"))
+        self.assertEqual(count(), 2)  # used
+        self.write("repo/tools/hello.py", "HELP = 'say hello'\n" + self.COUNTING)
+        self.assertIn("say hello", self.cit("-h"))
+        self.assertEqual(count(), 3)  # changed
+        self.cit("plugin")
+        self.assertEqual(count(), 4)  # cit plugin imports them all afresh
+        # A plugin that breaks after it was indexed fails only its command.
+        self.write("repo/tools/helper.py", "")
+        self.write(
+            "repo/tools/hello.py",
+            "import sys, pathlib\n"
+            "sys.path.insert(0, str(pathlib.Path(__file__).parent))\n"
+            "import helper\nHELP = helper.HELP\n" + self.COUNTING,
+        )
+        self.write("repo/tools/helper.py", "HELP = 'ok'\n")
+        self.cit("status")
+        self.write("repo/tools/helper.py", "raise RuntimeError('broken helper')\n")
+        self.cit("status")
+        err = self.cit("hello", ok=False)
+        self.assertIn("cit: project plugin", err)
+        self.assertIn("broken helper", err)
+
+
 class ExamplePluginTests(Sandbox):
     def setUp(self):
         super().setUp()

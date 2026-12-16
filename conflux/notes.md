@@ -33,5 +33,17 @@ The project's metadata is just a meta domain (project). I didn't make it built i
 Not done yet: pedigree and dependency tracking. Every value is already a hash or a pinned version, so a pedigree can later record where each equation came from. Folder values could use the change history and blame we already have. Externals are only declared: nothing checks that numpy=1.26.4 is what's actually installed.
 
 cc config is the project configuration, not the repository's own settings in .cc/config.json. If that name will be confusing, it's easy to rename.
+------------------------
+Binary files are expensive. A 10 MB binary takes about 650 MB of memory and grows to a 107 MB repository. Binaries are stored as base64 inside every change, and each rewrite is stored whole.
+Large text costs about 16× its size in memory. At that rate, --preset full with a 500 MB text file would need roughly 8 GB of RAM. Try standard or --large-size 100MB before running full.
+To compare after a refactor:
 
-Nothing is committed.
+
+python3.12 benchmarks/run.py --preset quick --label after
+python3.12 benchmarks/compare.py benchmarks/reports/<baseline>.json benchmarks/reports/<after>.json
+Nothing is committed. The baseline report is in benchmarks/reports/ so you can commit it alongside the suite.
+-----------------------
+
+plug in architecture
+second, i would like to make this a plug in architecture.  i want others to be able to add commands that use the internal tools.  where possible refactor
+issue tracker.  
