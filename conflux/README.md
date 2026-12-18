@@ -62,6 +62,7 @@ A project is described as a set of domains, each with a value:
 | `submodule` | a nested cit repository at a path | the commit it is pinned to             |
 | `external`  | a dependency (`--source pypi`)   | the version it is pinned to            |
 | `meta`      | project metadata, anything else  | any JSON                               |
+| `store`     | a nested repository kept apart from commits (the issue tracker) | none: its history is its own |
 
 ```sh
 cit domain add project meta --value '{"name": "demo", "version": "0.1.0"}'
@@ -194,6 +195,63 @@ into a subfolder, `cc-copy` by default, and commits them there with cit:
 ```sh
 python3.12 scripts/cc_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
 ```
+
+### Issues, requirements, and dependencies
+
+```sh
+cit issue init                            # .ii: a tracker repository of its own
+cit req new "Inputs are validated"        # a requirement: r-1a2b3c
+cit req new "Empty input is rejected" --parent r-1a2b   # a sub-requirement
+cit issue new "Parser crashes" --template bug --parent r-9c8d --depends i-77aa
+cit issue new "Standalone fix"            # an issue needs no requirement
+cit issue link i-3f9a ref path:src/parser.py   # or commit:REV, branch:NAME, domain:N
+cit issue list [PATH] [--tree] [--ready] [--blocked] [--all] [--kind K] [--label L]
+cit issue show i-3f9a                     # links, children, blockers, branches, commits
+cit issue deps i-3f9a                     # what it waits on, and what waits on it
+cit issue start i-3f9a                    # branch i-3f9a-parser-crashes, made current
+cit commit -m "guard empty input" --issue i-3f9a   # <TAB> offers unfinished issues
+cit issue close i-3f9a | reopen | set ID status=active priority=high | rm
+cit issue export [FILE] [ID...] | import FILE | templates | config | check
+```
+
+The tracker lives in `.ii/`, which is a cit repository of its own. It is
+declared as a `store` domain in `domains.jsonl`, so the project knows about
+it, but the project's commits skip it like any nested repository. Every
+tracker edit is a commit in `.ii`, so the tracker has its own history, blame,
+undo, and sync (`cit -C .ii log`, `cit -C .ii sync`). A clone of the project
+doesn't carry `.ii`: give the domain a `--source` and `cit issue init` in the
+clone clones the tracker from there.
+
+Each item is a Markdown file, `.ii/items/<id>.md`: `key: value` header lines,
+a blank line, then the body. Links (`parent`, `depends`, `relates`, `ref`,
+`label`) are one per line, so two clones adding links merge cleanly. A field
+set differently in both (two `title:` lines) keeps the last one, and
+`cit issue check` reports it. Ids are short hashes (`i-3f9a2c`), so two
+clones never make the same id, and any unique prefix works on the command
+line.
+
+Dependencies are a graph of typed links (`graph.py`). `parent` builds the
+hierarchy: requirements, their sub-requirements, and the issues under them;
+issues can have parent and child issues too. `depends` says what must be
+finished first. Both refuse cycles. `--ready` lists unfinished items whose
+dependencies are all done, and `--blocked` lists the ones still waiting.
+`ref` ties an item to code: `cit issue list src/parser` shows the items about
+anything in, under, or around that path. Commits are found from their
+messages (`Issue:` lines, or the id anywhere), and branches from `ref` links
+or the id in their name.
+
+The defaults are small: kinds `issue` (open, active, closed) and `requirement`
+(draft, accepted, met, dropped; parents must be requirements). Settings in
+`.ii/tracker.json` go over them. Add kinds, statuses, link types (`"to"`:
+items, refs, any, or words; `"acyclic"`), and fields with `"choices"` and
+`"default"`. Templates are `.ii/templates/NAME.md` in the same format, with
+`{title}`, `{author}`, `{date}`, `{id}` and `{kind}` filled in. The built-in
+templates are issue, bug and requirement, and a kind uses the template named
+after it.
+
+`cit issue` commands change only `.ii`, so the project's journal records them
+as reads and undo skips them. `init` and `start` change the project, so undo
+takes those back.
 
 ### Plugins and completion
 

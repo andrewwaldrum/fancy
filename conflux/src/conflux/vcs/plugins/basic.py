@@ -6,7 +6,7 @@ from conflux.vcs import commands as cmd
 from conflux.vcs import completers as comp
 from conflux.vcs.history import log_order
 from conflux.vcs.objects import Commit, Id, load_commit
-from conflux.vcs.plugin import CliError, Command, Context, format_time, short
+from conflux.vcs.plugin import CliError, Command, Context, as_list, format_time, short
 from conflux.vcs.repo import (
     Repo,
     current_branch,
@@ -133,13 +133,25 @@ def run_status(ctx: Context) -> None:
         print("\n".join(lines))
 
 
+def with_issues(repo: Repo, message: str, issues: list[str]) -> str:
+    """The message with an `Issue: ID` line per issue (prefixes are
+    expanded when the project has a tracker)."""
+    if not issues:
+        return message
+    from conflux.vcs import tracker  # only when asked: commit stays light
+
+    trailer = tracker.issue_trailer(tracker.resolve_ids(repo, issues))
+    return f"{message.rstrip()}\n\n{trailer}"
+
+
 def run_commit(ctx: Context) -> None:
     a = ctx.args
+    message = with_issues(ctx.repo, a.message, as_list(a.issue))
     oid = cmd.commit(
-        ctx.repo, a.message, author=ctx.author, time=ctx.time, all_tracked=a.all
+        ctx.repo, message, author=ctx.author, time=ctx.time, all_tracked=a.all
     )
     where = current_branch(ctx.repo) or "detached HEAD"
-    subject = a.message.splitlines()[0] if a.message else ""
+    subject = message.splitlines()[0] if message else ""
     print(f"[{where} {short(oid)}] {subject}")
 
 
@@ -147,6 +159,9 @@ def commit_options(p) -> None:
     p.add_argument("-m", "--message", required=True)
     p.add_argument(
         "-a", "--all", action="store_true", help="stage tracked changes first"
+    )
+    p.add_argument(
+        "-i", "--issue", action="append", help="an issue it works on (repeatable)"
     )
 
 
@@ -255,7 +270,13 @@ COMMANDS = [
         lambda p: p.add_argument("-s", "--short", action="store_true"),
         effect="reads",
     ),
-    Command("commit", "record the staged files", run_commit, commit_options),
+    Command(
+        "commit",
+        "record the staged files",
+        run_commit,
+        commit_options,
+        complete={"issue": comp.active_issues},
+    ),
     Command("log", "show history", run_log, log_options, effect="reads", complete=REV),
     Command(
         "show",

@@ -11,4 +11,5 @@ order registry.BUILTIN lists them:
     squash    squash (a plugin that writes)
     domains   domain, config (subcommand-aware completions)
     changes   changes, export, replay (series of changes in a file)
+    issues    issue, req: the issue tracker in .ii (per-use journal effects)
 """

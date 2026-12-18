@@ -22,6 +22,8 @@ Modules:
     blame     who wrote each line, through squashes
     squash    one change for a run of commits: diff or blame strategy
     series    the last commits' changes: saved to a file, replayed anywhere
+    graph     dependency graphs: typed edges, cycles, what's ready or blocked
+    tracker   the issue tracker in .ii: items, links, templates, its own repo
     commands  what each command does
     journal   every command run, as a Versioned over repository states; undo
     serve     the always-on `cit serve`: save, sync, status screen

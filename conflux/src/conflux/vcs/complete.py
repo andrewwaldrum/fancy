@@ -162,14 +162,30 @@ def complete(
 # ===================================================================
 # Shell scripts
 # ===================================================================
-
+# TODO just make these scripts.  this is overly complicated.
 BASH = """\
 # cit completion for bash. Load it with:  eval "$(cit completion bash)"
 _cit_complete() {
-    local words=("${COMP_WORDS[@]:1:COMP_CWORD}")  # before IFS changes (bash 3.2)
+    # bash splits words at ":" and "=" (COMP_WORDBREAKS): join them back,
+    # so "path:src" and "status=open" reach cit whole.
+    local words=() w n i cur="${COMP_WORDS[COMP_CWORD]}"
+    for (( i = 1; i <= COMP_CWORD; i++ )); do
+        w="${COMP_WORDS[i]}"
+        n=${#words[@]}
+        if (( n > 0 )) && [[ "$w" == [:=] || ( -n "$w" && "${words[n-1]}" == *[:=] ) ]]; then
+            words[n-1]="${words[n-1]}$w"
+        else
+            words+=("$w")
+        fi
+    done
+    local partial="${words[${#words[@]}-1]}"
+    local keep="${partial%%"$cur"}"  # what bash won't replace
     local IFS=$'\\n'
     COMPREPLY=($(%(program)s __complete -- "${words[@]}" 2>/dev/null))
-    if [[ ${#COMPREPLY[@]} -eq 1 && "${COMPREPLY[0]}" == */ ]]; then
+    if [[ -n "$keep" ]]; then
+        COMPREPLY=("${COMPREPLY[@]#"$keep"}")
+    fi
+    if [[ ${#COMPREPLY[@]} -eq 1 && "${COMPREPLY[0]}" == *[/:=] ]]; then
         compopt -o nospace 2>/dev/null
     fi
 }
@@ -180,13 +196,13 @@ ZSH = """\
 # cit completion for zsh. Load it with:  eval "$(cit completion zsh)"
 (( $+functions[compdef] )) || { autoload -Uz compinit && compinit; }
 _cit_complete() {
-    local -a found dirs other
+    local -a found open other
     found=("${(@f)$(%(program)s __complete -- "${(@)words[2,CURRENT]}" 2>/dev/null)}")
     found=(${found:#})
-    dirs=(${(M)found:#*/})
-    other=(${found:#*/})
+    open=(${(M)found:#*[/:=]})
+    other=(${found:#*[/:=]})
     (( ${#other} )) && compadd -Q -- "${other[@]}"
-    (( ${#dirs} )) && compadd -Q -S '' -- "${dirs[@]}"
+    (( ${#open} )) && compadd -Q -S '' -- "${open[@]}"
     return 0
 }
 compdef _cit_complete %(name)s

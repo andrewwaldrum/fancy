@@ -55,6 +55,7 @@ BUILTIN = tuple(
         "squash",
         "domains",
         "changes",
+        "issues",
     )
 )
 
@@ -347,7 +348,11 @@ def fingerprint(target: Target) -> tuple[str, str] | None:
         return None
 
 
-def describe(target: Target, index: Index, fresh: bool) -> tuple[Described, Index]:
+def describe(
+    target: Target,
+    index: Index,
+    fresh: bool,
+) -> tuple[Described, Index]:
     """The commands a plugin module offers, from the index when its file is
     unchanged, else by importing it. Returns them and any new index entry.
 
@@ -364,8 +369,11 @@ def describe(target: Target, index: Index, fresh: bool) -> tuple[Described, Inde
 
 
 def offers_of(
-    source: Source, index: Index, fresh: bool = False
+    source: Source,
+    index: Index,
+    fresh: bool = False,
 ) -> tuple[list[Offer], list[str], Index]:
+    # TODO name this tuple type for clarity
     """What a source offers, its problems, and new index entries."""
     offers, problems, found = [], [], {}
     try:
@@ -399,7 +407,11 @@ def load_source(source: Source) -> tuple[list[Command], list[str]]:
 # ===================================================================
 
 
-def add_offers(registry: Registry, scope: Scope, offers: Iterable[Offer]) -> Registry:
+def add_offers(
+    registry: Registry,
+    scope: Scope,
+    offers: Iterable[Offer],
+) -> Registry:
     """Adds commands; each replaces one of the same name unless that one
     is core."""
     found, problems = dict(registry.commands), list(registry.problems)
@@ -427,7 +439,9 @@ def core_offer(command: Command) -> Offer:
 
 
 def load(
-    repo: Repo | None, core: Iterable[Command] = (), fresh: bool = False
+    repo: Repo | None,
+    core: Iterable[Command] = (),
+    fresh: bool = False,
 ) -> Registry:
     """Every command available in `repo` (or outside any repository).
 

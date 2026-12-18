@@ -69,6 +69,15 @@ def tracked(c: Completion) -> list[str]:
     return [p[len(lead) :] for p in read_index(c.repo) if p.startswith(lead)]
 
 
+def active_issues(c: Completion) -> list[str]:
+    """Unfinished issues and requirements in the project's tracker (.ii)."""
+    if c.repo is None:
+        return []
+    from . import tracker  # only when completing: commands needn't load it
+
+    return tracker.active_ids(c.repo)
+
+
 def choices(*values: str) -> Completer:
     """A fixed list of values."""
     return lambda c: list(values)

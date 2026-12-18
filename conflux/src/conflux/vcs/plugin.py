@@ -35,7 +35,9 @@ under "plugins" in the user's config file and the repository's
              runs its `replay` function instead, which must not (pull).
 
 A command with `lists=True` only lists when given nothing but options
-(`cit branch`), and is then recorded as reading.
+(`cit branch`), and is then recorded as reading. A command whose uses
+differ (`cit issue list` reads, `cit issue start` makes a branch) can give
+a function of its arguments as its `effect` instead.
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ from typing import Literal, get_args
 
 from .repo import Repo
 
+# TODO explain Effect and EFFECTS
 Effect = Literal["reads", "writes", "refs", "remote"]
 EFFECTS: tuple[str, ...] = get_args(Effect)
 
@@ -121,12 +124,14 @@ def no_options(parser: argparse.ArgumentParser) -> None:
 class Command:
     """One cit command.
 
+    TODO: put these next to the declarations
     Attributes:
         name: What's typed after `cit`.
         help: One line, shown in `cit -h`.
         run: Does the work.
         options: Adds the command's arguments to its parser.
-        effect: How the journal replays it (see the module docstring).
+        effect: How the journal replays it (see the module docstring), or
+            a function of the arguments (the command name first) giving it.
         lists: Only lists when given nothing but options.
         needs_repo: Runs in a repository (and is journaled there).
         replay: For "remote" commands: runs it again without the remote.
@@ -138,7 +143,8 @@ class Command:
     help: str
     run: Run
     options: Options = no_options
-    effect: Effect = "writes"
+    # TODO consider making effect a Literal["reads", "writes"] | Callable[[list[str]], Effect] for clarity
+    effect: Effect | Callable[[list[str]], Effect] = "writes"
     lists: bool = False
     needs_repo: bool = True
     replay: Run | None = None
@@ -148,7 +154,7 @@ class Command:
         """The effect of one use: a listing only reads."""
         if self.lists and all(a.startswith("-") for a in argv[1:]):
             return "reads"
-        return self.effect
+        return self.effect(argv) if callable(self.effect) else self.effect
 
 
 # ===================================================================

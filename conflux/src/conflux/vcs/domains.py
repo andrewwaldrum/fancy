@@ -9,6 +9,11 @@ A domain is one part of a project:
     external   a dependency, with an optional source (e.g. "pypi"). Its
                value is the version it is pinned to.
     meta       anything else, such as project metadata: any JSON value.
+    store      a nested repository at a path whose state is kept apart
+               from commits (the issue tracker in .ii is one). It has no
+               value: the configuration names it, but its history is its
+               own, and a clone doesn't carry it (`source` says where to
+               get it).
 
 An equation assigns a domain its value ("numpy=1.26.4"), and a
 configuration is the equations for every domain of a revision. A
@@ -33,9 +38,10 @@ from typing import Any, Literal, get_args
 
 from .objects import Files, Id, canonical, instance_id, object_id
 
+# TODO.  move this.  What is this?  anything here should be in a file in .cc or other repository-specific location.
 DOMAINS_FILE = "domains.jsonl"
-
-Kind = Literal["folder", "submodule", "external", "meta"]
+# TODO not sure this needs to exist.  if it does this should be assembled from the plugins.  registered and cached for a specific repo.
+Kind = Literal["folder", "submodule", "external", "meta", "store"]
 KINDS: tuple[str, ...] = get_args(Kind)
 
 JSON = Any
@@ -119,13 +125,15 @@ def check(domain: Domain) -> Domain:
         raise DomainError(f"invalid domain name: {domain.name!r}")
     if domain.kind not in KINDS:
         raise DomainError(f"kind must be one of {KINDS}, got {domain.kind!r}")
-    needs_path = domain.kind in ("folder", "submodule")
+    needs_path = domain.kind in ("folder", "submodule", "store")
     if needs_path and not domain.path:
         raise DomainError(f"a {domain.kind} domain needs a path")
     if not needs_path and domain.path:
         raise DomainError(f"a {domain.kind} domain has no path")
     if domain.kind == "folder" and domain.value is not None:
         raise DomainError("a folder's value is computed from its files")
+    if domain.kind == "store" and domain.value is not None:
+        raise DomainError("a store's state isn't versioned with commits")
     return replace(domain, path=check_path(domain.path)) if domain.path else domain
 
 
@@ -273,7 +281,15 @@ def equation_text(equation: Equation, short: int = 12) -> str:
     conflict lists every candidate."""
     values = equation.candidates if equation.conflict else (equation.value,)
     shown = [
-        v[:short] if equation.kind in ("folder", "submodule") and v else show_value(v)
+        (
+            "(kept apart from commits)"
+            if equation.kind == "store"
+            else (
+                v[:short]
+                if equation.kind in ("folder", "submodule") and v
+                else show_value(v)
+            )
+        )
         for v in values
     ]
     return f"{equation.domain}={' | '.join(shown)}"

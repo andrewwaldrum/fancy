@@ -16,7 +16,7 @@ from conflux.vcs.repo import Repo, head_commit
 USAGE = """usage:
   cit domain                                  list the domains
   cit domain add NAME KIND [--path P] [--source S] [--value V]
-                                             KIND: folder, submodule, external, meta
+                                             KIND: folder, submodule, external, meta, store
   cit domain set NAME VALUE                   assign a value (resolves a conflict)
   cit domain pin NAME                         pin a submodule to its current commit
   cit domain rm NAME"""
@@ -71,7 +71,7 @@ def domain_options(p) -> None:
     p.add_argument("action", nargs="?", choices=ACTIONS)
     p.add_argument("name", nargs="?")
     p.add_argument("arg", nargs="?", metavar="KIND|VALUE")
-    p.add_argument("--path", help="for folder and submodule domains")
+    p.add_argument("--path", help="for folder, submodule, and store domains")
     p.add_argument("--source", help="where a submodule or dependency comes from")
     p.add_argument("--value", help="the initial value (JSON or text)")
 
