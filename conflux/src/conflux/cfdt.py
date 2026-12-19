@@ -575,13 +575,44 @@ class Versioned(Generic[State, Edit]):
 # ===================================================================
 
 
+Path = list
+"""Keys from the outside in: ["depends", "numpy"] is state["depends"]["numpy"]."""
+
+
+def assoc_in(state: Any, path: Path, value: Any) -> Any:
+    """A copy of `state` with the value at `path` set; missing dicts on
+    the way are made. `state` isn't modified."""
+    if not path:
+        return value
+    key, *rest = path
+    inner = state[key] if isinstance(state, list) else state.get(key, {})
+    copied = state.copy()
+    copied[key] = assoc_in(inner, rest, value)
+    return copied
+
+
+def dissoc_in(state: Any, path: Path) -> Any:
+    """A copy of `state` without the value at `path`. A path that isn't
+    there changes nothing (two replicas may delete the same key)."""
+    key, *rest = path
+    if isinstance(state, dict) and key not in state:
+        return state
+    copied = state.copy()
+    if rest:
+        copied[key] = dissoc_in(state[key], rest)
+    else:
+        del copied[key]
+    return copied
+
+
 def apply_edit(state: Any, edit: list) -> Any:
     """Applies one Value edit, returning a new state.
 
     Args:
         state: An int, dict, list, or set. It is not modified.
         edit: `["increment", amount]`, `["set_item", key, value]`,
-            `["append", item]`, or `["add", item]`.
+            `["append", item]`, `["add", item]`, `["set_in", path, value]`,
+            or `["delete_in", path]`.
 
     Returns:
         The state after the edit.
@@ -593,6 +624,10 @@ def apply_edit(state: Any, edit: list) -> Any:
 
     if kind == "increment":
         return state + args[0]
+    if kind == "set_in":
+        return assoc_in(state, *args)
+    if kind == "delete_in":
+        return dissoc_in(state, args[0])
 
     state = state.copy()
     if kind == "set_item":
@@ -687,6 +722,34 @@ class Value(Versioned):
             raise TypeError("this codec requires string dict keys")
 
         self.write(("set_item", key, value), replica=self._replica)
+
+    def set_in(self, path: Iterable[str | int], value) -> None:
+        """Sets a value inside nested dicts (and lists), making missing dicts:
+        `v.set_in(["depends", "numpy"], "1.26")`. Edits to different paths
+        merge; edits to the same path: the later one wins.
+
+        Raises:
+            ValueError: If the path is empty.
+        """
+        path = list(path)
+        if not path:
+            raise ValueError("set_in needs a path")
+        self.write(("set_in", path, value), replica=self._replica)
+
+    def delete_in(self, path: Iterable[str | int]) -> None:
+        """Removes a value inside nested dicts (and lists).
+
+        Raises:
+            ValueError: If the path is empty.
+        """
+        path = list(path)
+        if not path:
+            raise ValueError("delete_in needs a path")
+        self.write(("delete_in", path), replica=self._replica)
+
+    def __delitem__(self, key):
+        """Removes a dict key or list item."""
+        self.delete_in([key])
 
     def append(self, item):
         """Appends an item to a list.
