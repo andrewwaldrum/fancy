@@ -160,9 +160,7 @@ class SaveTests(ServeSandbox):
         repo = open_repo(self.root / self.repo)
         options = srv.ServeOptions(interval=0.01, settle=0)
         srv.serve(
-            repo,
-            options,
-            lambda argv: run_captured(repo.root, argv),
+            srv.Target(repo, options, lambda argv: run_captured(repo.root, argv)),
             stdin=io.StringIO("log --oneline\nquit\n"),
             out=out,
         )

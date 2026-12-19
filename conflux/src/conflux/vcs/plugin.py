@@ -25,19 +25,8 @@ does its work. Most of cit's own commands are plugins like this, in
 under "plugins" in the user's config file and the repository's
 `.cc/config.json` (see registry.py).
 
-`effect` tells the journal how to replay the command after an undo:
-
-    reads    never changes the repository: replay skips it.
-    writes   changes it: replay runs it again (the default).
-    refs     changes only remote-tracking refs and tags, which the journal
-             records: replay re-applies them without running it (fetch).
-    remote   talks to a remote: the refs it changed are recorded, and replay
-             runs its `replay` function instead, which must not (pull).
-
-A command with `lists=True` only lists when given nothing but options
-(`cit branch`), and is then recorded as reading. A command whose uses
-differ (`cit issue list` reads, `cit issue start` makes a branch) can give
-a function of its arguments as its `effect` instead.
+`effect` tells the journal how to replay the command after an undo: see
+`Effect` and `EffectRule` below.
 """
 
 from __future__ import annotations
@@ -51,9 +40,27 @@ from typing import Literal, get_args
 
 from .repo import Repo
 
-# TODO explain Effect and EFFECTS
 Effect = Literal["reads", "writes", "refs", "remote"]
+"""What a command does to the repository, so undo knows how to replay it:
+
+    reads    changes nothing: replay skips it (log, status).
+    writes   changes it: replay runs it again (commit, merge).
+    refs     changes only remote-tracking refs and tags, which the journal
+             records: replay puts them back without running it (fetch).
+    remote   talks to a remote: replay runs the command's `replay`
+             function instead, which mustn't (pull, sync).
+"""
+
 EFFECTS: tuple[str, ...] = get_args(Effect)
+"""Every effect's name, for checking a recorded one."""
+
+Argv = list[str]
+"""A command line from the command's name on: ["commit", "-m", "x"]."""
+
+EffectRule = Effect | Callable[[Argv], Effect]
+"""A command's effect: one for every use, or a function of the command
+line for a command whose uses differ (`issues list` reads, `issues
+start` makes a branch)."""
 
 SHORT = 8
 
@@ -122,35 +129,30 @@ def no_options(parser: argparse.ArgumentParser) -> None:
 
 @dataclass(frozen=True)
 class Command:
-    """One cit command.
-
-    TODO: put these next to the declarations
-    Attributes:
-        name: What's typed after `cit`.
-        help: One line, shown in `cit -h`.
-        run: Does the work.
-        options: Adds the command's arguments to its parser.
-        effect: How the journal replays it (see the module docstring), or
-            a function of the arguments (the command name first) giving it.
-        lists: Only lists when given nothing but options.
-        needs_repo: Runs in a repository (and is journaled there).
-        replay: For "remote" commands: runs it again without the remote.
-        complete: Completers for arguments, by argparse dest. Arguments
-            with choices complete without one.
-    """
+    """One cit command."""
 
     name: str
+    """What's typed after `cit`."""
     help: str
+    """One line, shown in `cit -h`."""
     run: Run
+    """Does the work."""
     options: Options = no_options
-    # TODO consider making effect a Literal["reads", "writes"] | Callable[[list[str]], Effect] for clarity
-    effect: Effect | Callable[[list[str]], Effect] = "writes"
+    """Adds the command's arguments to its parser."""
+    effect: EffectRule = "writes"
+    """How the journal replays it (see Effect)."""
     lists: bool = False
+    """Only lists when given nothing but options (`cit branch`): then it
+    reads."""
     needs_repo: bool = True
+    """Runs in a repository, and is journaled there."""
     replay: Run | None = None
+    """For "remote" commands: runs it again without the remote."""
     complete: Mapping[str, Completer] = field(default_factory=dict)
+    """Completers for arguments, by argparse dest. Arguments with choices
+    complete without one."""
 
-    def effect_of(self, argv: list[str]) -> Effect:
+    def effect_of(self, argv: Argv) -> Effect:
         """The effect of one use: a listing only reads."""
         if self.lists and all(a.startswith("-") for a in argv[1:]):
             return "reads"

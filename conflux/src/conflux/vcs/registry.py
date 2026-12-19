@@ -368,18 +368,25 @@ def describe(
     return described, entry
 
 
-def offers_of(
-    source: Source,
-    index: Index,
-    fresh: bool = False,
-) -> tuple[list[Offer], list[str], Index]:
-    # TODO name this tuple type for clarity
+@dataclass(frozen=True)
+class Offered:
+    """What one source gives."""
+
+    offers: list[Offer]
+    """Its commands, not yet imported."""
+    problems: list[str]
+    """What went wrong finding them."""
+    index: Index
+    """New index entries for files read afresh."""
+
+
+def offers_of(source: Source, index: Index, fresh: bool = False) -> Offered:
     """What a source offers, its problems, and new index entries."""
     offers, problems, found = [], [], {}
     try:
         listed = targets(source)
     except OSError as error:
-        return [], [f"{source.scope} plugin {source.spec}: {error}"], {}
+        return Offered([], [f"{source.scope} plugin {source.spec}: {error}"], {})
     for target in listed:
         try:
             described, entry = describe(target, index, fresh)
@@ -393,13 +400,13 @@ def offers_of(
             Offer(name, help, str(target), partial(command_named, target, name))
             for name, help in described
         ]
-    return offers, problems, found
+    return Offered(offers, problems, found)
 
 
 def load_source(source: Source) -> tuple[list[Command], list[str]]:
     """Imports every command of a source now; and the problems."""
-    offers, problems, _ = offers_of(source, {}, fresh=True)
-    return [o.loader() for o in offers], problems
+    offered = offers_of(source, {}, fresh=True)
+    return [o.loader() for o in offered.offers], offered.problems
 
 
 # ===================================================================
@@ -459,9 +466,10 @@ def load(
     index = read_index()
     changed: Index = {}
     for source in [Source("builtin", m) for m in BUILTIN] + listed:
-        offers, problems, found = offers_of(source, index, fresh)
-        changed |= found
-        registry = with_problems(add_offers(registry, source.scope, offers), problems)
+        offered = offers_of(source, index, fresh)
+        changed |= offered.index
+        registry = add_offers(registry, source.scope, offered.offers)
+        registry = with_problems(registry, offered.problems)
     if changed:
         write_index({**index, **changed})
     return registry

@@ -7,6 +7,11 @@ screen, and runs cc commands typed at its prompt. Everything it does goes
 through ordinary cc commands, so all of it is in the journal and can be
 undone.
 
+One loop can serve several repositories (`Target`s): the first takes the
+typed commands and fills the screen; the others, such as the issue
+tracker's own repository, are saved and synced alongside it, each with its
+own remotes. The server doesn't know what they are.
+
 The loop is built from small steps that take the time as an argument, so it
 can be driven by hand (tests, examples) as well as by `serve`:
 
@@ -23,7 +28,7 @@ import shlex
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TextIO
 
@@ -75,6 +80,15 @@ class ServeOptions:
     remotes: tuple[str, ...] = ()
     sync_every: float = 2.0
     max_wait: float = 30.0
+
+
+@dataclass(frozen=True)
+class Target:
+    """A repository to serve, how, and how to run cit in it."""
+
+    repo: Repo
+    options: ServeOptions
+    run: Runner
 
 
 @dataclass
@@ -399,8 +413,9 @@ def journal_lines(repo: Repo, count: int = 5) -> list[str]:
     ]
 
 
-def screen(server: Server) -> str:
-    """The status screen, as text."""
+def screen(server: Server, others: Sequence[Server] = ()) -> str:
+    """The status screen, as text: the main repository, then a short
+    section for each other one served."""
     repo = server.repo
     branch = current_branch(repo) or "(detached)"
     remotes = [
@@ -416,9 +431,33 @@ def screen(server: Server) -> str:
         *([["Sync", *remotes]] if remotes else []),
         ["Events", *(f"  {e}" for e in server.events[-6:])],
         *([["Output", *(f"  {line}" for line in output)]] if output else []),
+        *[side_lines(other, repo) for other in others],
         ["Type a cit command (help, quit):"],
     ]
     return "\n\n".join("\n".join(s) for s in sections)
+
+
+def label(server: Server, main: Repo) -> str:
+    """Where a served repository is, relative to the main one if inside."""
+    try:
+        return server.repo.root.relative_to(main.root).as_posix()
+    except ValueError:
+        return str(server.repo.root)
+
+
+def side_lines(server: Server, main: Repo) -> list[str]:
+    """A short section for a repository served alongside the main one."""
+    pending = (
+        f"  saving soon: {summarize(sorted(server.pending))}"
+        if server.pending
+        else "  all saved"
+    )
+    remotes = [
+        f"  {n}: {server.remote_state.get(n, 'checking')}"
+        for n in server.options.remotes
+    ]
+    events = [f"  {e}" for e in server.events[-3:]]
+    return [f"Also serving {label(server, main)}", pending, *remotes, *events]
 
 
 # ===================================================================
@@ -434,43 +473,47 @@ def read_lines(stream: TextIO, lines: queue.Queue) -> None:
 
 
 def serve(
-    repo: Repo,
-    options: ServeOptions,
-    run: Runner,
+    targets: Target | Sequence[Target],
     *,
     stdin: TextIO | None = None,
     out: TextIO | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """Serves until "quit" or Ctrl-C. Input ending (as when run in the
-    background) leaves it serving.
+    background) leaves it serving. The first target takes typed commands.
 
     On a terminal the status screen is redrawn whenever something changes.
-    Otherwise (output to a file or pipe) each event is printed as a line.
+    Otherwise (output to a file or pipe) each event is printed as a line,
+    marked with its repository for the others.
     """
+    targets = [targets] if isinstance(targets, Target) else list(targets)
     stdin, out = stdin or sys.stdin, out or sys.stdout
-    server = start(repo, options, run, clock())
+    now = clock()
+    server, *others = [start(t.repo, t.options, t.run, now) for t in targets]
     lines: queue.Queue = queue.Queue()
     threading.Thread(target=read_lines, args=(stdin, lines), daemon=True).start()
     interactive = out.isatty()
-    printed = 0
+    printed = {id(s): 0 for s in (server, *others)}
 
     def draw() -> None:
-        nonlocal printed
         if interactive:
-            out.write(CLEAR + screen(server) + "\n> ")
+            out.write(CLEAR + screen(server, others) + "\n> ")
         else:
-            for event in server.events[printed:]:
-                out.write(event + "\n")
-            printed = len(server.events)
+            for each in (server, *others):
+                mark = "" if each is server else f"[{label(each, server.repo)}] "
+                for event in each.events[printed[id(each)] :]:
+                    out.write(mark + event + "\n")
+                printed[id(each)] = len(each.events)
         out.flush()
 
     draw()
     try:
         while True:
             redraw = tick(server, clock())
+            for other in others:
+                redraw = tick(other, clock()) or redraw
             try:
-                line = lines.get(timeout=options.interval)
+                line = lines.get(timeout=server.options.interval)
             except queue.Empty:
                 line = None
             if line is not None:
@@ -484,7 +527,8 @@ def serve(
     except KeyboardInterrupt:
         pass
     finally:
-        stop(server)
+        for each in (server, *others):
+            stop(each)
         note(server, "stopped")
         if interactive:
             out.write("\n")

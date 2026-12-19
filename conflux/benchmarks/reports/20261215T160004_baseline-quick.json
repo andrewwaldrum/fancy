@@ -1,0 +1,1472 @@
+{
+  "label": "baseline-quick",
+  "created": "2026-12-15T16:00:04+00:00",
+  "source": {
+    "commit": "5ddbf8c1307b457e1e9946b9cbd74ec8aa572373",
+    "branch": "cfdt",
+    "dirty": true
+  },
+  "machine": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit",
+    "machine": "arm64",
+    "processor": "arm",
+    "cpus": 8,
+    "python": "3.12.14",
+    "load": 4.9423828125
+  },
+  "settings": {
+    "preset": "quick",
+    "files": 1000,
+    "large": 10485760,
+    "seed": 1,
+    "timeout": 1800
+  },
+  "scenarios": [
+    {
+      "name": "many-small",
+      "status": "ok",
+      "seconds": 9.452,
+      "shapes": [
+        {
+          "name": "tree",
+          "files": 1000,
+          "depth": 3,
+          "fanout": 6,
+          "sizes": {
+            "low": 100,
+            "high": 4096
+          },
+          "binary": 0.0,
+          "seed": 1
+        }
+      ],
+      "tree": {
+        "files": 1000,
+        "text_files": 1000,
+        "binary_files": 0,
+        "bytes": 1060330,
+        "largest": 4084,
+        "folders": 252
+      },
+      "steps": [
+        {
+          "op": "generate",
+          "kind": "setup",
+          "seconds": 1.1758,
+          "cpu": 1.0972,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "init",
+          "kind": "cit",
+          "seconds": 0.2964,
+          "cpu": 0.2887,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "add all",
+          "kind": "cit",
+          "seconds": 0.2694,
+          "cpu": 0.2677,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit initial",
+          "kind": "cit",
+          "seconds": 0.2573,
+          "cpu": 0.2558,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "tag",
+          "kind": "cit",
+          "seconds": 0.1828,
+          "cpu": 0.1817,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "status clean",
+          "kind": "cit",
+          "seconds": 0.2649,
+          "cpu": 0.2631,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "log",
+          "kind": "cit",
+          "seconds": 0.181,
+          "cpu": 0.1801,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate",
+          "kind": "setup",
+          "seconds": 0.1249,
+          "cpu": 0.1233,
+          "ok": true,
+          "detail": "{\"edited\": 50, \"deleted\": 10, \"added\": 10, \"rewritten\": 0}"
+        },
+        {
+          "op": "status dirty",
+          "kind": "cit",
+          "seconds": 0.2796,
+          "cpu": 0.2772,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "diff",
+          "kind": "cit",
+          "seconds": 0.2643,
+          "cpu": 0.2623,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "add changes",
+          "kind": "cit",
+          "seconds": 0.2654,
+          "cpu": 0.2635,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit changes",
+          "kind": "cit",
+          "seconds": 0.2722,
+          "cpu": 0.2704,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "checkout -b side",
+          "kind": "cit",
+          "seconds": 0.3389,
+          "cpu": 0.3363,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate side",
+          "kind": "setup",
+          "seconds": 0.1252,
+          "cpu": 0.124,
+          "ok": true,
+          "detail": "{\"edited\": 50, \"deleted\": 10, \"added\": 10, \"rewritten\": 0}"
+        },
+        {
+          "op": "commit side",
+          "kind": "cit",
+          "seconds": 0.4516,
+          "cpu": 0.4116,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "checkout main",
+          "kind": "cit",
+          "seconds": 0.4645,
+          "cpu": 0.4055,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate main",
+          "kind": "setup",
+          "seconds": 0.1362,
+          "cpu": 0.1331,
+          "ok": true,
+          "detail": "{\"edited\": 51, \"deleted\": 10, \"added\": 11, \"rewritten\": 0}"
+        },
+        {
+          "op": "add main",
+          "kind": "cit",
+          "seconds": 0.3341,
+          "cpu": 0.311,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit main",
+          "kind": "cit",
+          "seconds": 0.3988,
+          "cpu": 0.3362,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "merge side",
+          "kind": "cit",
+          "seconds": 0.5105,
+          "cpu": 0.5018,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "verify",
+          "kind": "cit",
+          "seconds": 0.2996,
+          "cpu": 0.2935,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "blame largest",
+          "kind": "cit",
+          "seconds": 0.3749,
+          "cpu": 0.3588,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "squash",
+          "kind": "cit",
+          "seconds": 1.0203,
+          "cpu": 0.944,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "undo squash",
+          "kind": "cit",
+          "seconds": 0.1756,
+          "cpu": 0.1746,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "clone",
+          "kind": "cit",
+          "seconds": 0.6779,
+          "cpu": 0.5943,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "journal",
+          "kind": "cit",
+          "seconds": 0.1908,
+          "cpu": 0.1877,
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "repo_bytes": 11128397,
+      "peak_rss": 88342528
+    },
+    {
+      "name": "large-text",
+      "status": "ok",
+      "seconds": 6.974,
+      "shapes": [
+        {
+          "name": "big",
+          "files": 1,
+          "depth": 0,
+          "fanout": 1,
+          "sizes": {
+            "low": 10485760,
+            "high": 10485760
+          },
+          "binary": 0.0,
+          "seed": 1
+        }
+      ],
+      "tree": {
+        "files": 1,
+        "text_files": 1,
+        "binary_files": 0,
+        "bytes": 10485760,
+        "largest": 10485760,
+        "folders": 1
+      },
+      "steps": [
+        {
+          "op": "generate",
+          "kind": "setup",
+          "seconds": 0.0953,
+          "cpu": 0.0865,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "init",
+          "kind": "cit",
+          "seconds": 0.0271,
+          "cpu": 0.0173,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "add all",
+          "kind": "cit",
+          "seconds": 0.0267,
+          "cpu": 0.0264,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit initial",
+          "kind": "cit",
+          "seconds": 0.4584,
+          "cpu": 0.4428,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "tag",
+          "kind": "cit",
+          "seconds": 0.0207,
+          "cpu": 0.0201,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "status clean",
+          "kind": "cit",
+          "seconds": 0.028,
+          "cpu": 0.0274,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "log",
+          "kind": "cit",
+          "seconds": 0.0212,
+          "cpu": 0.0209,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate",
+          "kind": "setup",
+          "seconds": 0.0416,
+          "cpu": 0.0302,
+          "ok": true,
+          "detail": "{\"edited\": 1, \"deleted\": 0, \"added\": 1, \"rewritten\": 0}"
+        },
+        {
+          "op": "status dirty",
+          "kind": "cit",
+          "seconds": 0.0444,
+          "cpu": 0.0317,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "diff",
+          "kind": "cit",
+          "seconds": 0.3911,
+          "cpu": 0.367,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "add changes",
+          "kind": "cit",
+          "seconds": 0.0285,
+          "cpu": 0.0281,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit changes",
+          "kind": "cit",
+          "seconds": 0.9683,
+          "cpu": 0.9225,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "checkout -b side",
+          "kind": "cit",
+          "seconds": 0.0381,
+          "cpu": 0.0362,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate side",
+          "kind": "setup",
+          "seconds": 0.0051,
+          "cpu": 0.0049,
+          "ok": true,
+          "detail": "{\"edited\": 1, \"deleted\": 1, \"added\": 1, \"rewritten\": 0}"
+        },
+        {
+          "op": "commit side",
+          "kind": "cit",
+          "seconds": 0.3473,
+          "cpu": 0.3347,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "checkout main",
+          "kind": "cit",
+          "seconds": 0.0302,
+          "cpu": 0.0202,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate main",
+          "kind": "setup",
+          "seconds": 0.0402,
+          "cpu": 0.0308,
+          "ok": true,
+          "detail": "{\"edited\": 1, \"deleted\": 1, \"added\": 1, \"rewritten\": 0}"
+        },
+        {
+          "op": "add main",
+          "kind": "cit",
+          "seconds": 0.0436,
+          "cpu": 0.0332,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit main",
+          "kind": "cit",
+          "seconds": 1.0021,
+          "cpu": 0.9558,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "merge side",
+          "kind": "cit",
+          "seconds": 0.4995,
+          "cpu": 0.4432,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "verify",
+          "kind": "cit",
+          "seconds": 0.3906,
+          "cpu": 0.3874,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "blame largest",
+          "kind": "cit",
+          "seconds": 0.4532,
+          "cpu": 0.446,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "squash",
+          "kind": "cit",
+          "seconds": 1.7503,
+          "cpu": 1.714,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "undo squash",
+          "kind": "cit",
+          "seconds": 0.0089,
+          "cpu": 0.0088,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "clone",
+          "kind": "cit",
+          "seconds": 0.1019,
+          "cpu": 0.0443,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "journal",
+          "kind": "cit",
+          "seconds": 0.0082,
+          "cpu": 0.0081,
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "repo_bytes": 43971507,
+      "peak_rss": 303939584
+    },
+    {
+      "name": "large-binary",
+      "status": "ok",
+      "seconds": 4.237,
+      "shapes": [
+        {
+          "name": "big",
+          "files": 1,
+          "depth": 0,
+          "fanout": 1,
+          "sizes": {
+            "low": 10485760,
+            "high": 10485760
+          },
+          "binary": 1.0,
+          "seed": 1
+        }
+      ],
+      "tree": {
+        "files": 1,
+        "text_files": 0,
+        "binary_files": 1,
+        "bytes": 10485760,
+        "largest": 10485760,
+        "folders": 1
+      },
+      "steps": [
+        {
+          "op": "generate",
+          "kind": "setup",
+          "seconds": 0.0425,
+          "cpu": 0.0314,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "init",
+          "kind": "cit",
+          "seconds": 0.0278,
+          "cpu": 0.0172,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "add all",
+          "kind": "cit",
+          "seconds": 0.027,
+          "cpu": 0.0269,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit initial",
+          "kind": "cit",
+          "seconds": 0.1781,
+          "cpu": 0.1622,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "tag",
+          "kind": "cit",
+          "seconds": 0.0197,
+          "cpu": 0.0196,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "status clean",
+          "kind": "cit",
+          "seconds": 0.0255,
+          "cpu": 0.0254,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "log",
+          "kind": "cit",
+          "seconds": 0.0191,
+          "cpu": 0.019,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate",
+          "kind": "setup",
+          "seconds": 0.0436,
+          "cpu": 0.0337,
+          "ok": true,
+          "detail": "{\"edited\": 0, \"deleted\": 0, \"added\": 1, \"rewritten\": 1}"
+        },
+        {
+          "op": "status dirty",
+          "kind": "cit",
+          "seconds": 0.0405,
+          "cpu": 0.0304,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "diff",
+          "kind": "cit",
+          "seconds": 0.0322,
+          "cpu": 0.0321,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "add changes",
+          "kind": "cit",
+          "seconds": 0.0276,
+          "cpu": 0.0274,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit changes",
+          "kind": "cit",
+          "seconds": 0.2539,
+          "cpu": 0.2298,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "checkout -b side",
+          "kind": "cit",
+          "seconds": 0.0345,
+          "cpu": 0.0343,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate side",
+          "kind": "setup",
+          "seconds": 0.0453,
+          "cpu": 0.0348,
+          "ok": true,
+          "detail": "{\"edited\": 1, \"deleted\": 0, \"added\": 1, \"rewritten\": 1}"
+        },
+        {
+          "op": "commit side",
+          "kind": "cit",
+          "seconds": 0.4409,
+          "cpu": 0.3193,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "checkout main",
+          "kind": "cit",
+          "seconds": 0.0972,
+          "cpu": 0.0422,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate main",
+          "kind": "setup",
+          "seconds": 0.0782,
+          "cpu": 0.0355,
+          "ok": true,
+          "detail": "{\"edited\": 1, \"deleted\": 1, \"added\": 1, \"rewritten\": 1}"
+        },
+        {
+          "op": "add main",
+          "kind": "cit",
+          "seconds": 0.106,
+          "cpu": 0.0338,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit main",
+          "kind": "cit",
+          "seconds": 0.3766,
+          "cpu": 0.3143,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "merge side",
+          "kind": "cit",
+          "seconds": 0.432,
+          "cpu": 0.4166,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "verify",
+          "kind": "cit",
+          "seconds": 0.3122,
+          "cpu": 0.3094,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "blame largest",
+          "kind": "cit",
+          "seconds": 0.4317,
+          "cpu": 0.3754,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "squash",
+          "kind": "cit",
+          "seconds": 0.7407,
+          "cpu": 0.7206,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "undo squash",
+          "kind": "cit",
+          "seconds": 0.0226,
+          "cpu": 0.0225,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "clone",
+          "kind": "cit",
+          "seconds": 0.2029,
+          "cpu": 0.0963,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "journal",
+          "kind": "cit",
+          "seconds": 0.0212,
+          "cpu": 0.0211,
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "repo_bytes": 112197688,
+      "peak_rss": 678952960
+    },
+    {
+      "name": "mixed",
+      "status": "ok",
+      "seconds": 3.559,
+      "shapes": [
+        {
+          "name": "code",
+          "files": 200,
+          "depth": 3,
+          "fanout": 5,
+          "sizes": {
+            "low": 200,
+            "high": 65536
+          },
+          "binary": 0.1,
+          "seed": 1
+        },
+        {
+          "name": "assets",
+          "files": 3,
+          "depth": 1,
+          "fanout": 3,
+          "sizes": {
+            "low": 209715,
+            "high": 2097152
+          },
+          "binary": 0.5,
+          "seed": 1
+        }
+      ],
+      "tree": {
+        "files": 203,
+        "text_files": 182,
+        "binary_files": 21,
+        "bytes": 4063609,
+        "largest": 744771,
+        "folders": 116
+      },
+      "steps": [
+        {
+          "op": "generate",
+          "kind": "setup",
+          "seconds": 0.2343,
+          "cpu": 0.2299,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "init",
+          "kind": "cit",
+          "seconds": 0.1449,
+          "cpu": 0.0861,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "add all",
+          "kind": "cit",
+          "seconds": 0.0878,
+          "cpu": 0.0866,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit initial",
+          "kind": "cit",
+          "seconds": 0.1882,
+          "cpu": 0.184,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "tag",
+          "kind": "cit",
+          "seconds": 0.075,
+          "cpu": 0.058,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "status clean",
+          "kind": "cit",
+          "seconds": 0.0923,
+          "cpu": 0.0901,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "log",
+          "kind": "cit",
+          "seconds": 0.0641,
+          "cpu": 0.0635,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate",
+          "kind": "setup",
+          "seconds": 0.042,
+          "cpu": 0.0414,
+          "ok": true,
+          "detail": "{\"edited\": 10, \"deleted\": 2, \"added\": 3, \"rewritten\": 2}"
+        },
+        {
+          "op": "status dirty",
+          "kind": "cit",
+          "seconds": 0.0924,
+          "cpu": 0.0913,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "diff",
+          "kind": "cit",
+          "seconds": 0.1019,
+          "cpu": 0.0989,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "add changes",
+          "kind": "cit",
+          "seconds": 0.0816,
+          "cpu": 0.0809,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit changes",
+          "kind": "cit",
+          "seconds": 0.1882,
+          "cpu": 0.1859,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "checkout -b side",
+          "kind": "cit",
+          "seconds": 0.1167,
+          "cpu": 0.1157,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate side",
+          "kind": "setup",
+          "seconds": 0.0401,
+          "cpu": 0.0399,
+          "ok": true,
+          "detail": "{\"edited\": 10, \"deleted\": 2, \"added\": 3, \"rewritten\": 2}"
+        },
+        {
+          "op": "commit side",
+          "kind": "cit",
+          "seconds": 0.2132,
+          "cpu": 0.2119,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "checkout main",
+          "kind": "cit",
+          "seconds": 0.1147,
+          "cpu": 0.1139,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate main",
+          "kind": "setup",
+          "seconds": 0.0443,
+          "cpu": 0.0439,
+          "ok": true,
+          "detail": "{\"edited\": 10, \"deleted\": 2, \"added\": 3, \"rewritten\": 2}"
+        },
+        {
+          "op": "add main",
+          "kind": "cit",
+          "seconds": 0.0959,
+          "cpu": 0.0952,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit main",
+          "kind": "cit",
+          "seconds": 0.1889,
+          "cpu": 0.186,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "merge side",
+          "kind": "cit",
+          "seconds": 0.1841,
+          "cpu": 0.1828,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "verify",
+          "kind": "cit",
+          "seconds": 0.1337,
+          "cpu": 0.1329,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "blame largest",
+          "kind": "cit",
+          "seconds": 0.1722,
+          "cpu": 0.1708,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "squash",
+          "kind": "cit",
+          "seconds": 0.4548,
+          "cpu": 0.4502,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "undo squash",
+          "kind": "cit",
+          "seconds": 0.0625,
+          "cpu": 0.0618,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "clone",
+          "kind": "cit",
+          "seconds": 0.1739,
+          "cpu": 0.1701,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "journal",
+          "kind": "cit",
+          "seconds": 0.0609,
+          "cpu": 0.0605,
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "repo_bytes": 11423351,
+      "peak_rss": 115671040
+    },
+    {
+      "name": "wide",
+      "status": "ok",
+      "seconds": 4.407,
+      "shapes": [
+        {
+          "name": "flat",
+          "files": 500,
+          "depth": 0,
+          "fanout": 1,
+          "sizes": {
+            "low": 100,
+            "high": 2048
+          },
+          "binary": 0.0,
+          "seed": 1
+        }
+      ],
+      "tree": {
+        "files": 500,
+        "text_files": 500,
+        "binary_files": 0,
+        "bytes": 320105,
+        "largest": 2041,
+        "folders": 1
+      },
+      "steps": [
+        {
+          "op": "generate",
+          "kind": "setup",
+          "seconds": 0.5197,
+          "cpu": 0.5156,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "init",
+          "kind": "cit",
+          "seconds": 0.166,
+          "cpu": 0.1624,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "add all",
+          "kind": "cit",
+          "seconds": 0.1252,
+          "cpu": 0.1247,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit initial",
+          "kind": "cit",
+          "seconds": 0.1123,
+          "cpu": 0.1117,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "tag",
+          "kind": "cit",
+          "seconds": 0.0938,
+          "cpu": 0.093,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "status clean",
+          "kind": "cit",
+          "seconds": 0.1328,
+          "cpu": 0.1319,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "log",
+          "kind": "cit",
+          "seconds": 0.0914,
+          "cpu": 0.091,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate",
+          "kind": "setup",
+          "seconds": 0.0599,
+          "cpu": 0.0595,
+          "ok": true,
+          "detail": "{\"edited\": 25, \"deleted\": 5, \"added\": 5, \"rewritten\": 0}"
+        },
+        {
+          "op": "status dirty",
+          "kind": "cit",
+          "seconds": 0.1403,
+          "cpu": 0.1394,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "diff",
+          "kind": "cit",
+          "seconds": 0.1544,
+          "cpu": 0.1329,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "add changes",
+          "kind": "cit",
+          "seconds": 0.1288,
+          "cpu": 0.1269,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit changes",
+          "kind": "cit",
+          "seconds": 0.1359,
+          "cpu": 0.135,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "checkout -b side",
+          "kind": "cit",
+          "seconds": 0.1632,
+          "cpu": 0.1622,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate side",
+          "kind": "setup",
+          "seconds": 0.0659,
+          "cpu": 0.0654,
+          "ok": true,
+          "detail": "{\"edited\": 25, \"deleted\": 5, \"added\": 5, \"rewritten\": 0}"
+        },
+        {
+          "op": "commit side",
+          "kind": "cit",
+          "seconds": 0.1929,
+          "cpu": 0.1914,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "checkout main",
+          "kind": "cit",
+          "seconds": 0.1629,
+          "cpu": 0.1619,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate main",
+          "kind": "setup",
+          "seconds": 0.0672,
+          "cpu": 0.0667,
+          "ok": true,
+          "detail": "{\"edited\": 26, \"deleted\": 5, \"added\": 6, \"rewritten\": 0}"
+        },
+        {
+          "op": "add main",
+          "kind": "cit",
+          "seconds": 0.1391,
+          "cpu": 0.1384,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit main",
+          "kind": "cit",
+          "seconds": 0.1551,
+          "cpu": 0.1535,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "merge side",
+          "kind": "cit",
+          "seconds": 0.2764,
+          "cpu": 0.2087,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "verify",
+          "kind": "cit",
+          "seconds": 0.11,
+          "cpu": 0.1094,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "blame largest",
+          "kind": "cit",
+          "seconds": 0.1482,
+          "cpu": 0.1463,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "squash",
+          "kind": "cit",
+          "seconds": 0.5098,
+          "cpu": 0.4456,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "undo squash",
+          "kind": "cit",
+          "seconds": 0.0756,
+          "cpu": 0.0752,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "clone",
+          "kind": "cit",
+          "seconds": 0.2882,
+          "cpu": 0.2858,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "journal",
+          "kind": "cit",
+          "seconds": 0.0792,
+          "cpu": 0.0787,
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "repo_bytes": 5024653,
+      "peak_rss": 53428224
+    },
+    {
+      "name": "deep",
+      "status": "ok",
+      "seconds": 2.785,
+      "shapes": [
+        {
+          "name": "nested",
+          "files": 200,
+          "depth": 8,
+          "fanout": 2,
+          "sizes": {
+            "low": 100,
+            "high": 2048
+          },
+          "binary": 0.0,
+          "seed": 1
+        }
+      ],
+      "tree": {
+        "files": 200,
+        "text_files": 200,
+        "binary_files": 0,
+        "bytes": 138999,
+        "largest": 1966,
+        "folders": 169
+      },
+      "steps": [
+        {
+          "op": "generate",
+          "kind": "setup",
+          "seconds": 0.2206,
+          "cpu": 0.2192,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "init",
+          "kind": "cit",
+          "seconds": 0.0788,
+          "cpu": 0.0782,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "add all",
+          "kind": "cit",
+          "seconds": 0.227,
+          "cpu": 0.1027,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit initial",
+          "kind": "cit",
+          "seconds": 0.0752,
+          "cpu": 0.0748,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "tag",
+          "kind": "cit",
+          "seconds": 0.0623,
+          "cpu": 0.0618,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "status clean",
+          "kind": "cit",
+          "seconds": 0.0886,
+          "cpu": 0.088,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "log",
+          "kind": "cit",
+          "seconds": 0.0628,
+          "cpu": 0.0625,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate",
+          "kind": "setup",
+          "seconds": 0.0436,
+          "cpu": 0.0432,
+          "ok": true,
+          "detail": "{\"edited\": 10, \"deleted\": 2, \"added\": 2, \"rewritten\": 0}"
+        },
+        {
+          "op": "status dirty",
+          "kind": "cit",
+          "seconds": 0.0914,
+          "cpu": 0.0909,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "diff",
+          "kind": "cit",
+          "seconds": 0.0893,
+          "cpu": 0.0888,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "add changes",
+          "kind": "cit",
+          "seconds": 0.0914,
+          "cpu": 0.0908,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit changes",
+          "kind": "cit",
+          "seconds": 0.0789,
+          "cpu": 0.0784,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "checkout -b side",
+          "kind": "cit",
+          "seconds": 0.1256,
+          "cpu": 0.1236,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate side",
+          "kind": "setup",
+          "seconds": 0.0982,
+          "cpu": 0.0494,
+          "ok": true,
+          "detail": "{\"edited\": 10, \"deleted\": 2, \"added\": 2, \"rewritten\": 0}"
+        },
+        {
+          "op": "commit side",
+          "kind": "cit",
+          "seconds": 0.1125,
+          "cpu": 0.1119,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "checkout main",
+          "kind": "cit",
+          "seconds": 0.1214,
+          "cpu": 0.1206,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "mutate main",
+          "kind": "setup",
+          "seconds": 0.0474,
+          "cpu": 0.047,
+          "ok": true,
+          "detail": "{\"edited\": 11, \"deleted\": 2, \"added\": 3, \"rewritten\": 0}"
+        },
+        {
+          "op": "add main",
+          "kind": "cit",
+          "seconds": 0.0956,
+          "cpu": 0.0951,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "commit main",
+          "kind": "cit",
+          "seconds": 0.0847,
+          "cpu": 0.0842,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "merge side",
+          "kind": "cit",
+          "seconds": 0.1301,
+          "cpu": 0.1295,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "verify",
+          "kind": "cit",
+          "seconds": 0.0743,
+          "cpu": 0.0738,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "blame largest",
+          "kind": "cit",
+          "seconds": 0.1031,
+          "cpu": 0.1024,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "squash",
+          "kind": "cit",
+          "seconds": 0.1977,
+          "cpu": 0.1964,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "undo squash",
+          "kind": "cit",
+          "seconds": 0.066,
+          "cpu": 0.0655,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "clone",
+          "kind": "cit",
+          "seconds": 0.1551,
+          "cpu": 0.1539,
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "op": "journal",
+          "kind": "cit",
+          "seconds": 0.0643,
+          "cpu": 0.0639,
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "repo_bytes": 2264487,
+      "peak_rss": 38649856
+    }
+  ]
+}

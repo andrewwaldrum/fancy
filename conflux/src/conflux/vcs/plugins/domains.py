@@ -16,7 +16,7 @@ from conflux.vcs.repo import Repo, head_commit
 USAGE = """usage:
   cit domain                                  list the domains
   cit domain add NAME KIND [--path P] [--source S] [--value V]
-                                             KIND: folder, submodule, external, meta, store
+                                             KIND: folder, submodule, store, external, meta, or your own
   cit domain set NAME VALUE                   assign a value (resolves a conflict)
   cit domain pin NAME                         pin a submodule to its current commit
   cit domain rm NAME"""

@@ -11,6 +11,10 @@ dynamic = ["version"]
 
 [project.scripts]
 cit = "conflux.vcs.cli:main"
+ii = "conflux.vcs.ii:main"
+
+[tool.setuptools.package-data]
+"conflux.vcs" = ["shell/*"]
 
 [tool.setuptools.dynamic]
 version = { attr = "conflux.__version__" }

@@ -34,15 +34,41 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import PurePosixPath
-from typing import Any, Literal, get_args
+from typing import Any
 
 from .objects import Files, Id, canonical, instance_id, object_id
 
-# TODO.  move this.  What is this?  anything here should be in a file in .cc or other repository-specific location.
 DOMAINS_FILE = "domains.jsonl"
-# TODO not sure this needs to exist.  if it does this should be assembled from the plugins.  registered and cached for a specific repo.
-Kind = Literal["folder", "submodule", "external", "meta", "store"]
-KINDS: tuple[str, ...] = get_args(Kind)
+"""The tracked file in the work tree that declares the domains. It's
+versioned and merged with the code, so a revision's configuration is
+whatever its own copy says; `.cc/` is per clone and never committed, so
+it can't hold them."""
+
+Kind = str
+"""What a domain is. Any word: the ones in KIND_RULES have rules, and any
+other behaves like `meta` (a value, no path), so a plugin can use a new
+kind without registering it."""
+
+
+@dataclass(frozen=True)
+class KindRule:
+    """What a kind of domain allows."""
+
+    path: bool
+    """It's a place in the work tree, and needs a path."""
+    valued: bool
+    """It's assigned a value; otherwise it has none (or one computed)."""
+    help: str
+
+
+KIND_RULES: dict[Kind, KindRule] = {
+    "folder": KindRule(True, False, "files under a path; value: their hash"),
+    "submodule": KindRule(True, True, "a nested repository; value: its pin"),
+    "store": KindRule(True, False, "a nested repository kept apart from commits"),
+    "external": KindRule(False, True, "a dependency; value: its version"),
+    "meta": KindRule(False, True, "anything else; value: any JSON"),
+}
+KINDS: tuple[Kind, ...] = tuple(KIND_RULES)
 
 JSON = Any
 """A JSON value: a domain's value."""
@@ -123,17 +149,15 @@ def check(domain: Domain) -> Domain:
     """
     if not NAME.match(domain.name):
         raise DomainError(f"invalid domain name: {domain.name!r}")
-    if domain.kind not in KINDS:
-        raise DomainError(f"kind must be one of {KINDS}, got {domain.kind!r}")
-    needs_path = domain.kind in ("folder", "submodule", "store")
-    if needs_path and not domain.path:
+    if not NAME.match(domain.kind):
+        raise DomainError(f"invalid kind: {domain.kind!r}")
+    rule = KIND_RULES.get(domain.kind, KIND_RULES["meta"])
+    if rule.path and not domain.path:
         raise DomainError(f"a {domain.kind} domain needs a path")
-    if not needs_path and domain.path:
+    if not rule.path and domain.path and domain.kind in KIND_RULES:
         raise DomainError(f"a {domain.kind} domain has no path")
-    if domain.kind == "folder" and domain.value is not None:
-        raise DomainError("a folder's value is computed from its files")
-    if domain.kind == "store" and domain.value is not None:
-        raise DomainError("a store's state isn't versioned with commits")
+    if not rule.valued and domain.value is not None:
+        raise DomainError(f"a {domain.kind} domain has no value to set")
     return replace(domain, path=check_path(domain.path)) if domain.path else domain
 
 

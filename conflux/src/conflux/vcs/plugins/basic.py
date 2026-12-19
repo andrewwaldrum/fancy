@@ -133,20 +133,15 @@ def run_status(ctx: Context) -> None:
         print("\n".join(lines))
 
 
-def with_issues(repo: Repo, message: str, issues: list[str]) -> str:
-    """The message with an `Issue: ID` line per issue (prefixes are
-    expanded when the project has a tracker)."""
-    if not issues:
-        return message
-    from conflux.vcs import tracker  # only when asked: commit stays light
-
-    trailer = tracker.issue_trailer(tracker.resolve_ids(repo, issues))
-    return f"{message.rstrip()}\n\n{trailer}"
+def with_issues(message: str, issues: list[str]) -> str:
+    """The message with an `Issue: ID` line per issue it works on."""
+    lines = "\n".join(f"Issue: {i}" for i in issues)
+    return f"{message.rstrip()}\n\n{lines}" if issues else message
 
 
 def run_commit(ctx: Context) -> None:
     a = ctx.args
-    message = with_issues(ctx.repo, a.message, as_list(a.issue))
+    message = with_issues(a.message, as_list(a.issue))
     oid = cmd.commit(
         ctx.repo, message, author=ctx.author, time=ctx.time, all_tracked=a.all
     )

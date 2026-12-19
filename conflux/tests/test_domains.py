@@ -34,7 +34,8 @@ class DeclarationTests(unittest.TestCase):
         bad = [
             "not json",
             '{"name":"x"}',
-            '{"name":"x","kind":"planet"}',
+            '{"name":"x","kind":"bad kind"}',
+            '{"name":"x","kind":"store","path":".ii","value":"h"}',
             '{"name":"x","kind":"folder"}',
             '{"name":"x","kind":"folder","path":"../out"}',
             '{"name":"x","kind":"folder","path":"/abs"}',
@@ -46,6 +47,12 @@ class DeclarationTests(unittest.TestCase):
         for line in bad:
             with self.assertRaises(dom.DomainError, msg=line):
                 dom.parse(line)
+
+    def test_any_word_is_a_kind(self):
+        [d] = dom.parse('{"name":"x","kind":"planet","value":"mars","path":"p"}')
+        self.assertEqual(
+            (d.kind, d.value), ("planet", "mars")
+        )  # like meta, with a path
 
     def test_paths_are_normalized(self):
         [d] = dom.parse('{"name":"s","kind":"folder","path":"src/./pkg/"}')

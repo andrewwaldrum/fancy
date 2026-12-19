@@ -61,7 +61,7 @@ A project is described as a set of domains, each with a value:
 | `folder`    | a path in the work tree          | computed: the instance id of its files |
 | `submodule` | a nested cit repository at a path | the commit it is pinned to             |
 | `external`  | a dependency (`--source pypi`)   | the version it is pinned to            |
-| `meta`      | project metadata, anything else  | any JSON                               |
+| `meta`      | metadata, or any kind of yours  | any JSON                               |
 | `store`     | a nested repository kept apart from commits (the issue tracker) | none: its history is its own |
 
 ```sh
@@ -179,6 +179,12 @@ All of its work goes through ordinary commands, so it is all in the journal.
 A bare `undo` typed into serve takes back the last save together with the
 edit it saved, so the file goes back too.
 
+Serve also serves the project's `store` domains, such as the issue tracker
+in `.ii`. Edits there are saved the same way, and each store syncs with every
+remote it has (`ii remote add origin ...`). Serve itself doesn't know what
+they are: it serves a list of repositories, and the first one takes the
+commands.
+
 `cit sync` fetches, then reconciles: fast-forward; *adopt* their commit if
 its history already holds every change ours does (a history is its change
 set, so nothing is lost and no merge commit is needed; equal sets pick the
@@ -196,62 +202,44 @@ into a subfolder, `cc-copy` by default, and commits them there with cit:
 python3.12 scripts/cc_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
 ```
 
-### Issues, requirements, and dependencies
+### Issues: `ii` (or `cit issues`)
 
 ```sh
-cit issue init                            # .ii: a tracker repository of its own
-cit req new "Inputs are validated"        # a requirement: r-1a2b3c
-cit req new "Empty input is rejected" --parent r-1a2b   # a sub-requirement
-cit issue new "Parser crashes" --template bug --parent r-9c8d --depends i-77aa
-cit issue new "Standalone fix"            # an issue needs no requirement
-cit issue link i-3f9a ref path:src/parser.py   # or commit:REV, branch:NAME, domain:N
-cit issue list [PATH] [--tree] [--ready] [--blocked] [--all] [--kind K] [--label L]
-cit issue show i-3f9a                     # links, children, blockers, branches, commits
-cit issue deps i-3f9a                     # what it waits on, and what waits on it
-cit issue start i-3f9a                    # branch i-3f9a-parser-crashes, made current
-cit commit -m "guard empty input" --issue i-3f9a   # <TAB> offers unfinished issues
-cit issue close i-3f9a | reopen | set ID status=active priority=high | rm
-cit issue export [FILE] [ID...] | import FILE | templates | config | check
+ii init                          # .ii: the tracker, a cit repository of its own
+ii new Parser crashes            # .ii/items/i-3f9a2c.md  <- edit it
+ii new -t requirement Validated  # .ii/items/r-1a2b3c.md  (templates: .ii/templates/)
+ii                               # unfinished items, each line starting with its file
+ii list src/parser               # the ones about that path
+ii show i-3f                     # its file, then children, blockers, branches, commits
+ii close i-3f                    # status: closed
+ii start i-3f                    # branch i-3f9a2c-parser-crashes, made current
+cit commit -m "guard" --issue i-3f9a2c   # <TAB> offers unfinished issues
+ii check                         # links to nothing, cycles, merge leftovers
+ii export [FILE] | ii import FILE
+ii log | ii sync origin | ii remote add origin ../shared/.ii   # any cit command, in .ii
 ```
 
-The tracker lives in `.ii/`, which is a cit repository of its own. It is
-declared as a `store` domain in `domains.jsonl`, so the project knows about
-it, but the project's commits skip it like any nested repository. Every
-tracker edit is a commit in `.ii`, so the tracker has its own history, blame,
-undo, and sync (`cit -C .ii log`, `cit -C .ii sync`). A clone of the project
-doesn't carry `.ii`: give the domain a `--source` and `cit issue init` in the
-clone clones the tracker from there.
+Items are files: change one by editing it. The header is `key: value`
+lines, then a blank line and the body. Kinds and statuses are whatever the
+templates and your edits say. Links go one per line:
 
-Each item is a Markdown file, `.ii/items/<id>.md`: `key: value` header lines,
-a blank line, then the body. Links (`parent`, `depends`, `relates`, `ref`,
-`label`) are one per line, so two clones adding links merge cleanly. A field
-set differently in both (two `title:` lines) keeps the last one, and
-`cit issue check` reports it. Ids are short hashes (`i-3f9a2c`), so two
-clones never make the same id, and any unique prefix works on the command
-line.
+```
+title: Parser crashes on empty input
+kind: issue
+status: open
+parent: r-1a2b3c          a requirement, or a parent issue
+depends: i-77aa00         finished first ("waits on" until it is)
+ref: path:src/parser.py   also commit:REV, branch:NAME, domain:NAME
+label: bug
+```
 
-Dependencies are a graph of typed links (`graph.py`). `parent` builds the
-hierarchy: requirements, their sub-requirements, and the issues under them;
-issues can have parent and child issues too. `depends` says what must be
-finished first. Both refuse cycles. `--ready` lists unfinished items whose
-dependencies are all done, and `--blocked` lists the ones still waiting.
-`ref` ties an item to code: `cit issue list src/parser` shows the items about
-anything in, under, or around that path. Commits are found from their
-messages (`Issue:` lines, or the id anywhere), and branches from `ref` links
-or the id in their name.
-
-The defaults are small: kinds `issue` (open, active, closed) and `requirement`
-(draft, accepted, met, dropped; parents must be requirements). Settings in
-`.ii/tracker.json` go over them. Add kinds, statuses, link types (`"to"`:
-items, refs, any, or words; `"acyclic"`), and fields with `"choices"` and
-`"default"`. Templates are `.ii/templates/NAME.md` in the same format, with
-`{title}`, `{author}`, `{date}`, `{id}` and `{kind}` filled in. The built-in
-templates are issue, bug and requirement, and a kind uses the template named
-after it.
-
-`cit issue` commands change only `.ii`, so the project's journal records them
-as reads and undo skips them. `init` and `start` change the project, so undo
-takes those back.
+Your edits are committed in `.ii` the next time `ii` runs, or by `cit serve`.
+`.ii` is the project's `store` domain: the project's commits skip it, and it
+has its own history and remotes. Links on separate lines merge cleanly
+between clones. A field set in both keeps both lines, and `ii check` reports
+it. A clone of the project doesn't carry `.ii`: give the domain a `--source`
+and `ii init` clones it. `.ii/tracker.json` can change which keys are links,
+and which statuses count as done.
 
 ### Plugins and completion
 
@@ -294,6 +282,7 @@ cit plugin add examples/plugins/todo.py      # this repository
 cit plugin add examples/plugins/ --user      # every repository of yours
 cit plugin rm examples/plugins/todo.py
 eval "$(cit completion zsh)"                 # or bash; init.sh does this
+                                             # (the scripts: src/conflux/vcs/shell/)
 ```
 
 Examples: the built-ins in `src/conflux/vcs/plugins/` (`blame`, `squash`,

@@ -747,6 +747,12 @@ def edit_domains(
     return domains
 
 
+def stores(repo: Repo) -> list[Repo]:
+    """The repositories of the project's store domains that are there."""
+    found = [nested_repo(repo, d) for d in read_domains(repo) if d.kind == "store"]
+    return [r for r in found if r is not None]
+
+
 def nested_repo(repo: Repo, domain: dom.Domain) -> Repo | None:
     """The repository a submodule domain points at, if it's there."""
     root = repo.root / (domain.path or "")

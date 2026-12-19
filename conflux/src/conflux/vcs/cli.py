@@ -23,6 +23,7 @@ import io
 import os
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from . import commands as cmd
@@ -150,8 +151,24 @@ def run_serve(ctx: Context) -> None:
         sync_every=a.sync_every,
         max_wait=a.max_wait,
     )
-    root = ctx.repo.root
-    srv.serve(ctx.repo, options, lambda argv: run_captured(root, argv))
+    srv.serve(
+        [target(ctx.repo, options), *map(store_target(options), cmd.stores(ctx.repo))]
+    )
+
+
+def target(repo: Repo, options: srv.ServeOptions) -> srv.Target:
+    return srv.Target(repo, options, lambda argv: run_captured(repo.root, argv))
+
+
+def store_target(options: srv.ServeOptions):
+    """Serving a store domain (like the issue tracker in .ii): saved like
+    the project, and synced with every remote it has."""
+
+    def make(repo: Repo) -> srv.Target:
+        remotes = tuple(cmd.remotes(repo))
+        return target(repo, replace(options, remotes=remotes))
+
+    return make
 
 
 def serve_options(p) -> None:
@@ -272,16 +289,11 @@ def plugin_sources(c) -> list[str]:
 
 
 def run_completion(ctx: Context) -> None:
-    a = ctx.args
-    print(script(a.shell, a.name, a.program), end="")
+    print(script(ctx.args.shell), end="")
 
 
 def completion_options(p) -> None:
-    p.add_argument("shell", choices=sorted(SHELLS))
-    p.add_argument("--name", default="cit", help="the command to complete")
-    p.add_argument(
-        "--program", help="how to run cit for completions (default: the name)"
-    )
+    p.add_argument("shell", choices=SHELLS)
 
 
 CORE = [
