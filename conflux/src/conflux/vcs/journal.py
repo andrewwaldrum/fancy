@@ -33,7 +33,8 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from conflux.cfdt import Change, Hash, Versioned
+from conflux.change import Change, Hash
+from conflux.versioned import Versioned
 
 from .commands import NothingToCommit, delete_work_file, write_work_file
 from .objects import (

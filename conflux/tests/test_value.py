@@ -5,7 +5,7 @@ import random
 import unittest
 
 from conflux import Value
-from conflux.cfdt import apply_edit
+from conflux.value import apply_edit
 from helpers import pull, replicas, sync, sync_all
 
 

@@ -25,7 +25,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from conflux.cfdt import Change, OrderKey, ordered
+from conflux.change import Change, OrderKey, ordered
 
 from . import history as hist
 from .commands import files_of, require_clean, switch_files

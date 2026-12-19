@@ -279,3 +279,26 @@ class CliTests(Sandbox):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DomainsValueTests(unittest.TestCase):
+    def test_declare_sync_assign_remove(self):
+        from conflux.domains import Domains, as_dict
+
+        a, b = Domains(replica="a"), Domains(replica="b")
+        a.declare(dom.Domain("numpy", "external", value="1.26"))
+        b.declare([dom.Domain("docs", "folder", path="docs/")])
+        a.sync(b)
+        self.assertEqual(b.get("docs").path, "docs")
+        a.assign("numpy", "2.0")
+        changes = len(a.changes())
+        a.declare(dom.Domain("numpy", "external", value="2.0"))  # no edit
+        self.assertEqual(len(a.changes()), changes)
+        b.sync(a)
+        self.assertEqual(as_dict(b.configuration()), {"docs": None, "numpy": "2.0"})
+        b.remove(["docs", "nope"])
+        self.assertEqual([d.name for d in b.declared()], ["numpy"])
+        with self.assertRaises(dom.DomainError):
+            b.assign("docs", 1)
+        with self.assertRaises(dom.DomainError):
+            b.declare(dom.Domain("bad name", "meta"))

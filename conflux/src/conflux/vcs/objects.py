@@ -5,7 +5,7 @@ Every object is stored once, under its id, as `kind + b"\\0" + body`:
     blob      A file's bytes.
     instance  A snapshot of files: path -> blob id. Its id depends only on
               the files, so one instance can be reached by many histories.
-    change    One edit to the files (a `conflux.cfdt.Change`). Its id is the
+    change    One edit to the files (a `conflux.change.Change`). Its id is the
               change's own digest, so ids agree with the CRDT core.
     commit    Links an instance to the history that makes it: the parent
               commits plus the changes this commit adds.
@@ -17,11 +17,10 @@ import json
 import os
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
-from typing import Any
 
-from conflux.cfdt import Change
+from conflux.change import Change
+from conflux.hashing import canonical, object_id
 
 Id = str
 """The SHA-256 hex digest that names an object."""
@@ -66,18 +65,6 @@ class Commit:
 # ===================================================================
 # Encoding
 # ===================================================================
-
-
-def canonical(value: Any) -> bytes:
-    """Returns the one byte encoding of a JSON value that ids are taken of."""
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    ).encode()
-
-
-def object_id(kind: str, body: bytes) -> Id:
-    """Returns the id of an object: the hash of its kind and body."""
-    return sha256(kind.encode() + b"\0" + body).hexdigest()
 
 
 def instance_body(files: Files) -> bytes:

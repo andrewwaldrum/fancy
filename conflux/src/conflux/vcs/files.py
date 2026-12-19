@@ -45,7 +45,7 @@ from difflib import SequenceMatcher
 from itertools import count
 from typing import Any, NamedTuple
 
-from conflux.cfdt import Change
+from conflux.change import Change
 
 LineId = str
 Op = list  # [name, *args], JSON

@@ -6,8 +6,14 @@ conflict. Standalone: it does not depend on fancy.
 
 ```
 conflux/
-  src/conflux/cfdt.py      Change, ordering, replay, Versioned, Value
-  src/conflux/vcs/         cit: objects, files CRDT, history, repo, commands, cli
+  src/conflux/hashing.py      canonical JSON, content hashes
+  src/conflux/change.py       Change: one edit, by hash; ordering, replay, undo
+  src/conflux/versioned.py    Versioned: a replica's log of changes over a state
+  src/conflux/value.py        Value: edits like an int, dict, list, or set
+  src/conflux/dependent.py    Dependent: a Value pinning what a thing depends on
+  src/conflux/domains.py      Domain, Domains: named parts and their versions
+  src/conflux/pedigree/       pedigree: a hash per definition in Python code
+  src/conflux/vcs/            cit: objects, files CRDT, history, repo, commands, cli
   examples/                runnable examples
   tests/                   unittest suite
 ```
@@ -21,12 +27,32 @@ PYTHONPATH=src python3.12 -m unittest discover -s tests
 pip install -e .           # or install it instead of setting PYTHONPATH
 ```
 
+## pedigree
+
+`pedigree` gives every module, class, function, method, and module-level
+value in some Python code a hash that moves when it, or anything it
+depends on, moves, however indirectly:
+
+```sh
+pedigree src                     # every definition: hash, file:line, name
+pedigree src --state ped.json    # record; then show only what moved, and why
+pedigree src --show pkg.mod.f    # one definition and each pin it holds
+```
+
+Each definition's own version is its code as parsed (formatting, comments,
+and docstrings don't count); a package's is its release ("python" for the
+standard library, at the running version). Those versions are `Domains`.
+Each definition is a `Dependent` pinning everything it uses (and, for a
+container, every member) at that thing's pedigree, so its digest is a
+pedigree. Definitions that use each other in a cycle share a component
+hash. It stands apart from `cit` for now.
+
 ## cit
 
 `cit` stores three kinds of things and the relationship between them:
 
 - **instance**: a snapshot of files, named by the hash of its content alone.
-- **change**: one edit to the files, a `cfdt.Change` whose payload edits
+- **change**: one edit to the files, a `conflux.change.Change` whose payload edits
   lines, so concurrent edits combine.
 - **commit**: an instance plus the history that makes it (parents and the
   changes it adds). Replaying the history in the repository's order rebuilds

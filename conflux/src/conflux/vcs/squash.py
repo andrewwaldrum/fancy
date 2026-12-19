@@ -36,7 +36,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal, get_args
 
-from conflux.cfdt import Change, OrderKey, ordered
+from conflux.change import Change, OrderKey, ordered
 
 from .blame import carried_origins, holders, own_origin
 from .files import (

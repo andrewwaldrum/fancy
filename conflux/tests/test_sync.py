@@ -5,7 +5,7 @@ import random
 import unittest
 
 from conflux import Value, Versioned
-from conflux.cfdt import Change, ordered, replay, required
+from conflux.change import Change, ordered, replay, required
 from helpers import merge_dict, replicas
 
 

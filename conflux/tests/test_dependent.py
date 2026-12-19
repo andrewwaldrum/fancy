@@ -4,15 +4,19 @@ nested edits in Value, which it is built on."""
 import unittest
 
 from conflux import Dependent, Value
-from conflux.cfdt import apply_edit, assoc_in, dissoc_in
+from conflux.value import apply_edit, assoc_in, dissoc_in
 from conflux.dependent import (
     Drift,
-    content_hash,
+    Spec,
+    components,
     dependency_order,
+    digests,
+    plan,
     propagate,
     source_hash,
     stale,
 )
+from conflux.hashing import content_hash
 
 
 class NestedEditTests(unittest.TestCase):
@@ -103,13 +107,55 @@ class PropagateTests(unittest.TestCase):
     def test_editing_a_function_marks_its_users(self):
         nodes = self.chain()
         nodes["g"].set_content(content_hash("g, rewritten"))
-        self.assertEqual(list(stale(nodes, {"lib": "1.0"})), ["f"])
+        self.assertEqual(list(stale(nodes, {"lib": "1.0"})), ["f", "main"])
         propagate(nodes)
         self.assertEqual(nodes["main"].depends["f"], nodes["f"].digest)
 
-    def test_order_and_cycles(self):
+    def test_order(self):
         nodes = self.chain()
         self.assertEqual(dependency_order(nodes), ["g", "f", "main"])
-        nodes["g"].depend("main", "x")
-        with self.assertRaisesRegex(ValueError, "cycle: f -> g -> main -> f"):
-            dependency_order(nodes)
+        self.assertEqual(components(nodes), [["g"], ["f"], ["main"]])
+
+    def test_a_cycle_shares_a_component_hash(self):
+        nodes = self.chain()
+        nodes["g"].depend("main", "x")  # g -> main -> f -> g
+        self.assertEqual(components(nodes), [["f", "g", "main"]])
+        propagate(nodes, {"lib": "1.0"})
+        self.assertEqual(stale(nodes, {"lib": "1.0"}), {})
+        shared = nodes["f"].depends["g"]
+        self.assertEqual(nodes["g"].depends["main"], shared)
+        self.assertEqual(nodes["main"].depends["f"], shared)
+        before = digests(nodes)
+        propagate(nodes, {"lib": "2.0"})  # reaches every member
+        after = digests(nodes)
+        self.assertTrue(all(before[n] != after[n] for n in nodes))
+
+    def test_outside_users_of_a_cycle_move_with_it(self):
+        nodes = {n: Dependent(replica="a") for n in ("a", "b", "user")}
+        nodes["a"].depend("b", "")
+        nodes["b"].depend("a", "")
+        nodes["user"].depend("a", "")
+        propagate(nodes)
+        pinned = nodes["user"].depends["a"]
+        self.assertEqual(pinned, nodes["a"].digest)
+        nodes["b"].set_content(content_hash("b changed"))
+        propagate(nodes)
+        self.assertNotEqual(nodes["user"].depends["a"], pinned)
+
+    def test_plan_writes_nothing(self):
+        nodes = self.chain()
+        count = sum(len(n.changes()) for n in nodes.values())
+        planned = plan(nodes, {"lib": "2.0"})
+        self.assertEqual(planned["g"].depends, {"lib": "2.0"})
+        self.assertEqual(sum(len(n.changes()) for n in nodes.values()), count)
+
+    def test_become(self):
+        node = Dependent(replica="a")
+        node.depend_all({"x": "1", "y": "2"})
+        changed = node.become(Spec("c", {"y": "3", "z": "4"}))
+        self.assertEqual(node.depends, {"y": "3", "z": "4"})
+        self.assertEqual(
+            changed,
+            {"x": Drift("1", None), "y": Drift("2", "3"), "z": Drift(None, "4")},
+        )
+        self.assertEqual(node.digest, Spec("c", {"y": "3", "z": "4"}).digest)

@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from conflux.cfdt import Change, OrderKey, ordered, replay, required
+from conflux.change import Change, OrderKey, ordered, replay, required
 
 from .files import Tree, apply_change, render, touched
 from .objects import (

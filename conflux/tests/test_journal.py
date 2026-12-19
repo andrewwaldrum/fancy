@@ -3,7 +3,8 @@
 import shutil
 import unittest
 
-from conflux.cfdt import Change, Versioned, active, cancelled
+from conflux.change import Change, active, cancelled
+from conflux.versioned import Versioned
 from test_vcs_cli import Sandbox
 
 

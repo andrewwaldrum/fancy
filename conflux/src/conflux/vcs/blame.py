@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from conflux.cfdt import Change, OrderKey, ordered
+from conflux.change import Change, OrderKey, ordered
 
 from .files import ID_LENGTH, decode_edit, line_change, live_lines, touched
 from .history import build, change_ids, load_changes, walk

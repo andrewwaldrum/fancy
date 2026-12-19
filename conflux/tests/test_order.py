@@ -4,7 +4,7 @@ import random
 import unittest
 
 from conflux import Value, Versioned
-from conflux.cfdt import Change, clock_order, ordered
+from conflux.change import Change, clock_order, ordered
 
 
 def by_hash(*changes):

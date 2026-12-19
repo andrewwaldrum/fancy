@@ -12,6 +12,7 @@ dynamic = ["version"]
 [project.scripts]
 cit = "conflux.vcs.cli:main"
 ii = "conflux.vcs.ii:main"
+pedigree = "conflux.pedigree.__main__:main"
 
 [tool.setuptools.package-data]
 "conflux.vcs" = ["shell/*"]
