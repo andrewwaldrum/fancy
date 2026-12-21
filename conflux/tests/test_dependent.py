@@ -69,6 +69,14 @@ class DependentTests(unittest.TestCase):
         f.update(current)
         self.assertEqual(f.depends, {"g": "g2", "h": "h1"})
 
+    def test_names_dont_count_only_versions(self):
+        a, b = Dependent(replica="a"), Dependent(replica="a")
+        a.depend("old.place.g", "g1")
+        b.depend("new.place.g", "g1")
+        self.assertEqual(a.digest, b.digest)
+        b.depend("new.place.g", "g2")
+        self.assertNotEqual(a.digest, b.digest)
+
     def test_replicas_merge_pins(self):
         alice, bob = Dependent(replica="alice"), Dependent(replica="bob")
         alice.depend("g", "g1")

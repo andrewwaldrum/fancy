@@ -9,7 +9,8 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from conflux.pedigree import empty, load, observe, pedigrees, save, scan
+from conflux.pedigree import empty, observe, pedigrees, scan
+from conflux.pedigree import store as st
 from conflux.pedigree.cli import main
 from conflux.pedigree.link import UNKNOWN, index, match, needs
 
@@ -172,7 +173,8 @@ class ObserveTests(Fixture):
             {"pkg.core.helper": nodes["pkg.core.helper"].digest},
         )
         self.assertEqual(
-            nodes["pkg.core.alone"].depends, {"python": platform.python_version()}
+            nodes["pkg.core.alone"].depends,
+            {"python": f"python=={platform.python_version()}"},
         )
 
     def test_a_change_moves_everything_that_depends_on_it(self):
@@ -216,13 +218,31 @@ class ObserveTests(Fixture):
         self.assertNotIn("pkg.extra.more", pedigree.nodes)
         self.assertNotIn("pkg.extra.more", pedigree.domains.value)
 
-    def test_save_and_load(self):
+    def test_a_move_moves_nothing_else(self):
         pedigree, _ = self.observed()
-        path = self.root / "ped.json"
-        save(pedigree, path)
-        again = load(path)
-        self.assertEqual(pedigrees(again), pedigrees(pedigree))
-        self.assertEqual(observe(again, self.scanned()), [])
+        before = pedigrees(pedigree)
+        self.edit("pkg/core.py", "def user(y):\n    return helper(y) * 2\n", "")
+        self.edit(
+            "pkg/core.py",
+            "from .base import Base\n",
+            "from .base import Base\nfrom .more import user\n",
+        )
+        self.write(
+            "pkg/more.py",
+            "from .core import helper\n\ndef user(y):\n    return helper(y) * 2\n",
+        )
+        moved = {m.name: m for m in observe(pedigree, self.scanned())}
+        self.assertEqual(moved["pkg.more.user"].was, "pkg.core.user")
+        self.assertEqual(
+            pedigree.nodes["pkg.more.user"].digest, before["pkg.core.user"]
+        )
+        self.assertNotIn("pkg.core.user", moved)  # reported as the move
+        self.assertNotIn("pkg.core.far", moved)  # pins it under its new name
+        self.assertEqual(
+            pedigree.nodes["pkg.core.far"].depends,
+            {"pkg.more.user": before["pkg.core.user"]},
+        )
+        self.assertIn("pkg.core", moved)  # its own code (the import) changed
 
     def test_replicas_agree(self):
         a, _ = self.observed(empty("a"))
@@ -233,6 +253,42 @@ class ObserveTests(Fixture):
         self.assertEqual(node.digest, a.nodes["pkg.core.user"].digest)
 
 
+class StoreTests(Fixture):
+    def test_save_and_load(self):
+        pedigree, pp = empty(), self.root / ".pp"
+        observe(pedigree, self.scanned())
+        st.save(pp, pedigree)
+        again = st.load(pp)
+        self.assertEqual(pedigrees(again), pedigrees(pedigree))
+        self.assertEqual(again.domains.value, pedigree.domains.value)
+        self.assertEqual(observe(again, self.scanned()), [])
+        self.assertEqual(st.digests(pp), pedigrees(pedigree))
+        self.assertEqual(st.load(self.root / "none").nodes, {})
+
+    def test_events_are_appended_and_tags_are_booleans(self):
+        pp = self.root / ".pp"
+        st.add_event(pp, "ab12", st.Event("Tested.Unit", time=1))
+        st.add_event(pp, ["ab12", "cd34"], st.Event("Dev.Good", time=2))
+        self.assertEqual(st.tags(pp, "ab12"), {"Tested.Unit", "Dev.Good"})
+        st.add_event(pp, "ab12", st.Event("Dev.Good", False, time=3))
+        self.assertEqual(st.tags(pp, "ab12"), {"Tested.Unit"})
+        self.assertEqual(len(st.events(pp, "ab12")), 3)
+        self.assertEqual(len(st.event_path(pp, "ab12").read_text().splitlines()), 3)
+        self.assertEqual(st.tags(pp, "cd34"), {"Dev.Good"})
+        with self.assertRaises(st.StoreError):
+            st.add_event(pp, "ab12", st.Event("not a tag"))
+
+    def test_find(self):
+        (self.root / ".git").mkdir()
+        inner = self.root / "pkg"
+        self.assertEqual(st.find(inner), (self.root / ".pp").resolve())
+        (inner / ".pp").mkdir()
+        self.assertEqual(st.find(inner), (inner / ".pp").resolve())
+        custom = {"PEDIGREE_PP": str(self.root / "elsewhere")}
+        self.assertEqual(st.chosen(custom, inner), (self.root / "elsewhere").resolve())
+        self.assertEqual(st.chosen({}, inner), (inner / ".pp").resolve())
+
+
 class CommandTests(Fixture):
     def run_main(self, *args):
         out = io.StringIO()
@@ -240,17 +296,90 @@ class CommandTests(Fixture):
             code = main([str(a) for a in args])
         return code, out.getvalue()
 
-    def test_list_state_and_show(self):
-        pkg, state = self.root / "pkg", self.root / "ped.json"
-        code, out = self.run_main(pkg)
+    def test_list(self):
+        code, out = self.run_main("list", self.root / "pkg")
         self.assertEqual(code, 0)
         self.assertIn("pkg.core.helper", out)
         self.assertIn("core.py:", out)
-        self.run_main(pkg, "--state", state)
-        self.assertEqual(self.run_main(pkg, "--state", state)[1], "unchanged\n")
+
+    def test_record_and_show(self):
+        pkg, pp = self.root / "pkg", self.root / ".pp"
+        self.run_main("record", pkg, "--pp", pp)
+        self.assertEqual(self.run_main("record", pkg, "--pp", pp)[1], "unchanged\n")
         self.edit("pkg/core.py", "x + LIMIT", "x - LIMIT")
-        out = self.run_main(pkg, "--state", state)[1]
+        out = self.run_main("record", pkg, "--pp", pp)[1]
         self.assertRegex(out, r"-> \w+ .*pkg\.core\.helper  \(code\)")
         self.assertRegex(out, r"pkg\.core\.far  \(pkg\.core\.user\)")
-        out = self.run_main(pkg, "--show", "pkg.core.user")[1]
+        out = self.run_main("show", "pkg.core.user", "--pp", pp)[1]
         self.assertRegex(out, r"function .*pkg\.core\.helper")
+        self.assertIn("tags: -", out)
+        self.assertEqual(self.run_main("show", "nope", "--pp", pp)[0], 1)
+
+    def test_tags(self):
+        pkg, pp = self.root / "pkg", self.root / ".pp"
+        self.run_main("record", pkg, "--pp", pp)
+        out = self.run_main(
+            "tag", "Tested.Unit", "pkg.core.far", "--reach", "--pp", pp
+        )[1]
+        self.assertIn("tagged: Tested.Unit", out)
+        found = self.run_main("find", "Tested.Unit", "--pp", pp)[1]
+        names = {line.split()[-1] for line in found.splitlines()}
+        self.assertEqual(
+            names,
+            {"pkg.core.far", "pkg.core.user", "pkg.core.helper", "pkg.core.LIMIT"},
+        )
+        self.run_main("tag", "Dev.Good", self.root / "pkg" / "base.py", "--pp", pp)
+        found = self.run_main("find", "Dev.Good", "--pp", pp)[1]
+        self.assertEqual(
+            {l.split()[-1] for l in found.splitlines()},
+            {
+                "pkg.base",
+                "pkg.base.Base",
+                "pkg.base.Base.__init__",
+                "pkg.base.Base.shared",
+            },
+        )
+        self.run_main("untag", "Tested.Unit", "pkg.core.LIMIT", "--pp", pp)
+        self.assertIn("tags: -", self.run_main("show", "pkg.core.LIMIT", "--pp", pp)[1])
+        # A change moves helper and its users: their tags stay with the old code.
+        self.edit("pkg/core.py", "x + LIMIT", "x - LIMIT")
+        self.run_main("record", pkg, "--pp", pp)
+        found = self.run_main("find", "Tested.Unit", "--pp", pp)[1]
+        self.assertEqual(found, "")
+
+    def test_tag_from_a_scan(self):
+        pp = self.root / ".pp"
+        out = self.run_main("tag", "Dev.Good", "--from", self.root / "pkg", "--pp", pp)[
+            1
+        ]
+        self.assertIn("tagged: Dev.Good", out)
+        self.run_main("record", self.root / "pkg", "--pp", pp)
+        found = self.run_main("find", "Dev.Good", "--pp", pp)[1]
+        self.assertIn("pkg.core.helper", found)
+
+
+class VcsTests(Fixture):
+    def test_init_makes_a_cit_store_and_writes_commit(self):
+        from conflux.vcs import commands as cmd
+        from conflux.vcs.history import log_order
+        from conflux.vcs.repo import head_commit, init_repo, open_repo, work_paths
+
+        project = init_repo(self.root)
+        pp = self.root / ".pp"
+        out = io.StringIO()
+        with redirect_stdout(out):
+            main(["init", "--pp", str(pp)])
+            main(["record", str(self.root / "pkg"), "--pp", str(pp)])
+            main(["tag", "Dev.Good", "--pp", str(pp)])
+        self.assertIn("started", out.getvalue())
+        store = open_repo(pp)
+        self.assertEqual(store.root, pp.resolve())
+        declared = [d for d in cmd.read_domains(project) if d.kind == "store"]
+        self.assertEqual([(d.name, d.path) for d in declared], [("pedigree", ".pp")])
+        commits = log_order(store.objects, head_commit(store))
+        messages = [c.message for _, c in commits]
+        self.assertEqual(len(messages), 3, messages)
+        self.assertTrue(messages[0].startswith("tagged Dev.Good"))
+        self.assertTrue(messages[1].startswith("record"))
+        # The project doesn't carry the store's files.
+        self.assertFalse(any(p.startswith(".pp") for p in work_paths(project)))
