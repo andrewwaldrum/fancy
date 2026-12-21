@@ -12,17 +12,16 @@ Two values, each a conflux Value, so they're versioned and sync:
 
 `observe` takes a fresh scan, records the new versions, re-pins every
 dependent (so a change reaches everything that depends on it, however
-indirectly) and reports what moved and why.
+indirectly) and reports what moved and why. A pedigree hashes the versions
+pinned, not their names, so a definition that only moves keeps its
+pedigree and moves nothing else. `store` saves all this in `.pp`.
 """
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
 
-from conflux.change import change_from_json, change_to_json
 from conflux.dependent import Dependent, Drift, Spec, plan
 from conflux.domains import Domain, Domains
 from conflux.hashing import Hash
@@ -58,6 +57,8 @@ class Moved:
     """Its own code changed."""
     pins: Mapping[str, Drift]
     """What it depends on that changed (or was added, or dropped)."""
+    was: Qualname | None = None
+    """For a new name: the name it had, if it moved here unchanged."""
 
 
 # ===================================================================
@@ -91,12 +92,33 @@ def wanted(
     return specs
 
 
+def without_renames(pins: Mapping[str, Drift]) -> dict[str, Drift]:
+    """Pin changes but those that only renamed a pin: a version dropped
+    under one name and added under another is the same thing, moved."""
+    dropped = {d.pinned for d in pins.values() if d.current is None}
+    added = {d.current for d in pins.values() if d.pinned is None}
+    return {
+        name: d
+        for name, d in pins.items()
+        if not (d.current is None and d.pinned in added)
+        and not (d.pinned is None and d.current in dropped)
+    }
+
+
+def pinned_version(domain: Domain) -> str:
+    """What a dependent pins a package at: its name and release, since
+    pedigrees hash versions without names ("numpy==1.26.4")."""
+    return f"{domain.name}=={domain.value}"
+
+
 def observe(pedigree: Pedigree, scans: Iterable[ModuleScan]) -> list[Moved]:
     """Records a scan: every definition's version, and every pedigree
     recomputed from it. Definitions no longer found are dropped.
 
     Returns:
-        What moved, by name.
+        What moved, by name: pedigrees that changed, new and gone
+        definitions, and definitions that moved to a new name unchanged
+        (`was` says from where; nothing that depends on them moves).
     """
     scans = list(scans)
     idx = index(scans)
@@ -109,21 +131,28 @@ def observe(pedigree: Pedigree, scans: Iterable[ModuleScan]) -> list[Moved]:
     pedigree.domains.remove([n for n in pedigree.domains.value if n not in names])
 
     held = {name: node.spec() for name, node in pedigree.nodes.items()}
-    versions = {name: d.value for name, d in packages.items()}
+    versions = {name: pinned_version(d) for name, d in packages.items()}
     planned = plan(wanted(idx, definitions, held), versions)
 
+    gone = {held[n].digest: n for n in sorted(set(held) - set(planned))}
     moved = []
     for name, spec in sorted(planned.items()):
         before = held.get(name)
-        if before is not None and before.digest == spec.digest:
+        if before == spec:
             continue
         node = pedigree.nodes.setdefault(name, Dependent(replica=pedigree.replica))
-        pins = node.become(spec)
-        content = before is None or before.content != spec.content
-        moved.append(Moved(name, before and before.digest, spec.digest, content, pins))
+        pins = without_renames(node.become(spec))
+        if before is None:
+            was = gone.pop(spec.digest, None)
+            moved.append(Moved(name, None, spec.digest, True, pins, was))
+        elif before.digest != spec.digest:
+            content = before.content != spec.content
+            moved.append(Moved(name, before.digest, spec.digest, content, pins))
+    kept = set(gone.values())
     for name in sorted(set(held) - set(planned)):
         del pedigree.nodes[name]
-        moved.append(Moved(name, held[name].digest, None, True, {}))
+        if name in kept:
+            moved.append(Moved(name, held[name].digest, None, True, {}))
     return moved
 
 
@@ -131,33 +160,14 @@ def pedigrees(pedigree: Pedigree) -> dict[Qualname, Hash]:
     return {name: node.digest for name, node in sorted(pedigree.nodes.items())}
 
 
-# ===================================================================
-# Saving: every change, so the history is kept
-# ===================================================================
-
-
-def save(pedigree: Pedigree, path: Path) -> None:
-    data = {
-        "replica": pedigree.replica,
-        "domains": [change_to_json(c) for c in pedigree.domains.changes()],
-        "nodes": {
-            name: [change_to_json(c) for c in node.changes()]
-            for name, node in sorted(pedigree.nodes.items())
-        },
-    }
-    path.write_text(json.dumps(data, separators=(",", ":")) + "\n")
-
-
-def load(path: Path, replica: str | None = None) -> Pedigree:
-    """A saved pedigree, or an empty one if the file doesn't exist."""
-    if not path.exists():
-        return empty(replica or "local")
-    data = json.loads(path.read_text())
-    replica = replica or data["replica"]
-    pedigree = empty(replica)
-    pedigree.domains.merge(change_from_json(c) for c in data["domains"])
-    for name, changes in data["nodes"].items():
-        node = Dependent(replica=replica)
-        node.merge(change_from_json(c) for c in changes)
-        pedigree.nodes[name] = node
-    return pedigree
+def closure(pedigree: Pedigree, names: Iterable[Qualname]) -> set[Qualname]:
+    """The names and everything they depend on, however indirectly."""
+    found: set[Qualname] = set()
+    pending = [n for n in names if n in pedigree.nodes]
+    while pending:
+        name = pending.pop()
+        if name in found:
+            continue
+        found.add(name)
+        pending.extend(n for n in pedigree.nodes[name].depends if n in pedigree.nodes)
+    return found

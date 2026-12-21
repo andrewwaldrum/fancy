@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# pedigree_log - show what moved in pedigree at each of the last commits.
+#
+#   pedigree_log src            the last 5 commits that touch src
+#   pedigree_log src 20
+#   pedigree_log src/conflux/vcs 3
+
+source "$(dirname "$0")/ez"
+
+function pedigree_log_commit()
+{
+    local _commit="$1"
+    local _path="$2"
+    local _tmp="$3"
+    local _dir
+    mkdir -- "$_tmp/$_commit"
+    _dir="$(ez_export "$_commit" "$_path" "$_tmp/$_commit")" &&
+        ez_pedigree "$_dir" record "$_path" --pp "$_tmp/pp"
+}
+
+function pedigree_log()
+{
+    local _path="$1"
+    local _count="${2:-5}"
+    local _tmp
+    local _commit
+    local _first=1
+    local _status=0
+    if [[ -z "$_path" ]]; then
+        echo "pedigree_log: usage: pedigree_log PATH [COUNT]" >&2
+        return 1
+    fi
+    _tmp="$(mktemp -d)" || return 1
+    for _commit in $(git rev-list --reverse --max-count="$((_count + 1))" HEAD -- "$_path"); do
+        if [[ "$_first" == 1 ]]; then
+            _first=0
+            pedigree_log_commit "$_commit" "$_path" "$_tmp" > /dev/null || _status=1
+            continue
+        fi
+        echo
+        git log -1 --format="== %h %s" "$_commit"
+        pedigree_log_commit "$_commit" "$_path" "$_tmp" || _status=1
+    done
+    rm -rf -- "$_tmp"
+    return "$_status"
+}
+
+pedigree_log "$@" || exit 1

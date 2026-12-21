@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# pedigree_diff - show what moved in pedigree between two revisions, and why.
+#
+#   pedigree_diff src HEAD              the last commit -> the work tree
+#   pedigree_diff src main cfdt         branch main -> branch cfdt
+#   pedigree_diff src HEAD~3 HEAD
+#   pedigree_diff src main | grep conflux.vcs
+
+source "$(dirname "$0")/ez"
+
+function pedigree_diff()
+{
+    local _path="$1"
+    local _old="$2"
+    local _new="$3"
+    local _tmp
+    local _old_dir
+    local _new_dir="."
+    local _status
+    if [[ -z "$_path" || -z "$_old" ]]; then
+        echo "pedigree_diff: usage: pedigree_diff PATH OLD [NEW]" >&2
+        return 1
+    fi
+    _tmp="$(mktemp -d)" || return 1
+    mkdir -- "$_tmp/old" "$_tmp/new"
+    _old_dir="$(ez_export "$_old" "$_path" "$_tmp/old")" &&
+        ez_pedigree "$_old_dir" record "$_path" --pp "$_tmp/pp" > /dev/null &&
+        if [[ -n "$_new" ]]; then
+            _new_dir="$(ez_export "$_new" "$_path" "$_tmp/new")"
+        fi &&
+        ez_pedigree "$_new_dir" record "$_path" --pp "$_tmp/pp"
+    _status=$?
+    rm -rf -- "$_tmp"
+    return "$_status"
+}
+
+pedigree_diff "$@" || exit 1

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# pedigree_unit - run the unit tests; when they all pass, tag the tests and everything they reach Tested.Unit.
+#
+#   pedigree_unit                 record src and tests, run tests
+#   pedigree_unit lib test        other folders: code, then tests
+
+source "$(dirname "$0")/ez"
+
+function pedigree_unit()
+{
+    local _src="${1:-src}"
+    local _tests="${2:-tests}"
+    if [[ ! -d "$_src" || ! -d "$_tests" ]]; then
+        echo "pedigree_unit: no $_src or $_tests folder here" >&2
+        return 1
+    fi
+    ez_pedigree "." record "$_src" "$_tests" > /dev/null &&
+        pytest -q "$_tests" &&
+        ez_pedigree "." tag Tested.Unit "$_tests" --reach --note "pytest $_tests"
+}
+
+pedigree_unit "$@" || exit 1

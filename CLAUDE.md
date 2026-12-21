@@ -2,13 +2,17 @@
 Use clear functional style with simple composable function where possible.  
 
 ## Python:
-Favor dataclasses and type hints where appropriate.  In functions where appropriate have an option to give a list or a single value and creating a list from the value.  favor named types for clarity over primitives.  
-
+- Favor dataclasses and type hints where appropriate. 
+- In functions where appropriate have an option to give a list or a single value and creating a list from the value.  
+- Favor named types for clarity over primitives.  
 
 ## Bash style
 
-Follow these rules for every bash script and function you write. 
-Avoid options where possible.  Favor creating functions that process a single input. 
+- Follow these rules for every bash script and function you write. 
+-  Avoid options where possible.  
+- Favor creating functions that process a single input. 
+- Make tools that do simple things as their own scripts and call those in other scripts.  
+- Where appropriate allow both argumented and piped input.  
 
 ### File layout
 - Start with `#!/usr/bin/env bash`.

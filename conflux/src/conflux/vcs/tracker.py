@@ -45,6 +45,7 @@ from typing import Any
 from . import commands as cmd
 from . import domains as dom
 from . import graph
+from . import stores
 from .history import walk
 from .objects import Commit, Id
 from .repo import (
@@ -246,20 +247,20 @@ def require_store(project: Repo) -> Store:
 
 
 def store_domains(project: Repo) -> list[dom.Domain]:
-    return [
-        d for d in cmd.read_domains(project) if d.kind == "store" and d.path == STORE
-    ]
+    return stores.store_domains(project, STORE)
 
 
 def declare(project: Repo) -> bool:
     """Declares .ii as a store domain, unless it is. Returns whether it
     was added."""
-    if store_domains(project):
-        return False
-    taken = {d.name for d in cmd.read_domains(project)}
-    name = DOMAIN if DOMAIN not in taken else "issue-tracker"
-    cmd.edit_domains(project, lambda ds: dom.add(ds, dom.Domain(name, "store", STORE)))
-    return True
+    return stores.declare(project, STORE, DOMAIN)
+
+
+def setup(root: Path) -> None:
+    """The starting files of a new tracker."""
+    for name, text in STARTING_TEMPLATES.items():
+        write_file(root / TEMPLATES / f"{name}.md", text)
+    write_file(root / ITEMS / ".keep", "")
 
 
 def init_store(project: Repo, *, author: str, time: int) -> tuple[Store, str]:
@@ -269,22 +270,12 @@ def init_store(project: Repo, *, author: str, time: int) -> tuple[Store, str]:
     Raises:
         TrackerError: If there is one already.
     """
-    path = store_path(project)
-    if is_repo_dir(path):
-        raise TrackerError(f"there's a tracker already: {path}")
-    sources = [d.source for d in store_domains(project) if d.source]
-    if sources:
-        cmd.clone((project.root / sources[0]).resolve(), path)
-        how = f"cloned from {sources[0]}"
-    else:
-        repo = init_repo(path)
-        for name, text in STARTING_TEMPLATES.items():
-            write_file(repo.root / TEMPLATES / f"{name}.md", text)
-        write_file(repo.root / ITEMS / ".keep", "")
-        commit_all(repo, "start the tracker", author=author, time=time)
-        how = "started"
-    if declare(project):
-        how += f"; declared in {dom.DOMAINS_FILE} (commit that)"
+    try:
+        _, how = stores.init_store(
+            project, STORE, DOMAIN, setup, author=author, time=time
+        )
+    except stores.StoreError:
+        raise TrackerError(f"there's a tracker already: {store_path(project)}")
     return require_store(project), how
 
 
@@ -293,14 +284,7 @@ def write_file(path: Path, text: str) -> None:
     path.write_text(text)
 
 
-def commit_all(repo: Repo, message: str, *, author: str, time: int) -> Id | None:
-    """Commits everything in the store; None if nothing changed."""
-    with locked(repo):
-        cmd.add(repo, ["."])
-        try:
-            return cmd.commit(repo, message, author=author, time=time)
-        except cmd.NothingToCommit:
-            return None
+commit_all = stores.commit_all
 
 
 def save_edits(store: Store, *, author: str, time: int) -> Id | None:

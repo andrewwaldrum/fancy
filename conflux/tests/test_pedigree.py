@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from conflux.pedigree import empty, load, observe, pedigrees, save, scan
-from conflux.pedigree.__main__ import main
+from conflux.pedigree.cli import main
 from conflux.pedigree.link import UNKNOWN, index, match, needs
 
 PKG = {

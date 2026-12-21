@@ -13,7 +13,8 @@ version it was made against:
     >>> sorted(f.depends)
     ['g', 'numpy']
 
-Its `digest` is the hash of its content and every pin, so it changes when
+Its `digest` is the hash of its content and every pinned version (not the
+names: those are only for finding what to re-pin), so it changes when
 the thing changes or when it is re-pinned to a new version of something
 it uses. That is what makes it reactive: change `g`, and `f`'s pin on it
 is stale; re-pin it, and `f` has a new digest, so whatever uses `f` is
@@ -63,8 +64,11 @@ def source_hash(obj: Any) -> Hash:
 
 
 def digest_of(content: Hash | None, depends: Pins) -> Hash:
-    """A pedigree hash: of content and pins (pins to None are left out)."""
-    pins = {name: pin for name, pin in depends.items() if pin is not None}
+    """A pedigree hash: of the content and the versions pinned, but not the
+    names they're pinned under (pins to None are left out). A thing that
+    moves or is renamed, unchanged, keeps its pedigree, and so does
+    everything that depends on it."""
+    pins = sorted(pin for pin in depends.values() if pin is not None)
     return json_hash({"content": content, "depends": pins})
 
 
@@ -278,7 +282,7 @@ def component_hash(
         return {n: current.get(n, pin) for n, pin in pinned if n not in inside}
 
     return json_hash(
-        {name: digest_of(nodes[name].content, outside(name)) for name in members}
+        sorted(digest_of(nodes[name].content, outside(name)) for name in members)
     )
 
 

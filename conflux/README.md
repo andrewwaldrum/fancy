@@ -31,21 +31,42 @@ pip install -e .           # or install it instead of setting PYTHONPATH
 
 `pedigree` gives every module, class, function, method, and module-level
 value in some Python code a hash that moves when it, or anything it
-depends on, moves, however indirectly:
+depends on, changes, however indirectly; and boolean tags on those hashes
+that hold while nothing under them changes.
 
 ```sh
-pedigree src                     # every definition: hash, file:line, name
-pedigree src --state ped.json    # record; then show only what moved, and why
-pedigree src --show pkg.mod.f    # one definition and each pin it holds
+pedigree list src                      # every definition: hash, file:line, name
+pedigree record src tests              # save into .pp; show what moved, and why
+pedigree show conflux.change.Change    # its pedigree, tags, and pins
+pedigree tag Tested.Unit tests --reach # the tests and everything they reach
+pedigree find Dev.Good                 # what has a tag now
+pedigree init                          # make .pp a cit store
 ```
 
-Each definition's own version is its code as parsed (formatting, comments,
-and docstrings don't count); a package's is its release ("python" for the
-standard library, at the running version). Those versions are `Domains`.
-Each definition is a `Dependent` pinning everything it uses (and, for a
-container, every member) at that thing's pedigree, so its digest is a
-pedigree. Definitions that use each other in a cycle share a component
-hash. It stands apart from `cit` for now.
+- **Versions** (`Domains`): a definition's own version is its code as
+  parsed (formatting, comments, and docstrings don't count); a package's
+  is its release ("python" is the standard library at the running version).
+- **Pedigree** (a `Dependent` per definition): its content plus the
+  pedigree of everything it pins. Pins are hashed by version, not name, so
+  code that only moves keeps its pedigree, moves nothing else, and is
+  reported as `moved from`. Definitions in a cycle share a component hash.
+- **Store**: `.pp` at the project root (or the nearest `.pp`, `--pp DIR`,
+  or `$PEDIGREE_PP`). `pedigree.jsonl` and `domains.jsonl` are the
+  snapshot; `events/<ab>/<hash>.jsonl` is append-only, one event per line
+  ("Tested.Unit" true, by whom, when, a note). Tags are booleans, not
+  levels: the latest event for a tag decides. After `pedigree init`, `.pp`
+  is a cit store like `.ii`: each write is committed there, and `cit serve`
+  syncs it.
+
+Scripts in `scripts/` (git revisions):
+
+```sh
+scripts/pedigree_unit              # record src and tests; pytest; tag Tested.Unit
+scripts/pedigree_good HEAD src     # tag every definition at a revision Dev.Good
+scripts/pedigree_diff src main     # what moved between revisions (or the work tree)
+scripts/pedigree_log src 5         # what moved at each of the last 5 commits
+scripts/pedigree_tree v1.0 src     # every pedigree at a revision
+```
 
 ## cit
 
