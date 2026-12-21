@@ -1,22 +1,28 @@
 """pedigree - a hash for each definition in some Python code that moves
 when it, or anything it depends on, changes.
 
-    pedigree list src                    every definition and its pedigree
+    pedigree list                        every definition here and its pedigree
+    pedigree list src --at main          ... as it is at a revision
+    pedigree diff main                   what moved from main to the work tree
+    pedigree diff HEAD~3 HEAD src        ... between revisions, under src
     pedigree record src tests            save into .pp; show what moved, and why
     pedigree show NAME                   one definition: tags and pins
     pedigree tag Dev.Good                tag every recorded definition
     pedigree tag Tested.Unit tests --reach    tests, and all they depend on
-    pedigree tag Dev.Good --from src     tag what's in src now, recorded or not
+    pedigree tag Dev.Good --at v1.0      tag every definition at a revision
     pedigree untag Dev.Good pkg.mod.f    clear a tag (an event too)
     pedigree find Tested.Unit            the recorded definitions with a tag
+    pedigree workbook > quality.csv      tags as a CSV to edit ...
+    pedigree ingest quality.csv          ... and read back: edits become events
     pedigree init                        make .pp a cit store
     pedigree path                        where the store is
 
-The store is `--pp DIR` if given, else $PEDIGREE_PP if set, else the
-nearest `.pp` at or above here, else `.pp` at the project's root. NAME is a full name or a
+Paths default to here. A revision is read from the nearest repository's
+objects (cit or git) without checking anything out. The store is `--pp
+DIR` if given, else $PEDIGREE_PP if set, else the nearest `.pp` at or
+above here, else `.pp` at the project's root. NAME is a full name or a
 prefix of one ("pkg.mod" is all of the module); to tag, a file or folder
-works too (`tests` is every definition in it).
-"""
+works too (`tests` is every definition in it)."""
 
 from __future__ import annotations
 
@@ -30,7 +36,9 @@ from pathlib import Path
 
 from . import store as st
 from . import vcs
-from .scan import scan
+from . import workbook as wb
+from .scan import scan_tree
+from .trees import TreeError, tree_at
 from .state import Moved, Pedigree, closure, empty, observe
 
 SHORT = 12
@@ -153,15 +161,37 @@ def stamp() -> dict:
     return {"author": getpass.getuser(), "time": int(time.time())}
 
 
-def run_list(args) -> list[str]:
+def scanned(paths: Sequence[Path], at: str | None = None) -> Pedigree:
+    """A fresh pedigree of the paths, in the work tree or at a revision."""
     pedigree = empty()
-    observe(pedigree, scan(args.paths))
-    return all_lines(pedigree)
+    observe(pedigree, scan_tree(tree_at(at, paths or ["."])))
+    return pedigree
+
+
+def run_list(args) -> list[str]:
+    return all_lines(scanned(args.paths, args.at))
+
+
+def revisions_and_paths(words: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Words that exist here are paths; the others are revisions."""
+    paths = [w for w in words if Path(w).exists()]
+    return [w for w in words if w not in paths], paths or ["."]
+
+
+def run_diff(args) -> list[str]:
+    revs, paths = revisions_and_paths([args.old, *args.rest])
+    if len(revs) > 2:
+        raise TreeError(f"at most two revisions, and no such paths: {revs[2:]}")
+    pedigree = scanned(paths, revs[0])
+    new = revs[1] if len(revs) > 1 else None
+    moved = observe(pedigree, scan_tree(tree_at(new, paths)))
+    found = locations(pedigree)
+    return [moved_line(found, m) for m in moved] or ["unchanged"]
 
 
 def run_record(args) -> list[str]:
     pedigree = st.load(args.pp)
-    moved = observe(pedigree, scan(args.paths))
+    moved = observe(pedigree, scan_tree(tree_at(args.at, args.paths or ["."])))
     st.save(args.pp, pedigree)
     vcs.commit(args.pp, f"record {len(moved)} moved", **stamp())
     found = locations(pedigree)
@@ -180,15 +210,15 @@ def run_tag(args, value: bool) -> list[str]:
     """Adds an event for the tag to each chosen definition's pedigree."""
     st.check_tag(args.tag)
     pedigree = st.load(args.pp)
-    if args.source:
-        pedigree = empty()
-        observe(pedigree, scan(args.source))
+    if args.source or args.at:
+        pedigree = scanned(args.source, args.at)
     chosen = select(pedigree, args.names)
     if args.reach:
         chosen = sorted(closure(pedigree, chosen))
     if not chosen:
         raise st.StoreError("nothing to tag (record first, or use --from)")
-    event = st.Event(args.tag, value, note=args.note, **stamp())
+    note = args.note or (f"at {args.at}" if args.at else "")
+    event = st.Event(args.tag, value, note=note, **stamp())
     count = st.add_event(args.pp, [pedigree.nodes[n].digest for n in chosen], event)
     verb = "tagged" if value else "untagged"
     vcs.commit(args.pp, f"{verb} {args.tag}: {count}", **stamp())
@@ -204,6 +234,45 @@ def run_find(args) -> list[str]:
         f"{short(digests[name])}  {where(found, name)}  {name}"
         for name in st.with_tag(args.pp, digests, args.tag)
     ]
+
+
+# TODO: is this in or out?  name not clear.  Suggest generate_workbook
+def run_workbook(args) -> list[str]:
+    """The recorded definitions (or those chosen) and their tags, as CSV."""
+    pedigree = st.load(args.pp)
+    values = pedigree.domains.value
+    kinds = {n: f.get("kind", "") for n, f in values.items()}
+    found = locations(pedigree)
+    wheres = {n: where(found, n) for n in pedigree.nodes}
+    digests = {n: node.digest for n, node in pedigree.nodes.items()}
+    rows = wb.rows_of(args.pp, select(pedigree, args.names), digests, kinds, wheres)
+    text = wb.write(rows)
+    if args.out:
+        args.out.write_text(text)
+        return [f"wrote: {args.out} ({len(rows)} definitions)"]
+    sys.stdout.write(text)
+    return []
+
+
+def run_ingest(args) -> list[str]:
+    """Reads a workbook back: each changed cell becomes an event."""
+    rows = wb.read(args.file.read_text())
+    edits = wb.edits(args.pp, rows)
+    digests = st.digests(args.pp)
+    lines = [
+        f"{'tag' if e.value else 'untag'} {e.tag}  {e.name}  {short(e.pedigree)}"
+        + (f"  ({e.note})" if e.note else "")
+        for e in edits
+    ]
+    old = wb.stale([r for r in rows if r.name in {e.name for e in edits}], digests)
+    if old:
+        lines.append(f"note: {len(old)} of these rows are for older code than recorded")
+    if args.check:
+        return lines or ["no changes"]
+    count = wb.apply(args.pp, edits, **stamp())
+    if count:
+        vcs.commit(args.pp, f"ingest {args.file.name}: {count} events", **stamp())
+    return [*lines, f"ingested: {count} events from {args.file}"]
 
 
 def run_init(args) -> list[str]:
@@ -234,6 +303,7 @@ def parser() -> argparse.ArgumentParser:
         epilog=__doc__.split("\n\n", 1)[1],
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    p.add_argument("-C", metavar="DIR", type=Path, help="run as if started in DIR")
     actions = p.add_subparsers(dest="action", required=True)
 
     def action(name, run, help):
@@ -241,12 +311,19 @@ def parser() -> argparse.ArgumentParser:
         sub.set_defaults(run=run)
         return sub
 
-    paths = {"nargs": "+", "type": Path, "help": "Python files or folders"}
-    action("list", run_list, "every definition and its pedigree").add_argument(
-        "paths", **paths
-    )
-    action("record", run_record, "save into the store; show what moved").add_argument(
-        "paths", **paths
+    paths = {"nargs": "*", "type": Path, "help": "Python files or folders (.)"}
+    at = {"metavar": "REV", "help": "as at a revision, read from the repository"}
+    for name, run, help in (
+        ("list", run_list, "every definition and its pedigree"),
+        ("record", run_record, "save into the store; show what moved"),
+    ):
+        sub = action(name, run, help)
+        sub.add_argument("paths", **paths)
+        sub.add_argument("--at", **at)
+    sub = action("diff", run_diff, "what moved between revisions")
+    sub.add_argument("old", help="a revision")
+    sub.add_argument(
+        "rest", nargs="*", help="another revision (default: the work tree); paths"
     )
     action("show", run_show, "one definition: tags and pins").add_argument(
         "name", help="a name, or the start of a pedigree"
@@ -264,24 +341,40 @@ def parser() -> argparse.ArgumentParser:
             type=Path,
             help="choose from a scan of these paths, not the recorded state",
         )
+        sub.add_argument("--at", help="choose from a scan at a revision", **{})
         sub.add_argument(
             "--reach", action="store_true", help="and everything they depend on"
         )
         sub.add_argument("--note", default="", help="kept with the event")
     action("find", run_find, "recorded definitions with a tag").add_argument("tag")
+    # TODO: consider adding a "generate_workbook" command here
+    sub = action("workbook", run_workbook, "tags as CSV, to edit and ingest")
+    sub.add_argument("names", nargs="*", help="names, prefixes, or paths (all)")
+    sub.add_argument("--out", type=Path, help="write here, not to stdout")
+    sub = action("ingest", run_ingest, "read an edited workbook back")
+    sub.add_argument("file", type=Path)
+    sub.add_argument("--check", action="store_true", help="show, don't apply")
+    # TODO:  why run_ everything? suggest pedigree_init.
     action("init", run_init, "make the store a cit store")
+    # TODO run_path is bad.  pedigree_path or get_pedigree_path, or pedigree_get_path
     action("path", run_path, "where the store is")
     return p
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    args.pp = args.pp or st.chosen(os.environ, Path.cwd())
+    # TODO Started what?  pd_initial_path? I have ahdh, i need you to not have adhd.  name stuff with a little specificity.  its software not bullet points.
+    started = Path.cwd()
     try:
+        if args.C:
+            os.chdir(args.C)
+        args.pp = args.pp or st.chosen(os.environ, Path.cwd())
         lines = args.run(args)
-    except (OSError, SyntaxError, st.StoreError) as error:
+    except (OSError, SyntaxError, st.StoreError, TreeError) as error:
         print(f"pedigree: {error}", file=sys.stderr)
         return 1
+    finally:
+        os.chdir(started)
     if lines:
         print("\n".join(lines))
     return 0

@@ -25,9 +25,11 @@ import builtins
 import copy
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from conflux.hashing import Hash, content_hash
+
+from .trees import Tree, work_tree
 
 Qualname = str
 """A definition's dotted name: "conflux.change.Change.digest"."""
@@ -36,7 +38,6 @@ Kind = str
 """module, class, function, method, or value."""
 
 BUILTINS = frozenset(dir(builtins))
-SKIPPED_DIRS = frozenset({"__pycache__", "build", "dist", "node_modules"})
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,7 @@ class Source:
     """One Python file and the module name it's imported as."""
 
     module: Qualname
-    path: Path
+    path: PurePath
     package: bool
     """It's an `__init__.py`: relative imports start from it, not beside it."""
 
@@ -60,7 +61,7 @@ class Definition:
     refs: frozenset[str]
     """The dotted names it uses, with imports resolved; not yet matched."""
     members: tuple[Qualname, ...]
-    path: Path
+    path: PurePath
     line: int
     bases: tuple[str, ...] = ()
     """For a class: its base classes, as dotted names."""
@@ -75,42 +76,6 @@ class ModuleScan:
     definitions: tuple[Definition, ...]
     aliases: Mapping[str, str]
     stars: tuple[Qualname, ...]
-
-
-# ===================================================================
-# Finding sources
-# ===================================================================
-
-
-def module_name(path: Path) -> Qualname:
-    """The name a file is imported as: its stem, under every enclosing
-    folder that is a package (has an `__init__.py`)."""
-    parts = [] if path.name == "__init__.py" else [path.stem]
-    folder = path.parent
-    while (folder / "__init__.py").exists():
-        parts.insert(0, folder.name)
-        folder = folder.parent
-    return ".".join(parts) or path.parent.name
-
-
-def python_files(path: Path) -> list[Path]:
-    if path.is_file():
-        return [path]
-    return sorted(
-        f
-        for f in path.rglob("*.py")
-        if not any(p.startswith(".") or p in SKIPPED_DIRS for p in f.parts[:-1])
-    )
-
-
-def sources(paths: Path | str | Iterable[Path | str]) -> list[Source]:
-    """Every Python file under one path or several (files or folders)."""
-    paths = [paths] if isinstance(paths, (str, Path)) else paths
-    found = {f.resolve(): f for p in paths for f in python_files(Path(p))}
-    return [
-        Source(module_name(f.resolve()), f, f.name == "__init__.py")
-        for f in found.values()
-    ]
 
 
 # ===================================================================
@@ -439,13 +404,26 @@ def scan_module(source: Source, text: str | None = None) -> ModuleScan:
     Raises:
         SyntaxError: If it doesn't parse.
     """
-    text = source.path.read_text() if text is None else text
+    text = Path(source.path).read_text() if text is None else text
     tree = ast.parse(text, filename=str(source.path))
     definitions = tuple(define(source, tree, source.module, "module", None))
     found = walk(source, tree.body, {id(s) for s in tree.body if isinstance(s, DEFS)})
     return ModuleScan(source.module, definitions, found.aliases, tuple(found.stars))
 
 
-def scan(paths: Path | str | Iterable[Path | str]) -> list[ModuleScan]:
-    """Every module under one path or several."""
-    return [scan_module(s) for s in sources(paths)]
+def sources(tree: Tree) -> list[Source]:
+    """A Source for each file in a tree."""
+    return [
+        Source(tree.module_of(path), path, path.name == "__init__.py")
+        for path in sorted(tree.files)
+    ]
+
+
+def scan_tree(tree: Tree) -> list[ModuleScan]:
+    """Every module in a tree (see `trees`)."""
+    return [scan_module(s, tree.files[s.path]) for s in sources(tree)]
+
+
+def scan(paths: str | PurePath | Iterable[str | PurePath] = ".") -> list[ModuleScan]:
+    """Every module under one path or several in the work tree."""
+    return scan_tree(work_tree(paths))

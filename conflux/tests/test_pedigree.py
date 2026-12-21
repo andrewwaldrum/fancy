@@ -11,6 +11,8 @@ from pathlib import Path
 
 from conflux.pedigree import empty, observe, pedigrees, scan
 from conflux.pedigree import store as st
+from conflux.pedigree import workbook as wb
+from conflux.pedigree.scan import scan_tree
 from conflux.pedigree.cli import main
 from conflux.pedigree.link import UNKNOWN, index, match, needs
 
@@ -383,3 +385,216 @@ class VcsTests(Fixture):
         self.assertTrue(messages[1].startswith("record"))
         # The project doesn't carry the store's files.
         self.assertFalse(any(p.startswith(".pp") for p in work_paths(project)))
+
+
+def run_quiet(*args, cwd):
+    import subprocess
+
+    return subprocess.run(args, cwd=cwd, capture_output=True, check=True, text=True)
+
+
+class TreeTests(Fixture):
+    def test_a_git_revision_scans_like_its_checkout(self):
+        from conflux.pedigree.trees import git_tree, work_tree
+
+        try:
+            run_quiet("git", "init", "-q", cwd=self.root)
+        except (OSError, Exception):
+            self.skipTest("no git")
+        run_quiet("git", "add", "-A", cwd=self.root)
+        run_quiet(
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "c",
+            cwd=self.root,
+        )
+        self.edit("pkg/core.py", "x + LIMIT", "x - LIMIT")  # after the commit
+        at_commit = empty()
+        observe(at_commit, scan_tree(git_tree("HEAD", ["pkg"], self.root)))
+        now = empty()
+        observe(now, scan_tree(work_tree(self.root / "pkg")))
+        self.assertEqual(set(at_commit.nodes), set(now.nodes))
+        self.assertNotEqual(
+            at_commit.nodes["pkg.core.helper"].digest,
+            now.nodes["pkg.core.helper"].digest,
+        )
+        self.assertEqual(
+            at_commit.nodes["pkg.base.Base"].digest, now.nodes["pkg.base.Base"].digest
+        )
+
+    def test_a_cit_revision_is_read_from_objects(self):
+        from conflux.pedigree.trees import tree_at
+        from conflux.vcs import commands as cmd
+        from conflux.vcs.repo import init_repo
+
+        repo = init_repo(self.root)
+        cmd.add(repo, ["."])
+        cmd.commit(repo, "c", author="t", time=1)
+        self.edit("pkg/core.py", "x + LIMIT", "x - LIMIT")
+        tree = tree_at("HEAD", ["pkg"], self.root)
+        self.assertIn("x + LIMIT", tree.files[Path("pkg/core.py")])
+        self.assertEqual(tree.module_of(Path("pkg/core.py")), "pkg.core")
+        self.assertEqual(tree.module_of(Path("pkg/__init__.py")), "pkg")
+
+
+class DiffAndWorkbookTests(Fixture):
+    def run_main(self, *args):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(["-C", str(self.root), *map(str, args)])
+        return code, out.getvalue()
+
+    def commit(self):
+        from conflux.vcs import commands as cmd
+        from conflux.vcs.repo import init_repo, is_repo_dir, open_repo
+
+        repo = open_repo(self.root) if is_repo_dir(self.root) else init_repo(self.root)
+        cmd.add(repo, ["pkg"])
+        return cmd.commit(repo, "c", author="t", time=1)
+
+    def test_diff(self):
+        self.commit()
+        self.assertEqual(self.run_main("diff", "HEAD")[1], "unchanged\n")
+        self.edit("pkg/core.py", "x + LIMIT", "x - LIMIT")
+        out = self.run_main("diff", "HEAD", "pkg")[1]
+        self.assertIn("pkg.core.helper  (code)", out)
+        self.commit()
+        self.assertEqual(self.run_main("diff", "HEAD~1", "HEAD")[1], out)
+        self.assertEqual(self.run_main("diff", "nope")[0], 1)
+
+    def test_workbook_round_trip(self):
+        pp = self.root / ".pp"
+        self.run_main("record", "pkg", "--pp", pp)
+        self.run_main("tag", "Tested.Unit", "pkg.core.helper", "--pp", pp)
+        book = self.root / "quality.csv"
+        self.run_main("workbook", "pkg.core", "--out", book, "--pp", pp)
+        rows = wb.read(book.read_text())
+        self.assertEqual(rows[0].name, "pkg.core")
+        helper = next(r for r in rows if r.name == "pkg.core.helper")
+        self.assertEqual(helper.tags, {"Dev.Good": None, "Tested.Unit": True})
+        # Unedited, nothing changes.
+        self.assertEqual(
+            self.run_main("ingest", book, "--pp", pp)[1].splitlines()[-1],
+            f"ingested: 0 events from {book}",
+        )
+        # Edit: set Dev.Good on helper, clear Tested.Unit, add a new tag.
+        text = book.read_text().splitlines()
+        text[0] += ",Review.Done"
+        for i, line in enumerate(text[1:], 1):
+            if line.startswith("pkg.core.helper,"):
+                cells = line.split(",")
+                cells[4], cells[5], cells[6] = "looked at it", "1", "0"
+                text[i] = ",".join(cells) + ",yes"
+            else:
+                text[i] = line + ","
+        book.write_text("\n".join(text) + "\n")
+        out = self.run_main("ingest", book, "--check", "--pp", pp)[1]
+        self.assertIn("tag Dev.Good  pkg.core.helper", out)
+        self.assertIn("untag Tested.Unit  pkg.core.helper", out)
+        self.assertIn("tag Review.Done  pkg.core.helper", out)
+        self.assertEqual(st.tags(pp, helper.pedigree), {"Tested.Unit"})  # --check
+        self.run_main("ingest", book, "--pp", pp)
+        self.assertEqual(st.tags(pp, helper.pedigree), {"Dev.Good", "Review.Done"})
+        self.assertEqual(st.events(pp, helper.pedigree)[-1].note, "looked at it")
+        self.assertIn(
+            "ingested: 0 events", self.run_main("ingest", book, "--pp", pp)[1]
+        )
+
+    def test_a_bad_workbook_is_refused(self):
+        book = self.root / "bad.csv"
+        book.write_text("name,pedigree,Dev.Good\npkg.x,abc,1\n")
+        with self.assertRaises(st.StoreError):
+            wb.read(book.read_text())
+        good = "a" * 64
+        book.write_text(f"name,pedigree,not a tag\npkg.x,{good},1\n")
+        with self.assertRaises(st.StoreError):
+            wb.read(book.read_text())
+        book.write_text(f"name,pedigree,Dev.Good\npkg.x,{good},maybe\n")
+        with self.assertRaises(st.StoreError):
+            wb.read(book.read_text())
+
+
+class PytestPluginTests(Fixture):
+    def run_pytest(self, *args):
+        import os
+        import subprocess
+        import sys
+
+        src = str(Path(__file__).resolve().parents[1] / "src")
+        env = {
+            **os.environ,
+            "PYTHONPATH": src,
+            "PEDIGREE_PP": str(self.root / ".pp"),
+            "PYTHONDONTWRITEBYTECODE": "1",  # edits within a second must show
+        }
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "conflux.pedigree.pytest_plugin",
+                "--pedigree",
+                "-p",
+                "no:cacheprovider",
+                *args,
+            ],
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_each_test_tags_what_it_reaches(self):
+        self.write("pytest.ini", "[pytest]\npedigree_paths = pkg tests\n")
+        self.write(
+            "tests/test_pkg.py",
+            """
+            from pkg.core import far, alone
+            from pkg.base import Base
+
+            def test_far():
+                assert far(1) == 8
+
+            def test_alone_fails():
+                assert alone() == "wrong"
+
+            class TestBase:
+                def test_shared(self):
+                    assert Base().shared() == 2
+        """,
+        )
+        done = self.run_pytest()
+        self.assertIn("1 failed, 2 passed", done.stdout)
+        self.assertIn("Tested.Unit: set on", done.stdout)
+        pp = self.root / ".pp"
+        digests = st.digests(pp)
+        tagged = {n for n, d in digests.items() if "Tested.Unit" in st.tags(pp, d)}
+        self.assertTrue(
+            {
+                "test_pkg.test_far",
+                "pkg.core.far",
+                "pkg.core.user",
+                "pkg.core.helper",
+                "test_pkg.TestBase.test_shared",
+                "pkg.base.Base.shared",
+            }
+            <= tagged,
+            tagged,
+        )
+        self.assertNotIn("pkg.core.alone", tagged)  # its test failed
+        cleared = st.tags_of(st.events(pp, digests["pkg.core.alone"]))
+        self.assertEqual(cleared, {"Tested.Unit": False})
+        self.assertNotIn("pkg.core.odd", tagged)  # nothing reaches it
+        # Fix it: a -k run tags only what it ran.
+        self.edit("tests/test_pkg.py", '== "wrong"', "!= 'wrong'")
+        done = self.run_pytest("-k", "alone")
+        self.assertIn("1 passed", done.stdout)
+        digests = st.digests(pp)
+        self.assertIn("Tested.Unit", st.tags(pp, digests["pkg.core.alone"]))

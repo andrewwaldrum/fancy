@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+
+
+function _echo_info()
+{
+    local _verb=$1
+    shift
+    local _message="$*" 
+    local _color='' 
+    local _reset=''
+    if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
+        _b_cyan=$'\033[1;36m'
+        _yellow=$'\033[1;33m'
+
+        _green=$'\033[1;32m'
+        _reset=$'\033[0m'
+    fi
+    printf '%s[%s%s%s]%s %s\n' "$_yellow" "$_green" "$_verb" "$_yellow" "$_reset" "${_message}"
+}
+
+_echo_info "$@"

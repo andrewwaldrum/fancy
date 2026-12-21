@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# pedigree_tree - print each definition's pedigree as it was at a revision.
+# pedigree_tree - print each definition's pedigree as it is at a revision.
 #
-#   pedigree_tree main src
+#   pedigree_tree main
 #   pedigree_tree HEAD~3 src/conflux/vcs
 #   pedigree_tree v1.0 src | grep conflux.change
 
@@ -10,20 +10,12 @@ source "$(dirname "$0")/ez"
 function pedigree_tree()
 {
     local _rev="$1"
-    local _path="$2"
-    local _tmp
-    local _dir
-    local _status
-    if [[ -z "$_rev" || -z "$_path" ]]; then
-        echo "pedigree_tree: usage: pedigree_tree REVISION PATH" >&2
+    if [[ -z "$_rev" ]]; then
+        echo "pedigree_tree: usage: pedigree_tree REVISION [PATH...]" >&2
         return 1
     fi
-    _tmp="$(mktemp -d)" || return 1
-    _dir="$(ez_export "$_rev" "$_path" "$_tmp")" &&
-        ez_pedigree "$_dir" list "$_path"
-    _status=$?
-    rm -rf -- "$_tmp"
-    return "$_status"
+    shift
+    ez_pedigree list --at "$_rev" "$@"
 }
 
 pedigree_tree "$@" || exit 1

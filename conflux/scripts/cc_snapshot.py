@@ -8,7 +8,8 @@ Usage:
     python3.12 scripts/cc_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
 
 `--source` defaults to the git repository holding the current directory,
-`--dest` to `cc-copy` inside it.
+`--dest` to `cc-copy` inside it. If the destination exists (an earlier
+snapshot), it is deleted after a 5 second countdown; Ctrl-C keeps it.
 """
 
 from __future__ import annotations
@@ -21,8 +22,13 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
+from collections.abc import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+COUNTDOWN = 5
+"""Seconds to wait before deleting an earlier snapshot."""
 
 from conflux.vcs import commands as cc  # noqa: E402
 from conflux.vcs import journal as jr  # noqa: E402
@@ -50,6 +56,7 @@ def git_root(start: Path) -> Path:
     return Path(out.stdout.strip())
 
 
+# TODO: make a git iteraction submodule and us that.
 def git_files(source: Path) -> list[RelPath]:
     """Files git tracks or would track in `source`, relative to it."""
     out = subprocess.run(
@@ -93,6 +100,41 @@ def plan(source: Path, dest: Path) -> Snapshot:
     return Snapshot(source, dest, selected(source, dest, git_files(source)))
 
 
+# TODO what exactly is deletable?  clarify the purpose and constraints of this function.
+def check_deletable(dest: Path, source: Path) -> None:
+    """
+    #
+    Raises:
+        RepoError: If deleting `dest` would delete the source, or a folder
+            holding it, or the home folder.
+    """
+    if dest == source or inside(source, dest) or dest in (Path.home(), Path("/")):
+        raise RepoError(f"won't delete {dest}: it holds {source}")
+
+
+def clear(
+    dest: Path,
+    source: Path,
+    seconds: int = COUNTDOWN,
+    out: TextIO = sys.stdout,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Deletes an old snapshot after a countdown; Ctrl-C keeps it.
+
+    Raises:
+        RepoError: If it isn't safe to delete (see `check_deletable`).
+        KeyboardInterrupt: If it's interrupted; nothing is deleted then.
+    """
+    check_deletable(dest, source)
+    print(f"{dest} exists: deleting it in {seconds}s (Ctrl-C keeps it)", file=out)
+    for left in range(seconds, 0, -1):
+        print(f"  {left}...", file=out, flush=True)
+        sleep(1)
+    shutil.rmtree(dest)
+    print(f"deleted: {dest}", file=out)
+
+
+# . TODO HORRIBLE NAME!  rethink the naming.
 def make(snapshot: Snapshot, message: str, author: str) -> tuple[Repo, str | None]:
     """Copies the files, initializes cc there, and commits them all.
     Returns the repository and the commit id (None if there were no files)."""
@@ -127,10 +169,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     dest = (source / args.dest).resolve()
     try:
+        if dest.exists():
+            clear(dest, source)
         snapshot = plan(source, dest)
         repo, commit = make(snapshot, args.message, getpass.getuser())
     except RepoError as error:
         print(f"cc_snapshot: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print(f"\ncc_snapshot: kept {dest}", file=sys.stderr)
         return 1
     print(f"copied {len(snapshot.files)} files from {source} to {dest}")
     print(f"cc repository {repo.dir}" + (f", commit {commit[:12]}" if commit else ""))

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pedigree_good - tag every definition as it is at a revision Dev.Good.
 #
-#   pedigree_good HEAD src
+#   pedigree_good HEAD
 #   pedigree_good main src tests
 #   pedigree_good v1.0 src
 
@@ -10,28 +10,12 @@ source "$(dirname "$0")/ez"
 function pedigree_good()
 {
     local _rev="$1"
-    shift
-    local _tmp
-    local _dir
-    local _pp
-    local _path
-    local _status=0
-    if [[ -z "$_rev" || "$#" == 0 ]]; then
-        echo "pedigree_good: usage: pedigree_good REVISION PATH..." >&2
+    if [[ -z "$_rev" ]]; then
+        echo "pedigree_good: usage: pedigree_good REVISION [PATH...]" >&2
         return 1
     fi
-    _pp="$(ez_pedigree "." path)" || return 1
-    _tmp="$(mktemp -d)" || return 1
-    for _path in "$@"; do
-        _dir="$(ez_export "$_rev" "$_path" "$_tmp")" || _status=1
-    done
-    if [[ "$_status" == 0 ]]; then
-        ez_pedigree "$_dir" tag Dev.Good --from "$@" --pp "$_pp" \
-            --note "revision $(git rev-parse --short "$_rev")"
-        _status=$?
-    fi
-    rm -rf -- "$_tmp"
-    return "$_status"
+    shift
+    ez_pedigree tag Dev.Good --at "$_rev" --from "${@:-.}"
 }
 
 pedigree_good "$@" || exit 1

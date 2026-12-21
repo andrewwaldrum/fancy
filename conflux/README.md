@@ -35,13 +35,22 @@ depends on, changes, however indirectly; and boolean tags on those hashes
 that hold while nothing under them changes.
 
 ```sh
-pedigree list src                      # every definition: hash, file:line, name
-pedigree record src tests              # save into .pp; show what moved, and why
+pedigree list                          # every definition here: hash, file:line, name
+pedigree diff main                     # what moved from main to the work tree, and why
+pedigree diff HEAD~3 HEAD src          # between revisions (git or cit), under src
+pedigree record src tests              # save into .pp; show what moved
 pedigree show conflux.change.Change    # its pedigree, tags, and pins
-pedigree tag Tested.Unit tests --reach # the tests and everything they reach
+pedigree tag Dev.Good --at v1.0        # everything as it was at a revision
 pedigree find Dev.Good                 # what has a tag now
+pedigree workbook --out quality.csv    # tags as CSV: edit it in a spreadsheet ...
+pedigree ingest quality.csv            # ... then read it back: changed cells become events
 pedigree init                          # make .pp a cit store
+pytest -p conflux.pedigree.pytest_plugin --pedigree    # tag Tested.Unit per test
 ```
+
+Revisions are read from the nearest repository's objects (git's
+`ls-tree`/`cat-file`, or cit's commits, instances, and blobs); nothing is
+checked out.
 
 - **Versions** (`Domains`): a definition's own version is its code as
   parsed (formatting, comments, and docstrings don't count); a package's
@@ -58,13 +67,26 @@ pedigree init                          # make .pp a cit store
   is a cit store like `.ii`: each write is committed there, and `cit serve`
   syncs it.
 
-Scripts in `scripts/` (git revisions):
+- **Tested.Unit, per test**: with the pytest plugin, each passing test
+  tags itself and everything it reaches; each failing one clears the tag on
+  all it reaches (a definition under both is cleared). A `-k` run changes
+  only what it ran. It records the `pedigree_paths` ini option (default:
+  the folder pytest runs from) first, so tags land on the code as tested.
+- **Workbooks**: `pedigree workbook` writes one row per definition (name,
+  kind, where, pedigree, note) and one column per tag: 1 set, 0 cleared,
+  blank never set. Edit cells, add a tag column, fill in notes; `pedigree
+  ingest` turns each changed cell into an event on that row's pedigree,
+  the code as it was when written (`--check` shows them first). Blank
+  cells change nothing.
+
+Scripts in `scripts/`:
 
 ```sh
-scripts/pedigree_unit              # record src and tests; pytest; tag Tested.Unit
+scripts/example_workflow           # a tour: snapshot, pedigree, change, branch, merge
+scripts/pedigree_unit -k sync      # pytest with the plugin: Tested.Unit per test
 scripts/pedigree_good HEAD src     # tag every definition at a revision Dev.Good
-scripts/pedigree_diff src main     # what moved between revisions (or the work tree)
-scripts/pedigree_log src 5         # what moved at each of the last 5 commits
+scripts/pedigree_diff main         # what moved between revisions (or the work tree)
+scripts/pedigree_log 5 src         # what moved at each of the last 5 git commits
 scripts/pedigree_tree v1.0 src     # every pedigree at a revision
 ```
 

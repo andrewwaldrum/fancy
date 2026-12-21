@@ -5,43 +5,18 @@
 
 EZ_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src" && pwd)"
 
-function ez_pedigree()
+function ez_python()
 {
-    local _dir="$1"
-    shift
-    if [[ -z "$_dir" ]]; then
-        echo "ez: no folder given" >&2
-        return 1
-    fi
-    (
-        cd "$_dir" &&
-            PYTHONPATH="$EZ_SRC" python3.12 -c \
-                'import sys; from conflux.pedigree.cli import main; sys.exit(main())' "$@"
-    )
+    PYTHONPATH="$EZ_SRC${PYTHONPATH:+:$PYTHONPATH}" python3.12 "$@"
 }
 
-function ez_export()
+function ez_pedigree()
 {
-    local _rev="$1"
-    local _path="$2"
-    local _into="$3"
-    local _top
-    local _prefix
-    local _spec
-    if [[ -z "$_rev" || -z "$_path" || -z "$_into" ]]; then
-        echo "ez: export needs a revision, a path, and a folder" >&2
-        return 1
-    fi
-    _top="$(git rev-parse --show-toplevel)" || return 1
-    _prefix="$(git rev-parse --show-prefix)" || return 1
-    _spec="${_prefix}${_path#./}"
-    if [[ "$_path" == "." ]]; then
-        _spec="${_prefix%/}"
-    fi
-    git -C "$_top" archive "$_rev" -- "${_spec:-.}" | tar -x -C "$_into" || return 1
-    if [[ ! -e "$_into/$_prefix$_path" ]]; then
-        echo "ez: $_path isn't in $_rev" >&2
-        return 1
-    fi
-    echo "$_into/$_prefix"
+    # TODO: I HATE THIS.  the function is a convenience, not a way to hide code in a string.  make pedigree called like ez_cit.  
+    ez_python -c 'import sys; from conflux.pedigree.cli import main; sys.exit(main())' "$@"
+}
+
+function ez_cit()
+{
+    ez_python -m conflux.vcs "$@"
 }

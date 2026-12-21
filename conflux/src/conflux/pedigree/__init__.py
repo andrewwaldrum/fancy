@@ -3,6 +3,8 @@ in some Python code, which changes when it or anything it depends on
 changes, however indirectly; and tags on those hashes ("Tested.Unit",
 "Dev.Good") that hold while the code and all it depends on are unchanged.
 
+    trees   the files to scan, as data: the work tree, or a revision read
+            from git's or cit's objects without checking it out.
     scan    source -> definitions: each one's content hash (its own code,
             as parsed) and the dotted names it uses.
     link    those names -> definitions across modules, or external
@@ -15,6 +17,6 @@ changes, however indirectly; and tags on those hashes ("Tested.Unit",
 """
 
 from .link import Index, Needs, external, index, match, needs
-from .scan import Definition, ModuleScan, Source, scan, scan_module, sources
+from .scan import Definition, ModuleScan, Source, scan, scan_module, scan_tree
 from .state import Moved, Pedigree, closure, empty, observe, pedigrees
 from .store import Event, add_event, events, find, load, save, tags
