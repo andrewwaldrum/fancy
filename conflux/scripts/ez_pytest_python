@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# ez - shared helpers for the scripts in this folder.
+#
+
+EZ_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src" && pwd)"
+EZ_PYTHON="${EZ_PYTHON:-python3.12}"
+
+function _ez_pytest_python()
+{
+    local _pytest="$(command -v pytest)" || {
+        echo "ez: pytest isn't installed" >&2
+        return 1
+    }
+    # Extract the shebang line from the pytest executable to determine which Python interpreter it uses
+    sed -n '1s/^#! *//p' "$_pytest"
+}
+_ez_pytest_python $@

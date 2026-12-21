@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# ez - shared helpers for the scripts in this folder.
+#
+#   source "$(dirname "$0")/ez"
+
+EZ_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src" && pwd)"
+EZ_PYTHON="${EZ_PYTHON:-python3.12}"
+
+# Wrapper for invoking Python with the appropriate PYTHONPATH and interpreter.
+function _ez_python()
+{
+    PYTHONPATH="$EZ_SRC${PYTHONPATH:+:$PYTHONPATH}" "$EZ_PYTHON" "$@"
+}
+
+_ez_python $@

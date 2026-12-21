@@ -1,5 +1,6 @@
 
 export PYTHONPATH=$(pwd)/src:$PYTHONPATH
+export PATH=$(pwd)/scripts:$PATH
 
 alias python="python3.12"
 

@@ -3,7 +3,9 @@
     .pp/pedigree.jsonl            one line per definition: its name,
                                   pedigree, content hash, and pins
     .pp/domains.jsonl             every thing's own version, one domain
-                                  per line (as conflux.domains writes them)
+                                  per line (as conflux.domains writes them);
+                                  files are relative to the folder holding
+                                  .pp, so it reads the same from anywhere
     .pp/events/<ab>/<hash>.jsonl  what happened to a pedigree: one event
                                   per line, only ever appended
 
@@ -24,9 +26,10 @@ that moves unchanged keeps them.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from conflux import domains as dom
@@ -105,7 +108,39 @@ def save(pp: Path, pedigree: Pedigree) -> None:
     pp.mkdir(parents=True, exist_ok=True)
     lines = [node_line(n, node) for n, node in sorted(pedigree.nodes.items())]
     (pp / STATE).write_text("".join(f"{line}\n" for line in lines))
-    (pp / VERSIONS).write_text(dom.dump(pedigree.domains.declared()))
+    root = pp.resolve().parent
+    declared = [
+        moved_source(d, lambda f: to_root(f, root)) for d in pedigree.domains.declared()
+    ]
+    (pp / VERSIONS).write_text(dom.dump(declared))
+
+
+def located(domain: dom.Domain) -> bool:
+    """Its source is a file and line ("src/pkg/mod.py:12")."""
+    path, _, line = (domain.source or "").rpartition(":")
+    return bool(path) and line.isdigit() and domain.kind != "external"
+
+
+def moved_source(domain: dom.Domain, move) -> dom.Domain:
+    """The domain with its source file passed through `move`."""
+    if not located(domain):
+        return domain
+    path, _, line = domain.source.rpartition(":")
+    return replace(domain, source=f"{move(path)}:{line}")
+
+
+def to_root(path: str, root: Path) -> str:
+    """A path relative to here, as saved: relative to the project root."""
+    return Path(os.path.relpath(Path(path).resolve(), root)).as_posix()
+
+
+def from_root(path: str, root: Path) -> str:
+    """A saved path, relative to here again if it's under here, else
+    absolute."""
+    full = (root / path).resolve()
+    if full.is_relative_to(Path.cwd()):
+        return full.relative_to(Path.cwd()).as_posix()
+    return full.as_posix()
 
 
 def load(pp: Path, replica: str = "local") -> Pedigree:
@@ -117,7 +152,10 @@ def load(pp: Path, replica: str = "local") -> Pedigree:
     pedigree = empty(replica)
     try:
         if (pp / VERSIONS).is_file():
-            pedigree.domains.declare(dom.parse((pp / VERSIONS).read_text(), VERSIONS))
+            root = pp.resolve().parent
+            saved = dom.parse((pp / VERSIONS).read_text(), VERSIONS)
+            here = [moved_source(d, lambda f: from_root(f, root)) for d in saved]
+            pedigree.domains.declare(here)
         for line in read_lines(pp / STATE):
             fields = json.loads(line)
             node = Dependent(replica=replica)

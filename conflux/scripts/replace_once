@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# replace_once - replace the first occurrence of some text in a file, exactly as written.
+#
+#   replace_once src/app.py 'old text' 'new text'
+#   replace_once notes.md 'TODO' 'DONE'
+
+function replace_once()
+{
+    local _file="$1"
+    local _old="$2"
+    local _new="$3"
+    local _text
+    if [[ -z "$_file" || -z "$_old" ]]; then
+        echo "replace_once: usage: replace_once FILE OLD NEW" >&2
+        return 1
+    fi
+    if [[ ! -f "$_file" ]]; then
+        echo "replace_once: no file $_file" >&2
+        return 1
+    fi
+    _text="$(cat -- "$_file"; printf x)"
+    _text="${_text%x}"
+    if [[ "$_text" != *"$_old"* ]]; then
+        echo "replace_once: $_file has no $_old" >&2
+        return 1
+    fi
+    printf '%s%s%s' "${_text%%"$_old"*}" "$_new" "${_text#*"$_old"}" > "$_file" &&
+        echo "replaced: $_file"
+}
+
+replace_once "$@" || exit 1

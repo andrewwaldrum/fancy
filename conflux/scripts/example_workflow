@@ -6,123 +6,140 @@
 
 source "$(dirname "$0")/ez"
 
-EXAMPLE_WORKFLOW_CODE="conflux/src"
+EXAMPLE_WORKFLOW_SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
+
+# One Python for everything: a pedigree pins the standard library at the
+# version that's running, so mixing interpreters would move it all.
+EZ_PYTHON="$(ez_pytest_python)" || exit 1
+
+# Each step below is what you would type, once `source init.sh` has made
+# the cit and pedigree commands; these three make them here.
+function cit()
+{
+    ez_cit "$@"
+}
+
+function pedigree()
+{
+    ez_pedigree "$@"
+}
+
+function replace_once()
+{
+    "$EXAMPLE_WORKFLOW_SCRIPTS/replace_once" "$@"
+}
+
+function unit_tests()
+{
+    # The plugin and the tests both import the code being tested.
+    PYTHONPATH=conflux/src "$EZ_PYTHON" -m pytest -q -p conflux.pedigree.pytest_plugin --pedigree conflux/tests
+}
 
 function echo_notice()
 {
-    # TODO add some color
-    # make it look like so: 
-    # [<Stepname>] <description>
+    local _step="$1"
+    local _description="$2"
     echo
-    echo "== $*"
+    if [[ -t 1 ]]; then
+        printf '\033[1;36m[%s]\033[0m %s\n' "$_step" "$_description"
+    else
+        printf '[%s] %s\n' "$_step" "$_description"
+    fi
 }
 
-function example_workflow_edit()
+function pause_until_keypress_or_timeout()
 {
-    local _file="$1"
-    local _old="$2"
-    local _new="$3"
-    # TODO put code in a file, rather than editing in-place, for easier reproducibility and readability
-    ez_python -c '
-import sys, pathlib
-path, old, new = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-text = path.read_text()
-if old not in text:
-    sys.exit(f"example_workflow: {old!r} not in {path}")
-path.write_text(text.replace(old, new, 1))
-' "$_file" "$_old" "$_new" &&
-        echo "edited: $_file"
+    local _message="$1"
+    read -t 5 -p "$_message (press any key to continue or wait 5 seconds)..." || true
 }
 
 function example_workflow_snapshot()
 {
     local _work="$1"
-    echo_notice "initialize" "snapshot this git repository into a cit repository"
-    ez_python "$(dirname "$0")/cc_snapshot.py" \
+    echo_notice "snapshot" "copy this git repository into a new cit repository"
+    ez_python "$EXAMPLE_WORKFLOW_SCRIPTS/cc_snapshot.py" \
         --source "$(git rev-parse --show-toplevel)" --dest "$_work"
 }
 
 function example_workflow_state()
 {
-    echo_notice "check" "workflow state"
-    ez_cit status &&
-        ez_cit log | head -5
+    echo_notice "state" "the new repository"
+    cit status &&
+        cit log
 }
 
 function example_workflow_pedigree()
 {
-    echo_notice "add pedigree: .pp becomes a cit store; record; tag it all Dev.Good"
-    ez_pedigree init &&
-        ez_cit add domains.jsonl &&
-        ez_cit commit -m "declare the pedigree store" > /dev/null &&
-        echo "recorded: $(ez_pedigree record "$EXAMPLE_WORKFLOW_CODE" | wc -l) definitions" &&
-        ez_pedigree tag Dev.Good
+    echo_notice "pedigree" "make .pp a cit store, record the code, tag it all Dev.Good"
+    pedigree init &&
+        cit add domains.jsonl &&
+        cit commit -m "declare the pedigree store" &&
+        pedigree record conflux &&
+        pedigree tag Dev.Good
+}
+
+function example_workflow_test()
+{
+    echo_notice "test" "run the unit tests: each passing test tags what it reaches Tested.Unit"
+    unit_tests &&
+        pedigree status
 }
 
 function example_workflow_change()
 {
-    local _src="$EXAMPLE_WORKFLOW_CODE/conflux"
-    echo_notice "make a change that many things depend on: hashing.content_hash"
-    example_workflow_edit "$_src/hashing.py" \
+    echo_notice "change" "edit hashing.content_hash, which many things depend on"
+    replace_once conflux/src/conflux/hashing.py \
         'data = content.encode() if' 'data = content.encode("utf-8") if'
 }
 
 function example_workflow_impact()
 {
-    echo_notice "show its impact: HEAD -> the work tree, read from cit's objects"
-    ez_pedigree diff HEAD "$EXAMPLE_WORKFLOW_CODE" > .impact &&
-        echo "moved: $(wc -l < .impact) definitions; the first few:" &&
-        head -5 .impact &&
-        rm .impact &&
-        ez_pedigree record "$EXAMPLE_WORKFLOW_CODE" > /dev/null &&
-        echo "still Dev.Good: $(ez_pedigree find Dev.Good | wc -l) definitions" &&
-        ez_cit add "$EXAMPLE_WORKFLOW_CODE" &&
-        ez_cit commit -m "content_hash: say utf-8" > /dev/null
+    echo_notice "impact" "what moved, and why; tags stay with the old code"
+    pedigree record conflux &&
+        pedigree status
+}
+
+function example_workflow_commit()
+{
+    echo_notice "commit" "the change, tested again"
+    unit_tests &&
+        cit add conflux &&
+        cit commit -m "content_hash: say utf-8"
 }
 
 function example_workflow_branch()
 {
     local _main="$1"
-    local _src="$EXAMPLE_WORKFLOW_CODE/conflux"
-    echo_notice "make a branch, and two commits on it (and one on $_main)"
-    ez_cit branch feature &&
-        ez_cit checkout feature &&
-        example_workflow_edit "$_src/value.py" 'f"Unknown edit: {kind!r}"' 'f"unknown edit: {kind!r}"' &&
-        ez_cit add "$EXAMPLE_WORKFLOW_CODE" &&
-        ez_cit commit -m "value: lower-case error" > /dev/null &&
-        example_workflow_edit "$_src/dependent.py" 'return len(members) > 1 or' 'return 1 < len(members) or' &&
-        ez_cit add "$EXAMPLE_WORKFLOW_CODE" &&
-        ez_cit commit -m "dependent: reorder a test" > /dev/null &&
-        ez_cit checkout "$_main" &&
-        example_workflow_edit "$_src/change.py" '"""Returns `value` unchanged."""' '"""`value`, unchanged."""' &&
-        ez_cit add "$EXAMPLE_WORKFLOW_CODE" &&
-        ez_cit commit -m "change: docs only" > /dev/null
+    echo_notice "branch" "two commits on a branch, and one (docs only) on $_main"
+    cit branch feature &&
+        cit checkout feature &&
+        replace_once conflux/src/conflux/value.py 'f"Unknown edit: {kind!r}"' 'f"unknown edit: {kind!r}"' &&
+        cit add conflux &&
+        cit commit -m "value: lower-case error" &&
+        replace_once conflux/src/conflux/dependent.py 'return len(members) > 1 or' 'return 1 < len(members) or' &&
+        cit add conflux &&
+        cit commit -m "dependent: reorder a test" &&
+        cit checkout "$_main" &&
+        replace_once conflux/src/conflux/change.py '"""Returns `value` unchanged."""' '"""`value`, unchanged."""' &&
+        cit add conflux &&
+        cit commit -m "change: docs only"
 }
 
 function example_workflow_merge()
 {
-    echo_notice "merge the branch back (cit merges never conflict)"
-    ez_cit merge feature
+    echo_notice "merge" "the branch back (cit merges never conflict)"
+    cit merge feature &&
+        cit log
 }
 
-# TODO: This is not good.  this looks very complicated.  i am looking for an easy to read and copy/paste example workflow if that can't be done with existing tools make better tools please
 function example_workflow_final()
 {
-    echo_notice "final state and pedigree"
-    ez_cit log | head -12 &&
-        echo "moved by the merge (the docs commit before it moved nothing):" &&
-        ez_pedigree diff HEAD~1 HEAD "$EXAMPLE_WORKFLOW_CODE" | head -8 &&
-        ez_pedigree record "$EXAMPLE_WORKFLOW_CODE" > /dev/null &&
-        echo "still Dev.Good: $(ez_pedigree find Dev.Good | wc -l) definitions" &&
-        echo "the pedigree store's own history:" &&
-        (cd .pp && ez_cit log) | grep -v "^ *$" | head -8 &&
-        echo "a quality workbook:" &&
-        ez_pedigree workbook conflux.value.apply_edit conflux.hashing
-}
-function pause_until_keypress_or_timeout()
-{
-    local _message="$1"
-    read -t 5 -p "$_message (press any key to continue or wait 5 seconds)..." || true
+    echo_notice "final" "what the merge moved, the tests, the tags, and a quality workbook"
+    pedigree diff HEAD~1 HEAD conflux &&
+        unit_tests &&
+        pedigree status &&
+        cit -C .pp log &&
+        pedigree workbook conflux.hashing conflux.value.apply_edit
 }
 
 function example_workflow()
@@ -136,28 +153,27 @@ function example_workflow()
         echo "example_workflow: $_work exists" >&2
         return 1
     fi
-    # This is good.  
     example_workflow_snapshot "$_work" || return 1
-    pause_until_keypress_or_timeout "example_workflow_snapshot complete" 
+    pause_until_keypress_or_timeout "snapshot complete"
     cd "$_work" || return 1
     example_workflow_state || return 1
-    pause_until_keypress_or_timeout "example_workflow_state complete" 
-
-    _main="$(ez_cit branch | sed -n 's/^\* //p')" || return 1
-    pause_until_keypress_or_timeout "main branch determined: $_main" 
-
+    pause_until_keypress_or_timeout "state complete"
+    _main="$(cit branch | sed -n 's/^\* //p')" || return 1
     example_workflow_pedigree || return 1
-    pause_until_keypress_or_timeout "example_workflow_pedigree complete" 
+    pause_until_keypress_or_timeout "pedigree complete"
+    example_workflow_test || return 1
+    pause_until_keypress_or_timeout "test complete"
     example_workflow_change || return 1
-    pause_until_keypress_or_timeout "example_workflow_change complete" 
+    pause_until_keypress_or_timeout "change complete"
     example_workflow_impact || return 1
-    pause_until_keypress_or_timeout "example_workflow_impact complete" 
+    pause_until_keypress_or_timeout "impact complete"
+    example_workflow_commit || return 1
+    pause_until_keypress_or_timeout "commit complete"
     example_workflow_branch "$_main" || return 1
-    pause_until_keypress_or_timeout "example_workflow_branch complete" 
+    pause_until_keypress_or_timeout "branch complete"
     example_workflow_merge || return 1
-    pause_until_keypress_or_timeout "example_workflow_merge complete" 
+    pause_until_keypress_or_timeout "merge complete"
     example_workflow_final || return 1
-    pause_until_keypress_or_timeout "example_workflow_final complete" 
     echo
     echo "done: explore it in $_work"
 }

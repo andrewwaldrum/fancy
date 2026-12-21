@@ -12,6 +12,7 @@ when it, or anything it depends on, changes.
     pedigree tag Dev.Good --at v1.0      tag every definition at a revision
     pedigree untag Dev.Good pkg.mod.f    clear a tag (an event too)
     pedigree find Tested.Unit            the recorded definitions with a tag
+    pedigree status                      how many definitions; how many per tag
     pedigree workbook > quality.csv      tags as a CSV to edit ...
     pedigree ingest quality.csv          ... and read back: edits become events
     pedigree init                        make .pp a cit store
@@ -42,7 +43,6 @@ from .trees import TreeError, tree_at
 from .state import Moved, Pedigree, closure, empty, observe
 
 SHORT = 12
-MOST_PINS = 4
 
 
 # ===================================================================
@@ -77,9 +77,7 @@ def why(moved: Moved) -> str:
         return "gone"
     reasons = ["code"] if moved.content else []
     names = sorted(moved.pins)
-    reasons += names[:MOST_PINS]
-    if len(names) > MOST_PINS:
-        reasons.append(f"+{len(names) - MOST_PINS} more")
+    reasons += names
     return ", ".join(reasons)
 
 
@@ -190,12 +188,33 @@ def run_diff(args) -> list[str]:
 
 
 def run_record(args) -> list[str]:
+    """Records into the store; shows what moved since the last record (the
+    first time, when everything is new, just how many)."""
     pedigree = st.load(args.pp)
+    first = not pedigree.nodes
     moved = observe(pedigree, scan_tree(tree_at(args.at, args.paths or ["."])))
     st.save(args.pp, pedigree)
     vcs.commit(args.pp, f"record {len(moved)} moved", **stamp())
+    if first:
+        return [f"recorded: {len(pedigree.nodes)} definitions (the first record)"]
     found = locations(pedigree)
     return [moved_line(found, m) for m in moved] or ["unchanged"]
+
+
+def run_status(args) -> list[str]:
+    """The store: where, how many definitions, and how many have each tag."""
+    digests = st.digests(args.pp)
+    counts: dict[str, int] = {}
+    for digest in digests.values():
+        for tag in st.tags(args.pp, digest):
+            counts[tag] = counts.get(tag, 0) + 1
+    kind = "a cit store" if vcs.is_versioned(args.pp) else "a folder"
+    shown = os.path.relpath(args.pp)
+    return [
+        f"store: {shown} ({kind})",
+        f"recorded: {len(digests)} definitions",
+        *(f"{tag}: {n} of {len(digests)}" for tag, n in sorted(counts.items())),
+    ]
 
 
 def run_show(args) -> list[str]:
@@ -347,6 +366,7 @@ def parser() -> argparse.ArgumentParser:
         )
         sub.add_argument("--note", default="", help="kept with the event")
     action("find", run_find, "recorded definitions with a tag").add_argument("tag")
+    action("status", run_status, "the store: definitions, and counts of each tag")
     # TODO: consider adding a "generate_workbook" command here
     sub = action("workbook", run_workbook, "tags as CSV, to edit and ingest")
     sub.add_argument("names", nargs="*", help="names, prefixes, or paths (all)")

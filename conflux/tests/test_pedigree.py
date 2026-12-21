@@ -262,7 +262,20 @@ class StoreTests(Fixture):
         st.save(pp, pedigree)
         again = st.load(pp)
         self.assertEqual(pedigrees(again), pedigrees(pedigree))
-        self.assertEqual(again.domains.value, pedigree.domains.value)
+
+        def resolved(domains):
+            return {
+                n: (
+                    {**f, "source": str(Path(f["source"].rpartition(":")[0]).resolve())}
+                    if f.get("kind") != "external"
+                    else f
+                )
+                for n, f in domains.value.items()
+            }
+
+        self.assertEqual(resolved(again.domains), resolved(pedigree.domains))
+        saved = (pp / st.VERSIONS).read_text()
+        self.assertIn('"source":"pkg/core.py:', saved)  # relative to .pp's folder
         self.assertEqual(observe(again, self.scanned()), [])
         self.assertEqual(st.digests(pp), pedigrees(pedigree))
         self.assertEqual(st.load(self.root / "none").nodes, {})
@@ -341,6 +354,10 @@ class CommandTests(Fixture):
                 "pkg.base.Base.shared",
             },
         )
+        status = self.run_main("status", "--pp", pp)[1]
+        self.assertIn("Tested.Unit: 4 of", status)
+        self.assertIn("Dev.Good: 4 of", status)
+        self.assertIn("(a folder)", status)
         self.run_main("untag", "Tested.Unit", "pkg.core.LIMIT", "--pp", pp)
         self.assertIn("tags: -", self.run_main("show", "pkg.core.LIMIT", "--pp", pp)[1])
         # A change moves helper and its users: their tags stay with the old code.

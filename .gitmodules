@@ -1,0 +1,3 @@
+[submodule "az"]
+	path = az
+	url = https://github.com/andrewwaldrum/az.git
