@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>STAR SEED</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #010208; overflow: hidden; }
+  body { font-family: "Courier New", ui-monospace, monospace; color: #9ff; }
+  canvas { display: block; }
+  /* CRT: scanlines and a vignette, over everything, ignoring the mouse. */
+  .crt { position: fixed; inset: 0; pointer-events: none;
+    background:
+      repeating-linear-gradient(to bottom, rgba(0,0,0,0) 0 2px, rgba(0,0,0,.22) 2px 3px),
+      radial-gradient(ellipse at center, rgba(0,0,0,0) 60%, rgba(0,0,0,.65) 100%); }
+  .help { position: fixed; left: 16px; bottom: 10px; font-size: 12px; letter-spacing: 2px;
+    color: #3cf; text-shadow: 0 0 6px #0af; opacity: .8; pointer-events: none; }
+  .help b { color: #fff; }
+</style>
+</head>
+<body>
+<canvas id="screen"></canvas>
+<div class="crt"></div>
+<div class="help">
+  <b>WASD/ARROWS</b> FLY &nbsp; <b>SPACE</b> BLAST &nbsp; <b>CLICK</b> BLAST THERE &nbsp; <b>P</b> CUT / RESTORE YOUR LINK
+</div>
+<script>
+"use strict";
+
+// ----------------------------------------------------------------- palette
+const COLORS = {
+  you: "#00f0ff", "bot-1": "#ff8a00", "bot-2": "#b4ff00",
+  rock: "#1fb8ff", bedrock: "#a640ff", ore: "#ff2bd6", blast: "#ffd000",
+  grid: "rgba(0, 140, 255, 0.07)", rockFill: "rgba(0, 90, 160, 0.10)",
+  bedrockFill: "rgba(120, 0, 180, 0.12)", ink: "#010208",
+};
+const SOLID = new Set(["#", "*", "X"]);
+const BLAST_REACH = 8, BLAST_RADIUS = 2, TICK_MS = 100;
+
+const canvas = document.getElementById("screen");
+const ctx = canvas.getContext("2d");
+let frame = null, frameAt = 0;
+const previous = new Map();   // "<pane>/<id>" -> [x, y], for smooth motion
+const headings = new Map();   // "<pane>/<id>" -> angle
+
+// ----------------------------------------------------------------- layout
+function fitCanvas() {
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = innerWidth * ratio;
+  canvas.height = innerHeight * ratio;
+  canvas.style.width = innerWidth + "px";
+  canvas.style.height = innerHeight + "px";
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+}
+addEventListener("resize", fitCanvas);
+fitCanvas();
+
+function paneRects() {
+  const top = 56, pad = 14, w = innerWidth, h = innerHeight - top - 40;
+  const mainW = Math.floor((w - pad * 3) * 0.66);
+  const sideW = w - mainW - pad * 3;
+  const sideH = Math.floor((h - pad) / 2);
+  return [
+    { x: pad, y: top, w: mainW, h: h, tile: 17 },
+    { x: pad * 2 + mainW, y: top, w: sideW, h: sideH, tile: 8 },
+    { x: pad * 2 + mainW, y: top + sideH + pad, w: sideW, h: sideH, tile: 8 },
+  ];
+}
+
+// ----------------------------------------------------------------- drawing
+function glow(color, blur) { ctx.shadowColor = color; ctx.shadowBlur = blur; }
+function noGlow() { ctx.shadowBlur = 0; }
+
+function windowOf(view, rect) {
+  const cols = Math.ceil(rect.w / rect.tile), rows = Math.ceil(rect.h / rect.tile);
+  const clamp = (v, size, max) => Math.max(0, Math.min(v, max - size));
+  const [cx, cy] = view.camera;
+  return {
+    x0: clamp(Math.round(cx - cols / 2), cols, frame.width),
+    y0: clamp(Math.round(cy - rows / 2), rows, frame.height),
+    cols, rows,
+  };
+}
+
+function drawTerrain(view, rect, win) {
+  const t = rect.tile, rows = view.rows;
+  const at = (x, y) => (y < 0 || y >= frame.height || x < 0 || x >= frame.width) ? "X" : rows[y][x];
+  const px = (x) => rect.x + (x - win.x0) * t, py = (y) => rect.y + (y - win.y0) * t;
+
+  // The floor grid.
+  ctx.strokeStyle = COLORS.grid; ctx.lineWidth = 1; ctx.beginPath();
+  for (let x = 0; x <= win.cols; x++) { ctx.moveTo(rect.x + x * t, rect.y); ctx.lineTo(rect.x + x * t, rect.y + rect.h); }
+  for (let y = 0; y <= win.rows; y++) { ctx.moveTo(rect.x, rect.y + y * t); ctx.lineTo(rect.x + rect.w, rect.y + y * t); }
+  ctx.stroke();
+
+  // Solid ground: a faint fill, and glowing vector edges where it meets open space.
+  const rockEdges = new Path2D(), bedEdges = new Path2D(), ore = new Path2D();
+  for (let y = win.y0; y < win.y0 + win.rows && y < frame.height; y++) {
+    for (let x = win.x0; x < win.x0 + win.cols && x < frame.width; x++) {
+      const tile = rows[y][x];
+      if (!SOLID.has(tile)) continue;
+      const X = px(x), Y = py(y);
+      ctx.fillStyle = tile === "X" ? COLORS.bedrockFill : COLORS.rockFill;
+      ctx.fillRect(X, Y, t, t);
+      const edges = tile === "X" ? bedEdges : rockEdges;
+      if (!SOLID.has(at(x, y - 1))) { edges.moveTo(X, Y); edges.lineTo(X + t, Y); }
+      if (!SOLID.has(at(x, y + 1))) { edges.moveTo(X, Y + t); edges.lineTo(X + t, Y + t); }
+      if (!SOLID.has(at(x - 1, y))) { edges.moveTo(X, Y); edges.lineTo(X, Y + t); }
+      if (!SOLID.has(at(x + 1, y))) { edges.moveTo(X + t, Y); edges.lineTo(X + t, Y + t); }
+      if (tile === "*") {
+        const cx = X + t / 2, cy = Y + t / 2, r = t * 0.32;
+        ore.moveTo(cx, cy - r); ore.lineTo(cx + r, cy); ore.lineTo(cx, cy + r); ore.lineTo(cx - r, cy); ore.closePath();
+      }
+    }
+  }
+  ctx.lineWidth = Math.max(1, t / 8);
+  glow(COLORS.rock, t * 0.7); ctx.strokeStyle = COLORS.rock; ctx.stroke(rockEdges);
+  glow(COLORS.bedrock, t * 0.7); ctx.strokeStyle = COLORS.bedrock; ctx.stroke(bedEdges);
+  glow(COLORS.ore, t); ctx.strokeStyle = COLORS.ore; ctx.fillStyle = "rgba(255, 43, 214, 0.25)";
+  ctx.fill(ore); ctx.stroke(ore);
+  noGlow();
+  return { px, py };
+}
+
+function smoothed(key, x, y, k) {
+  const before = previous.get(key) || [x, y];
+  const moved = before[0] !== x || before[1] !== y;
+  if (moved) headings.set(key, Math.atan2(y - before[1], x - before[0]));
+  return [before[0] + (x - before[0]) * k, before[1] + (y - before[1]) * k];
+}
+
+function drawBots(view, rect, at, pane, k) {
+  const t = rect.tile;
+  for (const [id, x, y, owner, carried] of view.bots) {
+    const key = pane + "/" + id;
+    const [sx, sy] = smoothed(key, x, y, k);
+    const cx = at.px(sx) + t / 2, cy = at.py(sy) + t / 2;
+    if (cx < rect.x - t || cy < rect.y - t || cx > rect.x + rect.w + t || cy > rect.y + rect.h + t) continue;
+    const angle = headings.get(key) || 0, r = t * 0.42, color = COLORS[owner] || "#fff";
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(angle);
+    glow(color, t); ctx.strokeStyle = color; ctx.lineWidth = Math.max(1.2, t / 7);
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.beginPath(); ctx.moveTo(r, 0); ctx.lineTo(-r * 0.8, r * 0.75); ctx.lineTo(-r * 0.4, 0); ctx.lineTo(-r * 0.8, -r * 0.75); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+    // Carried ore: a dot each, toward a new bot.
+    ctx.fillStyle = COLORS.ore; glow(COLORS.ore, 6);
+    for (let i = 0; i < Math.min(carried, frame.build_cost); i++) ctx.fillRect(cx - t * 0.4 + i * t * 0.3, cy + t * 0.55, Math.max(1.5, t / 6), Math.max(1.5, t / 6));
+    noGlow();
+  }
+}
+
+function drawShips(view, rect, at, pane, k) {
+  const t = rect.tile;
+  for (const [name, x, y] of view.ships) {
+    const [sx, sy] = smoothed(pane + "/ship:" + name, x, y, k);
+    const cx = at.px(sx) + t / 2, cy = at.py(sy) + t / 2;
+    const color = COLORS[name] || "#fff";
+    // Reach of a blast: a dashed ring.
+    ctx.setLineDash([t * 0.4, t * 0.6]); ctx.strokeStyle = "rgba(0, 240, 255, 0.25)"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(cx, cy, BLAST_REACH * t, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+    glow(color, t * 1.6); ctx.strokeStyle = "#e8ffff"; ctx.lineWidth = Math.max(1.5, t / 6);
+    const r = t * 0.75;
+    ctx.beginPath(); ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r * 0.8, cy + r * 0.7); ctx.lineTo(cx, cy + r * 0.25); ctx.lineTo(cx - r * 0.8, cy + r * 0.7); ctx.closePath(); ctx.stroke();
+    ctx.strokeStyle = color; ctx.beginPath(); ctx.arc(cx, cy, r * 1.25, 0, Math.PI * 2); ctx.stroke();
+    noGlow();
+  }
+}
+
+function drawBlasts(view, rect, at) {
+  const t = rect.tile;
+  for (const [x, y, tick] of view.blasts) {
+    const age = frame.tick - tick + (performance.now() - frameAt) / TICK_MS;
+    if (age < 0 || age > 12) continue;
+    const cx = at.px(x) + t / 2, cy = at.py(y) + t / 2, fade = 1 - age / 12;
+    glow(COLORS.blast, 20 * fade); ctx.lineWidth = 2;
+    for (const scale of [1, 1.6]) {
+      ctx.strokeStyle = `rgba(255, 208, 0, ${fade / scale})`;
+      ctx.beginPath(); ctx.arc(cx, cy, t * (BLAST_RADIUS * 0.6 + age * 0.35) * scale, 0, Math.PI * 2); ctx.stroke();
+    }
+    noGlow();
+  }
+}
+
+function neonText(text, x, y, color, size, align = "left") {
+  ctx.font = `bold ${size}px "Courier New", monospace`; ctx.textAlign = align; ctx.textBaseline = "top";
+  glow(color, size * 0.6); ctx.fillStyle = color; ctx.fillText(text, x, y); noGlow();
+}
+
+function drawPane(view, rect, index, converged) {
+  const color = COLORS[view.name] || "#fff";
+  ctx.save();
+  ctx.beginPath(); ctx.rect(rect.x, rect.y, rect.w, rect.h); ctx.clip();
+  ctx.fillStyle = COLORS.ink; ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+  const win = windowOf(view, rect);
+  const k = Math.min(1, (performance.now() - frameAt) / TICK_MS);
+  const at = drawTerrain(view, rect, win);
+  drawBlasts(view, rect, at);
+  drawBots(view, rect, at, index, k);
+  drawShips(view, rect, at, index, k);
+  ctx.restore();
+
+  // Frame and labels.
+  glow(color, 14); ctx.strokeStyle = color; ctx.lineWidth = 2;
+  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1); noGlow();
+  const label = view.name === "you" ? "YOUR REPLICA" : `${view.name.toUpperCase()} REPLICA`;
+  ctx.fillStyle = "rgba(1, 2, 8, 0.75)"; ctx.fillRect(rect.x + 2, rect.y + 2, rect.w - 4, 22);
+  neonText(label, rect.x + 10, rect.y + 6, color, 13);
+  const sync = converged ? "✓" : "≠";
+  neonText(`STATE ${view.digest} ${sync}  CHANGES ${view.changes}  ROLLBACKS ${view.rollbacks}`,
+           rect.x + rect.w - 10, rect.y + 7, converged ? "#7fffb0" : "#ff5470", 11, "right");
+}
+
+function drawHud(converged) {
+  neonText("STAR SEED", 16, 12, "#ff2bd6", 28);
+  neonText("★", 196, 12, "#00f0ff", 28);
+  const you = frame.views[0];
+  const colony = (owner) => `${owner.toUpperCase()} ${you.colonies[owner] || 0}/${frame.max_bots} BOTS  ${you.mined[owner] || 0} ORE`;
+  neonText(colony("bot-1"), 240, 14, COLORS["bot-1"], 14);
+  neonText(colony("bot-2"), 240, 32, COLORS["bot-2"], 14);
+  const link = frame.partitioned ? "LINK CUT: REPLICAS DIVERGING" : (converged ? "LINK UP: REPLICAS CONVERGED" : "LINK UP: SYNCING");
+  neonText(link, innerWidth - 16, 14, frame.partitioned ? "#ff5470" : "#7fffb0", 15, "right");
+  neonText(`TICK ${frame.tick}`, innerWidth - 16, 34, "#3cf", 12, "right");
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  ctx.fillStyle = COLORS.ink; ctx.fillRect(0, 0, innerWidth, innerHeight);
+  if (!frame) { neonText("CONNECTING…", innerWidth / 2, innerHeight / 2, "#00f0ff", 24, "center"); return; }
+  const digests = new Set(frame.views.map((v) => v.digest));
+  const converged = digests.size === 1;
+  const rects = paneRects();
+  frame.views.forEach((view, i) => drawPane(view, rects[i], i, converged));
+  drawHud(converged);
+}
+
+// ----------------------------------------------------------------- frames in
+const events = new EventSource("/frames");
+events.onmessage = (message) => {
+  // Remember where everything was drawn, so it glides to where it is now.
+  if (frame) {
+    frame.views.forEach((view, i) => {
+      for (const [id, x, y] of view.bots) previous.set(i + "/" + id, [x, y]);
+      for (const [name, x, y] of view.ships) previous.set(i + "/ship:" + name, [x, y]);
+    });
+  }
+  frame = JSON.parse(message.data);
+  frameAt = performance.now();
+};
+
+// ----------------------------------------------------------------- input out
+function send(message) {
+  fetch("/input", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(message) });
+}
+
+const STEER = {
+  ArrowUp: [0, -1], KeyW: [0, -1], ArrowDown: [0, 1], KeyS: [0, 1],
+  ArrowLeft: [-1, 0], KeyA: [-1, 0], ArrowRight: [1, 0], KeyD: [1, 0],
+};
+const held = new Set();
+addEventListener("keydown", (e) => {
+  if (STEER[e.code]) { held.add(e.code); e.preventDefault(); }
+  if (e.code === "Space" && frame && !e.repeat) {
+    const ship = frame.views[0].ships.find((s) => s[0] === "you");
+    if (ship) send({ blast: [ship[1], ship[2]] });
+    e.preventDefault();
+  }
+  if (e.code === "KeyP" && !e.repeat) send({ partition: true });
+});
+addEventListener("keyup", (e) => held.delete(e.code));
+setInterval(() => {   // one step per tick while a key is held
+  const code = [...held].pop();
+  if (code) send({ steer: STEER[code] });
+}, TICK_MS);
+
+canvas.addEventListener("click", (e) => {
+  if (!frame) return;
+  const rect = paneRects()[0];
+  if (e.clientX < rect.x || e.clientY < rect.y || e.clientX > rect.x + rect.w || e.clientY > rect.y + rect.h) return;
+  const win = windowOf(frame.views[0], rect);
+  const x = win.x0 + Math.floor((e.clientX - rect.x) / rect.tile);
+  const y = win.y0 + Math.floor((e.clientY - rect.y) / rect.tile);
+  send({ blast: [x, y] });
+});
+
+draw();
+</script>
+</body>
+</html>

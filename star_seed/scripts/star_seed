@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# star_seed - run star_seed from this checkout, with conflux beside it.
+#
+#   star_seed serve
+#   star_seed serve --port 8090 --seed 3
+#   star_seed headless --ticks 600
+
+function star_seed()
+{
+    local _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 1
+    PYTHONPATH="$_root/star_seed/src:$_root/conflux/src${PYTHONPATH:+:$PYTHONPATH}" \
+        "${STAR_SEED_PYTHON:-python3.12}" -m star_seed "$@"
+}
+
+star_seed "$@" || exit 1

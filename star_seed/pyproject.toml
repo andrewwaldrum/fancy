@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "star-seed"
+version = "0.1.0"
+description = "Bots mine a procedural world; state synced between peers with conflux."
+requires-python = ">=3.10"
+dependencies = ["conflux"]
+
+[project.scripts]
+star_seed = "star_seed.__main__:main"
+
+[tool.setuptools.package-data]
+star_seed = ["web/*.html"]
