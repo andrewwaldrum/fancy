@@ -65,10 +65,9 @@ def source_hash(obj: Any) -> Hash:
 
 
 def digest_of(content: Hash | None, depends: Pins) -> Hash:
-    """A pedigree hash: of the content and the versions pinned, but not the
-    names they're pinned under (pins to None are left out). A thing that
-    moves or is renamed, unchanged, keeps its pedigree, and so does
-    everything that depends on it."""
+    """TODO:  Claridy what this hash represents: a hash of... something.  dependencies and content?
+    If it is Dependency Instance, it represents the hash of its content and the hashes of everything it depends on.
+    """
     pins = sorted(pin for pin in depends.values() if pin is not None)
     return json_hash({"content": content, "depends": pins})
 

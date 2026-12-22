@@ -1,5 +1,5 @@
 """Hashing: the one byte encoding of a JSON value, and the hashes taken of
-content. Every id in conflux is a SHA-256 hex digest."""
+content. Every id in conflux is a hashed hex digest."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from hashlib import sha256
 from typing import Any
 
 Hash = str
-"""A SHA-256 hex digest."""
+"""A  hex digest."""
 
 
 def canonical(value: Any) -> bytes:
@@ -18,10 +18,10 @@ def canonical(value: Any) -> bytes:
     ).encode()
 
 
-def content_hash(content: str | bytes) -> Hash:
-    """The SHA-256 of some content (text is encoded as UTF-8)."""
+def content_hash(content: str | bytes, hasher=sha256) -> Hash:
+    """The hash of some content (text is encoded as UTF-8)."""
     data = content.encode() if isinstance(content, str) else content
-    return sha256(data).hexdigest()
+    return hasher(data).hexdigest()
 
 
 def json_hash(value: Any) -> Hash:

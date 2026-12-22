@@ -1,7 +1,6 @@
 # General guideline:
 Use clear functional style with simple composable function where possible.  
 - Name things with some specificity, subject_verb_object.  if a method then verb_object where appropriate.     
-- Be 20% less ambitious in planning. 
 - Focus on clean architecture with few options and we can make more complex later.    
 
 ## Python:

@@ -57,6 +57,7 @@ class Change:
         header = json.dumps([self.clock, self.replica], separators=(",", ":")).encode(
             "utf-8"
         )
+        # TODO you got a hashing library, maybe use that instead of sha256 directly.
         return sha256(header + b"\n" + self.payload).hexdigest()
 
 
