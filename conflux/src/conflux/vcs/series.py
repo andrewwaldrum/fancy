@@ -30,7 +30,14 @@ from conflux.change import Change, OrderKey, ordered
 from . import history as hist
 from .commands import files_of, require_clean, switch_files
 from .files import ID_LENGTH, LineId, UnknownLine, decode_edit, line_change
-from .objects import Commit, Id, load_instance, save_change, save_commit
+from .objects import (
+    Commit,
+    Id,
+    load_instance,
+    save_change,
+    save_commit,
+    subject_of,
+)
 from .repo import (
     Repo,
     RepoError,
@@ -65,7 +72,7 @@ class Entry:
 
     @property
     def subject(self) -> str:
-        return self.message.splitlines()[0] if self.message else ""
+        return subject_of(self.message)
 
 
 @dataclass(frozen=True)

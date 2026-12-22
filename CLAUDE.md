@@ -1,17 +1,18 @@
 # General guideline:
-Use clear functional style with simple composable function where possible.  name things with some specificity, subject_verb_object.   
-Be 20% less ambitious in planning.  focus on clean architecture with few options and we can make more complex later.    
-
+Use clear functional style with simple composable function where possible.  
+- Name things with some specificity, subject_verb_object.  if a method then verb_object where appropriate.     
+- Be 20% less ambitious in planning. 
+- Focus on clean architecture with few options and we can make more complex later.    
 
 ## Python:
 - Favor dataclasses and type hints where appropriate. 
-- In functions where appropriate have an option to give a list or a single value and creating a list from the value.  
+- In function(where appropriate) have an option to give a list or a single value and creating a list from the value.  
 - Favor named types for clarity over primitives.  
 
 ## Bash style
 
 - Follow these rules for every bash script and function you write. 
--  Avoid options where possible.  
+- Avoid options where possible.  
 - Favor creating functions that process a single input. 
 - Make tools that do simple things as their own scripts and call those in other scripts.  
 - Where appropriate allow both argumented and piped input.  

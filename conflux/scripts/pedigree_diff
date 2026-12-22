@@ -6,7 +6,7 @@
 #   pedigree_diff HEAD~3 HEAD src       only under src
 #   pedigree_diff main | grep conflux.vcs
 
-source "$(dirname "$0")/ez"
+PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
 
 function pedigree_diff()
 {

@@ -21,7 +21,7 @@ def run_instance(ctx: Context) -> None:
     print(f"instance {info.instance}")
     print(f"reached by {len(info.paths)} commit(s):")
     for oid, commit, n in info.paths:
-        subject = commit.message.splitlines()[0] if commit.message else ""
+        subject = commit.subject
         print(f"  {short(oid)}  {n:>4} changes  {subject}")
     print(f"minimal history: {info.minimal} changes")
 

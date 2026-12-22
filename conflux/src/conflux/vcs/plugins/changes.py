@@ -60,7 +60,7 @@ def stat_lines(stats: dict[str, tuple[int, int]]) -> list[str]:
 
 
 def change_lines(repo: Repo, oid: Id, commit: Commit, patch: bool) -> list[str]:
-    subject = commit.message.splitlines()[0] if commit.message else ""
+    subject = commit.subject
     diff = commit_diff(repo, oid, commit)
     head = f"{short(oid)}  {format_time(commit.time)}  {commit.author:<10} {subject}"
     return [head, *stat_lines(diff_stats(diff)), *([*diff, ""] if patch else [])]

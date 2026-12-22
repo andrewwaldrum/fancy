@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# ez - shared helpers for the scripts in this folder.
+# ez_python - run python with this project's src on PYTHONPATH.
 #
-#   source "$(dirname "$0")/ez"
+#   ez_python -m conflux.vcs status
+#   EZ_PYTHON=python3.14 ez_python -c 'import conflux'
 
-EZ_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src" && pwd)"
-EZ_PYTHON="${EZ_PYTHON:-python3.12}"
-
-# Wrapper for invoking Python with the appropriate PYTHONPATH and interpreter.
-function _ez_python()
+function ez_python()
 {
-    PYTHONPATH="$EZ_SRC${PYTHONPATH:+:$PYTHONPATH}" "$EZ_PYTHON" "$@"
+    local _src
+    _src="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src" && pwd)" || return 1
+    PYTHONPATH="$_src${PYTHONPATH:+:$PYTHONPATH}" "${EZ_PYTHON:-python3.12}" "$@"
 }
 
-_ez_python $@
+ez_python "$@"

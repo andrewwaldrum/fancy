@@ -5,7 +5,7 @@ from __future__ import annotations
 from conflux.vcs import commands as cmd
 from conflux.vcs import completers as comp
 from conflux.vcs.history import log_order
-from conflux.vcs.objects import Commit, Id, load_commit
+from conflux.vcs.objects import Commit, Id, load_commit, subject_of
 from conflux.vcs.plugin import CliError, Command, Context, as_list, format_time, short
 from conflux.vcs.repo import (
     Repo,
@@ -54,7 +54,7 @@ def commit_lines(oid: Id, commit: Commit, names: list[str]) -> list[str]:
 
 def oneline(oid: Id, commit: Commit, names: list[str]) -> str:
     deco = f" ({', '.join(names)})" if names else ""
-    subject = commit.message.splitlines()[0] if commit.message else ""
+    subject = commit.subject
     return f"{short(oid)}{deco} {subject}"
 
 
@@ -146,8 +146,7 @@ def run_commit(ctx: Context) -> None:
         ctx.repo, message, author=ctx.author, time=ctx.time, all_tracked=a.all
     )
     where = current_branch(ctx.repo) or "detached HEAD"
-    subject = message.splitlines()[0] if message else ""
-    print(f"[{where} {short(oid)}] {subject}")
+    print(f"[{where} {short(oid)}] {subject_of(message)}")
 
 
 def commit_options(p) -> None:

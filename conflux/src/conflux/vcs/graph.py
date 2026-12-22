@@ -15,6 +15,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
+from conflux.lists import as_list
+
 Node = str
 Rel = str
 
@@ -32,7 +34,7 @@ Edges = tuple[Edge, ...]
 
 
 def as_rels(rels: Rel | Iterable[Rel]) -> set[Rel]:
-    return {rels} if isinstance(rels, str) else set(rels)
+    return set(as_list(rels))
 
 
 def targets(edges: Iterable[Edge], node: Node, rels: Rel | Iterable[Rel]) -> list[Node]:

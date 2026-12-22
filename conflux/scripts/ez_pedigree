@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# ez - shared helpers for the scripts in this folder.
+# ez_pedigree - run pedigree from this project's src.
 #
-#   source "$(dirname "$0")/ez"
+#   ez_pedigree status
+#   ez_pedigree diff HEAD~1 HEAD src
 
-EZ_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src" && pwd)"
-EZ_PYTHON="${EZ_PYTHON:-python3.12}"
+PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
 
-function _ez_pedigree()
+function ez_pedigree()
 {
-    # TODO: I HATE THIS.  the function is a convenience, not a way to hide code in a string.  make pedigree called like ez_cit.  
-    ez_python -c 'import sys; from conflux.pedigree.cli import main; sys.exit(main())' "$@"
+    ez_python -m conflux.pedigree "$@"
 }
-_ez_pedigree $@
+
+ez_pedigree "$@"

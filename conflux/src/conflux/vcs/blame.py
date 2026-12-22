@@ -80,7 +80,7 @@ def holders(objects: Path, tip: Id) -> Holders:
 
 
 def subject(commit: Commit) -> str:
-    return commit.message.splitlines()[0] if commit.message else ""
+    return commit.subject
 
 
 def own_origin(change: Id, held: Holders) -> Origin:

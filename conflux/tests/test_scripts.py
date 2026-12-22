@@ -42,7 +42,7 @@ class SnapshotCountdownTests(unittest.TestCase):
 
     def test_counts_down_then_deletes(self):
         out, naps = io.StringIO(), []
-        cs.clear(self.dest, self.source, out=out, sleep=naps.append)
+        cs.delete_old_snapshot(self.dest, self.source, out=out, sleep=naps.append)
         self.assertFalse(self.dest.exists())
         self.assertEqual(naps, [1] * cs.COUNTDOWN)
         self.assertIn("Ctrl-C keeps it", out.getvalue())
@@ -52,12 +52,14 @@ class SnapshotCountdownTests(unittest.TestCase):
             raise KeyboardInterrupt
 
         with self.assertRaises(KeyboardInterrupt):
-            cs.clear(self.dest, self.source, out=io.StringIO(), sleep=interrupt)
+            cs.delete_old_snapshot(
+                self.dest, self.source, out=io.StringIO(), sleep=interrupt
+            )
         self.assertTrue(self.dest.exists())
 
     def test_refuses_the_source_and_what_holds_it(self):
-        # check_deletable only judges; it never deletes anything.
+        # check_safe_to_delete only judges; it never deletes anything.
         for dest in (self.source, self.source.parent, Path.home(), Path("/")):
             with self.subTest(dest), self.assertRaises(cs.RepoError):
-                cs.check_deletable(dest, self.source)
-        cs.check_deletable(self.dest, self.source)  # an old snapshot is fine
+                cs.check_safe_to_delete(dest, self.source)
+        cs.check_safe_to_delete(self.dest, self.source)  # an old snapshot is fine

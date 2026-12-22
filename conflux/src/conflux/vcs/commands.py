@@ -804,7 +804,7 @@ def squash_message(repo: Repo, base: Id, head: Id) -> str:
     """The default message: how many commits, then each one's subject."""
     kept = hist.ancestors(repo.objects, base)
     commits = [c for oid, c in hist.log_order(repo.objects, head) if oid not in kept]
-    subjects = [c.message.splitlines()[0] if c.message else "" for c in commits]
+    subjects = [c.subject for c in commits]
     lines = "\n".join(f"* {s}" for s in reversed(subjects))
     return f"Squash {len(commits)} commits\n\n{lines}"
 

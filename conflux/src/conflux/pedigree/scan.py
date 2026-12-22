@@ -29,7 +29,7 @@ from pathlib import Path, PurePath
 
 from conflux.hashing import Hash, content_hash
 
-from .trees import Tree, work_tree
+from .python_files import PythonFiles, read_python_files
 
 Qualname = str
 """A definition's dotted name: "conflux.change.Change.digest"."""
@@ -411,19 +411,19 @@ def scan_module(source: Source, text: str | None = None) -> ModuleScan:
     return ModuleScan(source.module, definitions, found.aliases, tuple(found.stars))
 
 
-def sources(tree: Tree) -> list[Source]:
-    """A Source for each file in a tree."""
+def sources_of(files: PythonFiles) -> list[Source]:
+    """A Source for each Python file."""
     return [
-        Source(tree.module_of(path), path, path.name == "__init__.py")
-        for path in sorted(tree.files)
+        Source(files.module_of(path), path, path.name == "__init__.py")
+        for path in sorted(files.texts)
     ]
 
 
-def scan_tree(tree: Tree) -> list[ModuleScan]:
-    """Every module in a tree (see `trees`)."""
-    return [scan_module(s, tree.files[s.path]) for s in sources(tree)]
+def scan_python_files(files: PythonFiles) -> list[ModuleScan]:
+    """Every module among some Python files (see `python_files`)."""
+    return [scan_module(s, files.texts[s.path]) for s in sources_of(files)]
 
 
 def scan(paths: str | PurePath | Iterable[str | PurePath] = ".") -> list[ModuleScan]:
     """Every module under one path or several in the work tree."""
-    return scan_tree(work_tree(paths))
+    return scan_python_files(read_python_files(paths))

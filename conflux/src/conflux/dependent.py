@@ -43,6 +43,7 @@ from typing import Any, Protocol
 
 from conflux.change import OrderKey, clock_order
 from conflux.hashing import Hash, content_hash, json_hash
+from conflux.lists import as_list
 from conflux.value import Value
 
 Name = str
@@ -183,7 +184,7 @@ class Dependent(Value):
     def forget(self, names: Name | Iterable[Name]) -> None:
         """Stops depending on one name or several."""
         held = self.depends
-        for name in [names] if isinstance(names, str) else names:
+        for name in as_list(names):
             if name in held:
                 self.delete_in(["depends", name])
 

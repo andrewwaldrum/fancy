@@ -17,9 +17,37 @@ from collections.abc import Iterable
 
 from conflux import domains as core
 from conflux.domains import *  # noqa: F401,F403 (this module extends it)
-from conflux.domains import JSON, Configuration, Domain
+from conflux.domains import JSON, Configuration, Domain, KindRule, register_kind
 
 from .objects import Files, Id, instance_id
+
+SHORT_HASH = 12
+
+
+def show_short_hash(value: JSON) -> str:
+    return value[:SHORT_HASH] if value else core.show_value(value)
+
+
+def show_kept_apart(value: JSON) -> str:
+    return "(kept apart from commits)"
+
+
+register_kind(
+    "folder",
+    KindRule(True, False, "files under a path; value: their hash", show_short_hash),
+)
+register_kind(
+    "submodule",
+    KindRule(True, True, "a nested repository; value: its pin", show_short_hash),
+)
+register_kind(
+    "store",
+    KindRule(
+        True, False, "a nested repository kept apart from commits", show_kept_apart
+    ),
+)
+KINDS = tuple(core.KIND_RULES)
+"""Every kind with rules: the core's and the vcs's."""
 
 DOMAINS_FILE = "domains.jsonl"
 """The tracked file in the work tree that declares the domains. It's

@@ -12,6 +12,8 @@ conflux/
   src/conflux/value.py        Value: edits like an int, dict, list, or set
   src/conflux/dependent.py    Dependent: a Value pinning what a thing depends on
   src/conflux/domains.py      Domain, Domains: named parts and their versions
+  src/conflux/lists.py        as_list: one value or many, as a list
+  src/conflux/source_control/ git and cit behind one interface (SourceControl)
   src/conflux/pedigree/       pedigree: a hash per definition in Python code
   src/conflux/vcs/            cit: objects, files CRDT, history, repo, commands, cli
   examples/                runnable examples
@@ -88,7 +90,17 @@ scripts/pedigree_good HEAD src     # tag every definition at a revision Dev.Good
 scripts/pedigree_diff main         # what moved between revisions (or the work tree)
 scripts/pedigree_log 5 src         # what moved at each of the last 5 git commits
 scripts/pedigree_tree v1.0 src     # every pedigree at a revision
+scripts/ez_cit status              # cit, pedigree, python from this src
+scripts/ez_pedigree status         # (`source init.sh` puts scripts/ on PATH)
+scripts/echo_notice step "what"    # "[step] what", in colour on a terminal
+scripts/replace_once FILE OLD NEW  # replace the first OLD, literally
 ```
+
+Revisions are read through `conflux.source_control`: `find_source_control`
+gives the nearest repository as a `GitUtil` or a `CitUtil`, which answer the
+same questions (`list_files(rev)`, `read_blobs`, `read_files(rev)`,
+`list_work_files`, `head_commit`, `current_branch`, `is_dirty(paths)`), so
+pedigree, `cc_snapshot.py`, and the benchmarks never call git themselves.
 
 ## cit
 

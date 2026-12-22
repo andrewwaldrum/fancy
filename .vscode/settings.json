@@ -1,8 +1,17 @@
 {
+  "terminal.integrated.profiles.osx": {
+    "Fancy": {
+      "icon": "thinking",
+      "color": "terminal.ansiGreen",
+      "path": "/bin/zsh",
+      "env": { "ZDOTDIR": "${workspaceFolder}/.vscode" }
+    }
+  },
+  "terminal.integrated.defaultProfile.osx": "Fancy",
   "editor.formatOnSave": true, 
   "editor.unusualLineTerminators": "auto",
   "window.autoDetectColorScheme": false,
-  "workbench.colorTheme": "Astral Green 🪐"
+  "workbench.colorTheme": "Astral Green 🪐",
   "python.useEnvironmentsExtension": true
   
 }

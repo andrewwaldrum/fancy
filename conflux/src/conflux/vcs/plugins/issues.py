@@ -124,8 +124,7 @@ def do_show(ctx: Context, store: Store, items: Items, args: list[str]) -> None:
     ]
     branches = tr.branches_for(ctx.repo, item)
     commits = [
-        f"  {short(oid)} {c.message.splitlines()[0] if c.message else ''}"
-        for oid, c in tr.commits_for(ctx.repo, item)
+        f"  {short(oid)} {c.subject}" for oid, c in tr.commits_for(ctx.repo, item)
     ]
     out = [
         where(ctx, item.path),

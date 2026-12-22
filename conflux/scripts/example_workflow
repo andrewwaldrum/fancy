@@ -4,16 +4,15 @@
 #   example_workflow              work in a new temporary folder
 #   example_workflow ~/tmp/tour   work in a folder of your choosing (it must not exist)
 
-source "$(dirname "$0")/ez"
-
-EXAMPLE_WORKFLOW_SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
+PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
 
 # One Python for everything: a pedigree pins the standard library at the
 # version that's running, so mixing interpreters would move it all.
 EZ_PYTHON="$(ez_pytest_python)" || exit 1
+export EZ_PYTHON
 
-# Each step below is what you would type, once `source init.sh` has made
-# the cit and pedigree commands; these three make them here.
+# Each step below is what you would type once `source init.sh` has made
+# the cit and pedigree commands; these two make them here.
 function cit()
 {
     ez_cit "$@"
@@ -24,41 +23,24 @@ function pedigree()
     ez_pedigree "$@"
 }
 
-function replace_once()
-{
-    "$EXAMPLE_WORKFLOW_SCRIPTS/replace_once" "$@"
-}
-
 function unit_tests()
 {
     # The plugin and the tests both import the code being tested.
     PYTHONPATH=conflux/src "$EZ_PYTHON" -m pytest -q -p conflux.pedigree.pytest_plugin --pedigree conflux/tests
 }
 
-function echo_notice()
-{
-    local _step="$1"
-    local _description="$2"
-    echo
-    if [[ -t 1 ]]; then
-        printf '\033[1;36m[%s]\033[0m %s\n' "$_step" "$_description"
-    else
-        printf '[%s] %s\n' "$_step" "$_description"
-    fi
-}
-
 function pause_until_keypress_or_timeout()
 {
     local _message="$1"
     read -t 5 -p "$_message (press any key to continue or wait 5 seconds)..." || true
+    echo
 }
 
 function example_workflow_snapshot()
 {
     local _work="$1"
     echo_notice "snapshot" "copy this git repository into a new cit repository"
-    ez_python "$EXAMPLE_WORKFLOW_SCRIPTS/cc_snapshot.py" \
-        --source "$(git rev-parse --show-toplevel)" --dest "$_work"
+    ez_python "$(dirname "$0")/cc_snapshot.py" --dest "$_work"
 }
 
 function example_workflow_state()

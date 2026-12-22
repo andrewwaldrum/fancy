@@ -1,10 +1,11 @@
 """Domains: a whole described as a set of named parts and their values.
 
-A domain is one part: a folder of files, a pinned dependency, a function's
-source, project metadata. Its kind says what it is, and its value says
-which version of it: a hash, a release number, any JSON. Kinds are open
-words: the ones in KIND_RULES have rules, and any other behaves like
-`meta` (a value, and optionally a path).
+A domain is one part: a pinned dependency, a function's source, project
+metadata; a layer above adds its own kinds (the vcs: folders of files).
+Its kind says what it is, and its value says which version of it: a hash,
+a release number, any JSON. Kinds are open words: the ones in KIND_RULES
+have rules, and any other behaves like `meta` (a value, and optionally a
+path).
 
 An equation assigns a domain its value ("numpy=1.26.4"), and a
 configuration is the equations for every domain at once. A configuration
@@ -33,6 +34,7 @@ from typing import Any
 
 from conflux.change import OrderKey, clock_order
 from conflux.hashing import Hash, canonical, object_id
+from conflux.lists import as_list
 from conflux.value import Value
 
 Kind = str
@@ -41,28 +43,46 @@ other behaves like `meta` (a value, no path), so a plugin can use a new
 kind without registering it."""
 
 
+JSON = Any
+"""A JSON value: a domain's value."""
+
+
+def show_value(value: JSON) -> str:
+    if isinstance(value, str):
+        return value
+    return canonical(value).decode()
+
+
 @dataclass(frozen=True)
 class KindRule:
     """What a kind of domain allows."""
 
     path: bool
-    """It's a place in the work tree, and needs a path."""
+    """It's a place in the whole, and needs a path."""
     valued: bool
     """It's assigned a value; otherwise it has none (or one computed)."""
     help: str
+    show: Callable[[JSON], str] = show_value
+    """How an equation shows its value."""
 
-
-# TODO i see the intent here but this is all version control type stuff.  minimize the compexity of the base tools.
-# if the next project is a multi player game whose state is shared among players as a Value, folders and submodules references are bloat.
 
 KIND_RULES: dict[Kind, KindRule] = {
-    "folder": KindRule(True, False, "files under a path; value: their hash"),
-    "submodule": KindRule(True, True, "a nested repository; value: its pin"),
-    "store": KindRule(True, False, "a nested repository kept apart from commits"),
     "external": KindRule(False, True, "a dependency; value: its version"),
     "meta": KindRule(False, True, "anything else; value: any JSON"),
 }
-KINDS: tuple[Kind, ...] = tuple(KIND_RULES)
+"""The kinds with rules. A layer above adds its own with `register_kind`
+(the vcs adds folders, submodules, and stores)."""
+
+
+def register_kind(kind: Kind, rule: KindRule) -> None:
+    """Gives a kind its rules."""
+    KIND_RULES[kind] = rule
+
+
+def rule_of(kind: Kind) -> KindRule:
+    """A kind's rules; an unknown kind's are `meta`'s."""
+    return KIND_RULES.get(kind, KIND_RULES["meta"])
+
 
 JSON = Any
 """A JSON value: a domain's value."""
@@ -145,7 +165,7 @@ def check(domain: Domain) -> Domain:
         raise DomainError(f"invalid domain name: {domain.name!r}")
     if not NAME.match(domain.kind):
         raise DomainError(f"invalid kind: {domain.kind!r}")
-    rule = KIND_RULES.get(domain.kind, KIND_RULES["meta"])
+    rule = rule_of(domain.kind)
     if rule.path and not domain.path:
         raise DomainError(f"a {domain.kind} domain needs a path")
     if not rule.path and domain.path and domain.kind in KIND_RULES:
@@ -217,7 +237,7 @@ def assign(domains: list[Domain], name: str, value: JSON) -> list[Domain]:
     """Sets a domain's value, resolving any conflict over it.
 
     Raises:
-        DomainError: If there's no such domain, or it's a folder.
+        DomainError: If there's no such domain, or its kind has no value.
     """
     found = by_name(domains).get(name)
     if not found:
@@ -282,28 +302,11 @@ def configuration_id(configuration: Configuration) -> Hash:
     return object_id("configuration", canonical(as_dict(configuration)))
 
 
-def show_value(value: JSON) -> str:
-    if isinstance(value, str):
-        return value
-    return canonical(value).decode()
-
-
-def equation_text(equation: Equation, short: int = 12) -> str:
-    """The equation as "domain=value". Folder hashes are shortened, and a
+def equation_text(equation: Equation) -> str:
+    """The equation as "domain=value", shown as its kind's rule says; a
     conflict lists every candidate."""
     values = equation.candidates if equation.conflict else (equation.value,)
-    shown = [
-        (
-            "(kept apart from commits)"
-            if equation.kind == "store"
-            else (
-                v[:short]
-                if equation.kind in ("folder", "submodule") and v
-                else show_value(v)
-            )
-        )
-        for v in values
-    ]
+    shown = [rule_of(equation.kind).show(v) for v in values]
     return f"{equation.domain}={' | '.join(shown)}"
 
 
@@ -355,12 +358,12 @@ class Domains(Value):
     Example:
         >>> a, b = Domains(replica="a"), Domains(replica="b")
         >>> a.declare(Domain("numpy", "external", source="pypi", value="1.26.4"))
-        >>> b.declare(Domain("docs", "folder", path="docs"))
+        >>> b.declare(Domain("docs", "meta", value="v2"))
         >>> a.sync(b)
         >>> [d.name for d in b.declared()]
         ['docs', 'numpy']
         >>> as_dict(b.configuration())
-        {'docs': None, 'numpy': '1.26.4'}
+        {'docs': 'v2', 'numpy': '1.26.4'}
     """
 
     def __init__(self, *, replica: str, order: OrderKey = clock_order):
@@ -381,9 +384,7 @@ class Domains(Value):
         Raises:
             DomainError: If one is malformed (none are written then).
         """
-        domains = [
-            check(d) for d in ([domains] if isinstance(domains, Domain) else domains)
-        ]
+        domains = [check(d) for d in as_list(domains)]
         held = self.value
         for domain in domains:
             if held.get(domain.name) != fields_of(domain):
@@ -403,7 +404,7 @@ class Domains(Value):
     def remove(self, names: str | Iterable[str]) -> None:
         """Removes domains; names not declared are skipped."""
         held = self.value
-        for name in [names] if isinstance(names, str) else names:
+        for name in as_list(names):
             if name in held:
                 self.delete_in([name])
 

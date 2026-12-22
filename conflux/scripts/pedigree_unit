@@ -5,12 +5,13 @@
 #   pedigree_unit -k sync         some tests: only what they reach changes
 #   pedigree_unit -x tests/test_value.py
 
-source "$(dirname "$0")/ez"
+PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
 
 function pedigree_unit()
 {
-    PYTHONPATH="$EZ_SRC${PYTHONPATH:+:$PYTHONPATH}" \
-        pytest -p conflux.pedigree.pytest_plugin --pedigree "$@"
+    local _python
+    _python="${EZ_PYTHON:-$(ez_pytest_python)}" || return 1
+    EZ_PYTHON="$_python" ez_python -m pytest -p conflux.pedigree.pytest_plugin --pedigree "$@"
 }
 
 pedigree_unit "$@" || exit 1

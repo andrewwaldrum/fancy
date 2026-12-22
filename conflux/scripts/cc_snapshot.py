@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import getpass
 import shutil
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -33,6 +32,11 @@ COUNTDOWN = 5
 from conflux.vcs import commands as cc  # noqa: E402
 from conflux.vcs import journal as jr  # noqa: E402
 from conflux.vcs.cli import execute  # noqa: E402
+from conflux.source_control import (  # noqa: E402
+    GitUtil,
+    SourceControlError,
+    find_git_root,
+)
 from conflux.vcs.repo import DIR, Repo, RepoError, init_repo  # noqa: E402
 
 RelPath = Path
@@ -45,34 +49,11 @@ class Snapshot:
     files: list[RelPath]
 
 
-def git_root(start: Path) -> Path:
-    """The top of the git repository that holds `start`."""
-    out = subprocess.run(
-        ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return Path(out.stdout.strip())
-
-
-# TODO: make a git iteraction submodule and us that.
-def git_files(source: Path) -> list[RelPath]:
-    """Files git tracks or would track in `source`, relative to it."""
-    out = subprocess.run(
-        ["git", "-C", str(source), "ls-files", "-z", "--cached", "--others"]
-        + ["--exclude-standard"],
-        check=True,
-        capture_output=True,
-    )
-    return [RelPath(p) for p in out.stdout.decode().split("\0") if p]
-
-
-def inside(path: Path, folder: Path) -> bool:
+def is_inside(path: Path, folder: Path) -> bool:
     return path == folder or folder in path.parents
 
 
-def selected(source: Path, dest: Path, files: list[RelPath]) -> list[RelPath]:
+def select_copyable(source: Path, dest: Path, files: list[RelPath]) -> list[RelPath]:
     """The files to copy: existing regular files outside `.git`, the
     destination, and any cc repository directory."""
     skip = {".git", DIR}
@@ -80,7 +61,7 @@ def selected(source: Path, dest: Path, files: list[RelPath]) -> list[RelPath]:
         f
         for f in files
         if not skip & set(f.parts)
-        and not inside(source / f, dest)
+        and not is_inside(source / f, dest)
         and (source / f).is_file()
         and not (source / f).is_symlink()
     )
@@ -93,26 +74,27 @@ def copy_files(snapshot: Snapshot) -> None:
         shutil.copy2(snapshot.source / f, target)
 
 
-def plan(source: Path, dest: Path) -> Snapshot:
+def plan_snapshot(source: Path, dest: Path) -> Snapshot:
     """What to copy where. Refuses a destination that already exists."""
     if dest.exists():
         raise RepoError(f"{dest} already exists")
-    return Snapshot(source, dest, selected(source, dest, git_files(source)))
+    listed = [RelPath(p) for p in GitUtil(source).list_work_files()]
+    return Snapshot(source, dest, select_copyable(source, dest, listed))
 
 
-# TODO what exactly is deletable?  clarify the purpose and constraints of this function.
-def check_deletable(dest: Path, source: Path) -> None:
-    """
-    #
+def check_safe_to_delete(dest: Path, source: Path) -> None:
+    """An old snapshot is deleted before a new one is made there. That is
+    only safe when it holds nothing else of value: it isn't the source,
+    doesn't hold the source, and isn't the home folder or `/`.
+
     Raises:
-        RepoError: If deleting `dest` would delete the source, or a folder
-            holding it, or the home folder.
+        RepoError: If deleting `dest` isn't safe.
     """
-    if dest == source or inside(source, dest) or dest in (Path.home(), Path("/")):
+    if dest == source or is_inside(source, dest) or dest in (Path.home(), Path("/")):
         raise RepoError(f"won't delete {dest}: it holds {source}")
 
 
-def clear(
+def delete_old_snapshot(
     dest: Path,
     source: Path,
     seconds: int = COUNTDOWN,
@@ -122,10 +104,10 @@ def clear(
     """Deletes an old snapshot after a countdown; Ctrl-C keeps it.
 
     Raises:
-        RepoError: If it isn't safe to delete (see `check_deletable`).
+        RepoError: If it isn't safe to delete (see `check_safe_to_delete`).
         KeyboardInterrupt: If it's interrupted; nothing is deleted then.
     """
-    check_deletable(dest, source)
+    check_safe_to_delete(dest, source)
     print(f"{dest} exists: deleting it in {seconds}s (Ctrl-C keeps it)", file=out)
     for left in range(seconds, 0, -1):
         print(f"  {left}...", file=out, flush=True)
@@ -134,8 +116,9 @@ def clear(
     print(f"deleted: {dest}", file=out)
 
 
-# . TODO HORRIBLE NAME!  rethink the naming.
-def make(snapshot: Snapshot, message: str, author: str) -> tuple[Repo, str | None]:
+def create_snapshot_repo(
+    snapshot: Snapshot, message: str, author: str
+) -> tuple[Repo, str | None]:
     """Copies the files, initializes cc there, and commits them all.
     Returns the repository and the commit id (None if there were no files)."""
     snapshot.dest.mkdir(parents=True)
@@ -152,7 +135,7 @@ def make(snapshot: Snapshot, message: str, author: str) -> tuple[Repo, str | Non
     return repo, commit
 
 
-def parse(argv: list[str] | None) -> argparse.Namespace:
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--source", type=Path, help="git repository to copy")
     parser.add_argument("--dest", default="cc-copy", help="subfolder to create")
@@ -161,18 +144,18 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse(argv)
+    args = parse_args(argv)
     try:
-        source = git_root(args.source or Path.cwd())
-    except subprocess.CalledProcessError:
+        source = find_git_root(args.source or Path.cwd())
+    except SourceControlError:
         print("cc_snapshot: not inside a git repository", file=sys.stderr)
         return 1
     dest = (source / args.dest).resolve()
     try:
         if dest.exists():
-            clear(dest, source)
-        snapshot = plan(source, dest)
-        repo, commit = make(snapshot, args.message, getpass.getuser())
+            delete_old_snapshot(dest, source)
+        snapshot = plan_snapshot(source, dest)
+        repo, commit = create_snapshot_repo(snapshot, args.message, getpass.getuser())
     except RepoError as error:
         print(f"cc_snapshot: {error}", file=sys.stderr)
         return 1

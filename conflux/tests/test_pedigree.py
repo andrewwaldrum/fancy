@@ -12,7 +12,7 @@ from pathlib import Path
 from conflux.pedigree import empty, observe, pedigrees, scan
 from conflux.pedigree import store as st
 from conflux.pedigree import workbook as wb
-from conflux.pedigree.scan import scan_tree
+from conflux.pedigree.scan import scan_python_files
 from conflux.pedigree.cli import main
 from conflux.pedigree.link import UNKNOWN, index, match, needs
 
@@ -277,31 +277,33 @@ class StoreTests(Fixture):
         saved = (pp / st.VERSIONS).read_text()
         self.assertIn('"source":"pkg/core.py:', saved)  # relative to .pp's folder
         self.assertEqual(observe(again, self.scanned()), [])
-        self.assertEqual(st.digests(pp), pedigrees(pedigree))
+        self.assertEqual(st.read_digests(pp), pedigrees(pedigree))
         self.assertEqual(st.load(self.root / "none").nodes, {})
 
     def test_events_are_appended_and_tags_are_booleans(self):
         pp = self.root / ".pp"
         st.add_event(pp, "ab12", st.Event("Tested.Unit", time=1))
         st.add_event(pp, ["ab12", "cd34"], st.Event("Dev.Good", time=2))
-        self.assertEqual(st.tags(pp, "ab12"), {"Tested.Unit", "Dev.Good"})
+        self.assertEqual(st.current_tags(pp, "ab12"), {"Tested.Unit", "Dev.Good"})
         st.add_event(pp, "ab12", st.Event("Dev.Good", False, time=3))
-        self.assertEqual(st.tags(pp, "ab12"), {"Tested.Unit"})
-        self.assertEqual(len(st.events(pp, "ab12")), 3)
+        self.assertEqual(st.current_tags(pp, "ab12"), {"Tested.Unit"})
+        self.assertEqual(len(st.read_events(pp, "ab12")), 3)
         self.assertEqual(len(st.event_path(pp, "ab12").read_text().splitlines()), 3)
-        self.assertEqual(st.tags(pp, "cd34"), {"Dev.Good"})
+        self.assertEqual(st.current_tags(pp, "cd34"), {"Dev.Good"})
         with self.assertRaises(st.StoreError):
             st.add_event(pp, "ab12", st.Event("not a tag"))
 
     def test_find(self):
         (self.root / ".git").mkdir()
         inner = self.root / "pkg"
-        self.assertEqual(st.find(inner), (self.root / ".pp").resolve())
+        self.assertEqual(st.find_store(inner), (self.root / ".pp").resolve())
         (inner / ".pp").mkdir()
-        self.assertEqual(st.find(inner), (inner / ".pp").resolve())
+        self.assertEqual(st.find_store(inner), (inner / ".pp").resolve())
         custom = {"PEDIGREE_PP": str(self.root / "elsewhere")}
-        self.assertEqual(st.chosen(custom, inner), (self.root / "elsewhere").resolve())
-        self.assertEqual(st.chosen({}, inner), (inner / ".pp").resolve())
+        self.assertEqual(
+            st.choose_store(custom, inner), (self.root / "elsewhere").resolve()
+        )
+        self.assertEqual(st.choose_store({}, inner), (inner / ".pp").resolve())
 
 
 class CommandTests(Fixture):
@@ -412,7 +414,10 @@ def run_quiet(*args, cwd):
 
 class TreeTests(Fixture):
     def test_a_git_revision_scans_like_its_checkout(self):
-        from conflux.pedigree.trees import git_tree, work_tree
+        from conflux.pedigree.python_files import (
+            read_python_files,
+            read_python_files_at,
+        )
 
         try:
             run_quiet("git", "init", "-q", cwd=self.root)
@@ -432,9 +437,12 @@ class TreeTests(Fixture):
         )
         self.edit("pkg/core.py", "x + LIMIT", "x - LIMIT")  # after the commit
         at_commit = empty()
-        observe(at_commit, scan_tree(git_tree("HEAD", ["pkg"], self.root)))
+        observe(
+            at_commit,
+            scan_python_files(read_python_files_at("HEAD", ["pkg"], self.root)),
+        )
         now = empty()
-        observe(now, scan_tree(work_tree(self.root / "pkg")))
+        observe(now, scan_python_files(read_python_files(self.root / "pkg")))
         self.assertEqual(set(at_commit.nodes), set(now.nodes))
         self.assertNotEqual(
             at_commit.nodes["pkg.core.helper"].digest,
@@ -445,7 +453,7 @@ class TreeTests(Fixture):
         )
 
     def test_a_cit_revision_is_read_from_objects(self):
-        from conflux.pedigree.trees import tree_at
+        from conflux.pedigree.python_files import read_python_files_at
         from conflux.vcs import commands as cmd
         from conflux.vcs.repo import init_repo
 
@@ -453,10 +461,10 @@ class TreeTests(Fixture):
         cmd.add(repo, ["."])
         cmd.commit(repo, "c", author="t", time=1)
         self.edit("pkg/core.py", "x + LIMIT", "x - LIMIT")
-        tree = tree_at("HEAD", ["pkg"], self.root)
-        self.assertIn("x + LIMIT", tree.files[Path("pkg/core.py")])
-        self.assertEqual(tree.module_of(Path("pkg/core.py")), "pkg.core")
-        self.assertEqual(tree.module_of(Path("pkg/__init__.py")), "pkg")
+        files = read_python_files_at("HEAD", ["pkg"], self.root)
+        self.assertIn("x + LIMIT", files.texts[Path("pkg/core.py")])
+        self.assertEqual(files.module_of(Path("pkg/core.py")), "pkg.core")
+        self.assertEqual(files.module_of(Path("pkg/__init__.py")), "pkg")
 
 
 class DiffAndWorkbookTests(Fixture):
@@ -514,10 +522,14 @@ class DiffAndWorkbookTests(Fixture):
         self.assertIn("tag Dev.Good  pkg.core.helper", out)
         self.assertIn("untag Tested.Unit  pkg.core.helper", out)
         self.assertIn("tag Review.Done  pkg.core.helper", out)
-        self.assertEqual(st.tags(pp, helper.pedigree), {"Tested.Unit"})  # --check
+        self.assertEqual(
+            st.current_tags(pp, helper.pedigree), {"Tested.Unit"}
+        )  # --check
         self.run_main("ingest", book, "--pp", pp)
-        self.assertEqual(st.tags(pp, helper.pedigree), {"Dev.Good", "Review.Done"})
-        self.assertEqual(st.events(pp, helper.pedigree)[-1].note, "looked at it")
+        self.assertEqual(
+            st.current_tags(pp, helper.pedigree), {"Dev.Good", "Review.Done"}
+        )
+        self.assertEqual(st.read_events(pp, helper.pedigree)[-1].note, "looked at it")
         self.assertIn(
             "ingested: 0 events", self.run_main("ingest", book, "--pp", pp)[1]
         )
@@ -591,8 +603,10 @@ class PytestPluginTests(Fixture):
         self.assertIn("1 failed, 2 passed", done.stdout)
         self.assertIn("Tested.Unit: set on", done.stdout)
         pp = self.root / ".pp"
-        digests = st.digests(pp)
-        tagged = {n for n, d in digests.items() if "Tested.Unit" in st.tags(pp, d)}
+        digests = st.read_digests(pp)
+        tagged = {
+            n for n, d in digests.items() if "Tested.Unit" in st.current_tags(pp, d)
+        }
         self.assertTrue(
             {
                 "test_pkg.test_far",
@@ -606,12 +620,12 @@ class PytestPluginTests(Fixture):
             tagged,
         )
         self.assertNotIn("pkg.core.alone", tagged)  # its test failed
-        cleared = st.tags_of(st.events(pp, digests["pkg.core.alone"]))
+        cleared = st.latest_tag_values(st.read_events(pp, digests["pkg.core.alone"]))
         self.assertEqual(cleared, {"Tested.Unit": False})
         self.assertNotIn("pkg.core.odd", tagged)  # nothing reaches it
         # Fix it: a -k run tags only what it ran.
         self.edit("tests/test_pkg.py", '== "wrong"', "!= 'wrong'")
         done = self.run_pytest("-k", "alone")
         self.assertIn("1 passed", done.stdout)
-        digests = st.digests(pp)
-        self.assertIn("Tested.Unit", st.tags(pp, digests["pkg.core.alone"]))
+        digests = st.read_digests(pp)
+        self.assertIn("Tested.Unit", st.current_tags(pp, digests["pkg.core.alone"]))

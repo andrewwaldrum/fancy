@@ -21,10 +21,8 @@ there.
 
 from __future__ import annotations
 
-import getpass
 import os
 import re
-import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,10 +30,10 @@ from pathlib import Path
 import pytest
 
 from . import store as st
-from . import vcs
+from .store_versioning import commit_store
 from .scan import scan
 from .state import Pedigree, closure, observe
-from .trees import module_name, on_disk
+from .python_files import is_package_on_disk, module_name
 
 TAG = "Tested.Unit"
 PARAMETERS = re.compile(r"\[.*\]$")
@@ -71,14 +69,14 @@ def name_of_test(path: Path, nodeid: str) -> str:
     """The definition a test is: its module's name, then the classes and
     function in the node id, parameters dropped."""
     parts = [PARAMETERS.sub("", p) for p in nodeid.split("::")[1:]]
-    return ".".join([module_name(path.resolve(), on_disk), *parts])
+    return ".".join([module_name(path.resolve(), is_package_on_disk), *parts])
 
 
 def pytest_configure(config) -> None:
     if not config.getoption("pedigree"):
         return
     root = Path(str(config.rootpath))
-    pp = config.getoption("pedigree_pp") or st.chosen(os.environ, root)
+    pp = config.getoption("pedigree_pp") or st.choose_store(os.environ, root)
     paths = [str(root / p) for p in config.getini("pedigree_paths")] or [str(root)]
     pedigree = st.load(pp)
     observe(pedigree, scan([os.path.relpath(p) for p in paths]))
@@ -121,7 +119,7 @@ def pytest_sessionfinish(session) -> None:
         return
     failing = reached(run, run.failed)
     passing = reached(run, run.passed) - failing
-    stamp = {"author": getpass.getuser(), "time": int(time.time())}
+    stamp = st.stamp_now()
     note = f"pytest: {len(run.passed)} passed, {len(run.failed)} failed"
     on = st.add_event(
         run.pp, digests_of(run, passing), st.Event(run.tag, True, note=note, **stamp)
@@ -129,7 +127,7 @@ def pytest_sessionfinish(session) -> None:
     off = st.add_event(
         run.pp, digests_of(run, failing), st.Event(run.tag, False, note=note, **stamp)
     )
-    vcs.commit(run.pp, f"pytest: {run.tag} on {on}, off {off}", **stamp)
+    commit_store(run.pp, f"pytest: {run.tag} on {on}, off {off}", **stamp)
     run.summary = [
         f"{run.tag}: set on {on} pedigrees ({len(passing)} definitions, "
         f"{len(run.passed)} tests passed)",

@@ -28,7 +28,6 @@ import os
 import platform
 import resource
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -55,6 +54,7 @@ from generate import (  # noqa: E402
     show_size,
 )
 
+from conflux.source_control import SourceControlError, find_source_control  # noqa: E402
 from conflux.vcs.cli import run_captured  # noqa: E402
 from conflux.vcs.repo import DIR  # noqa: E402
 
@@ -364,18 +364,19 @@ def run_isolated(
     return result
 
 
-def git_source() -> dict:
-    def git(*argv: str) -> str:
-        done = subprocess.run(
-            ["git", *argv], cwd=PROJECT, capture_output=True, text=True
-        )
-        return done.stdout.strip() if done.returncode == 0 else ""
-
-    return {
-        "commit": git("rev-parse", "HEAD"),
-        "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
-        "dirty": bool(git("status", "--porcelain", "--", "src")),
-    }
+def source_state() -> dict:
+    """The code being measured: its commit, branch, and whether src has
+    uncommitted changes, from whichever repository holds the project."""
+    try:
+        repo = find_source_control(PROJECT)
+        src = (PROJECT / "src").resolve().relative_to(repo.root).as_posix()
+        return {
+            "commit": repo.head_commit() or "",
+            "branch": repo.current_branch() or "",
+            "dirty": repo.is_dirty([src]),
+        }
+    except SourceControlError:
+        return {"commit": "", "branch": "", "dirty": False}
 
 
 def machine() -> dict:
@@ -505,7 +506,7 @@ def run(
     report = {
         "label": label,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "source": git_source(),
+        "source": source_state(),
         "machine": machine(),
         "settings": {
             "preset": preset,

@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
+# echo_notice - print "[step] description", in colour on a terminal.
+#
+#   echo_notice snapshot "copy this repository"
+#   NO_COLOR=1 echo_notice test "run the unit tests"
 
-
-function _echo_info()
+function echo_notice()
 {
-    local _verb=$1
+    local _step="$1"
     shift
-    local _message="$*" 
-    local _color='' 
+    local _description="$*"
+    local _yellow=''
+    local _green=''
     local _reset=''
-    if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
-        _b_cyan=$'\033[1;36m'
+    if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
         _yellow=$'\033[1;33m'
-
         _green=$'\033[1;32m'
         _reset=$'\033[0m'
     fi
-    printf '%s[%s%s%s]%s %s\n' "$_yellow" "$_green" "$_verb" "$_yellow" "$_reset" "${_message}"
+    printf '%s[%s%s%s]%s %s\n' "$_yellow" "$_green" "$_step" "$_yellow" "$_reset" "$_description"
 }
 
-_echo_info "$@"
+echo_notice "$@"

@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# ez - shared helpers for the scripts in this folder.
+# ez_pytest_python - print the python that pytest runs on.
 #
+#   ez_pytest_python
+#   EZ_PYTHON="$(ez_pytest_python)" ez_pedigree record
 
-EZ_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src" && pwd)"
-EZ_PYTHON="${EZ_PYTHON:-python3.12}"
-
-function _ez_pytest_python()
+function ez_pytest_python()
 {
-    local _pytest="$(command -v pytest)" || {
-        echo "ez: pytest isn't installed" >&2
+    local _pytest
+    _pytest="$(command -v pytest)" || {
+        echo "ez_pytest_python: pytest isn't installed" >&2
         return 1
     }
-    # Extract the shebang line from the pytest executable to determine which Python interpreter it uses
+    # pytest's first line is "#!<the python it runs on>".
     sed -n '1s/^#! *//p' "$_pytest"
 }
-_ez_pytest_python $@
+
+ez_pytest_python "$@" || exit 1

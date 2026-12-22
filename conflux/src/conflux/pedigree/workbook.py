@@ -144,7 +144,7 @@ def read(text: str) -> list[Row]:
 
 
 def current(pp: Path, digest: Hash) -> dict[Tag, bool]:
-    return st.tags_of(st.events(pp, digest))
+    return st.latest_tag_values(st.read_events(pp, digest))
 
 
 def rows_of(

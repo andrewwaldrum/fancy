@@ -394,7 +394,7 @@ def revision_lines(repo: Repo, count: int = 5) -> list[str]:
         return ["  (no commits yet)"]
     lines = []
     for oid, commit in log_order(repo.objects, head)[:count]:
-        subject = commit.message.splitlines()[0] if commit.message else ""
+        subject = commit.subject
         lines.append(f"  {oid[:8]}  {subject}")
     return lines
 

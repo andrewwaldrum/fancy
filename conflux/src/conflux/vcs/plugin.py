@@ -38,6 +38,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, get_args
 
+from conflux.lists import as_list  # noqa: F401 (plugins import it from here)
+
 from .repo import Repo
 
 Effect = Literal["reads", "writes", "refs", "remote"]
@@ -162,13 +164,6 @@ class Command:
 # ===================================================================
 # Helpers for commands
 # ===================================================================
-
-
-def as_list(value: str | Iterable[str] | None) -> list[str]:
-    """A single value as a list of one; None as an empty list."""
-    if value is None:
-        return []
-    return [value] if isinstance(value, str) else list(value)
 
 
 def short(oid: str | None) -> str:

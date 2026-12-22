@@ -61,6 +61,16 @@ class Commit:
     time: int = 0
     message: str = ""
 
+    @property
+    def subject(self) -> str:
+        """The message's first line."""
+        return subject_of(self.message)
+
+
+def subject_of(message: str) -> str:
+    """A message's first line ("" for none)."""
+    return message.splitlines()[0] if message else ""
+
 
 # ===================================================================
 # Encoding
