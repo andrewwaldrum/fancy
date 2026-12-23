@@ -2,78 +2,119 @@
 
 A peer holds its own replica of the shared log (a Ledger), and writes to
 it only what it is the authority for: its player's control inputs, and
-the effects its own bots decide on. Everything else arrives by sync.
-Nothing here draws anything; a view is rendered from a peer's state.
+the effects its own drones decide on. Everything else arrives by sync.
+Nothing here draws or talks to the network: a view is rendered from a
+peer's state (render.py), and peers are linked in one process
+(session.py) or over HTTP (net.py, process.py).
 """
 
 from __future__ import annotations
 
+import math
 import random
 from dataclasses import dataclass, field
-from functools import partial
+from typing import Any
 
-from .bots import Heading, choose_heading, decide_bot_effect
-from .effects import Effect, apply_effect, bots_of, empty_state
-from .ledger import Ledger
-from .world import WorldMap
+from .bots import Heading, choose_heading, decide_drone_effect, find_start_cube
+from .controls import ship_effects
+from .effects import (
+    drones_of,
+    found_effect,
+    launch_effect,
+    spawn_effect,
+)
+from .honeycomb import Point
+from .ledger import Journal, Ledger
+from .store import make_ledger
+from .world import World, WorldSpec, start_column
 
 PeerName = str
-
-BOT_STEP_EVERY = 2
-"""Ticks between bot actions."""
+Message = dict[str, Any]
+"""A player's control input (see controls.py)."""
+DRONE_STEP_EVERY = 2
+"""Ticks between drone actions."""
+SHIP_ALTITUDE = 6
+"""How far above its tower a ship starts."""
 
 
 @dataclass
 class Peer:
     name: PeerName
-    world: WorldMap
+    world: World
     ledger: Ledger
     rng: random.Random
-    inputs: list[Effect] = field(default_factory=list)
+    flies_ship: bool
+    """It has a ship (a player); otherwise it runs a drone colony."""
+    inputs: list[Message] = field(default_factory=list)
     """Control inputs waiting for the next tick."""
-    bots_named: int = 0
-    """Bot names this peer has handed out: "<peer>.<n>"."""
     headings: dict[str, Heading] = field(default_factory=dict)
-    """Where each of this peer's bots roams: its memory, never synced."""
+    """Where each of this peer's drones roams: its memory, never synced."""
+    tick: int = 0
 
 
-def make_peer(name: PeerName, world: WorldMap) -> Peer:
-    ledger = Ledger(
-        empty_state(), replica=name, apply_in_place=partial(apply_effect, world)
-    )
-    return Peer(name, world, ledger, random.Random(f"{world.seed}:{name}"))
+def make_peer(
+    name: PeerName, world: World, flies_ship: bool, journal: Journal | None = None
+) -> Peer:
+    rng = random.Random(f"{world.spec.seed}:{name}")
+    return Peer(name, world, make_ledger(world, name, journal), rng, flies_ship)
 
 
-def peek_next_bot_name(peer: Peer) -> str:
-    return f"{peer.name}.{peer.bots_named}"
+def next_drone_name(peer: Peer) -> str:
+    """A name no drone of this peer has had: one past the highest."""
+    numbers = [
+        int(d.rsplit(".", 1)[1]) for d in drones_of(peer.ledger.state, peer.name)
+    ]
+    return f"{peer.name}.{max(numbers, default=-1) + 1}"
 
 
-def name_next_bot(peer: Peer) -> str:
-    name = peek_next_bot_name(peer)
-    peer.bots_named += 1
-    return name
+def yaw_toward_centre(spec: WorldSpec, cube: Point) -> int:
+    """The heading (15 degree steps) from a cube to the world's middle."""
+    dx, dz = spec.width / 2 - cube[0], spec.depth / 2 - cube[2]
+    return int(round(math.degrees(math.atan2(dx, -dz)) / 15) * 15) % 360
 
 
-def queue_input(peer: Peer, effect: Effect) -> None:
-    peer.inputs.append(effect)
+def start_peer(peer: Peer) -> None:
+    """Its tower, and its ship or first drone, unless it has them (a
+    resumed game)."""
+    world, column = peer.world, start_column(peer.world.spec, peer.name)
+    if peer.name not in peer.ledger.state["towers"]:
+        base = find_start_cube(world, peer.ledger.state, column)
+        peer.ledger.write(found_effect(peer.name, base))
+    tower = peer.ledger.state["towers"][peer.name]
+    if peer.flies_ship:
+        if peer.name not in peer.ledger.state["ships"]:
+            x, y, z = tower["x"], tower["y"], tower["z"]
+            above = (x + 0.5, y + 1.5 + SHIP_ALTITUDE, z + 0.5)
+            yaw = yaw_toward_centre(world.spec, (x, y, z))
+            peer.ledger.write(launch_effect(peer.name, above, yaw))
+    elif not drones_of(peer.ledger.state, peer.name):
+        x, y, z = find_start_cube(world, peer.ledger.state, column)
+        point = (x + 0.5, y + 0.5, z + 0.5)
+        peer.ledger.write(spawn_effect(next_drone_name(peer), peer.name, point))
 
 
-def step_peer(peer: Peer, tick: int) -> None:
-    """One tick: write the queued inputs, then let this peer's bots act."""
-    for effect in peer.inputs:
-        peer.ledger.write(effect)
+def queue_input(peer: Peer, message: Message) -> None:
+    peer.inputs.append(message)
+
+
+def step_peer(peer: Peer) -> None:
+    """One tick: the queued inputs as effects (read against the state as
+    it is now), then this peer's drones act."""
+    peer.tick += 1
+    for message in peer.inputs:
+        state = peer.ledger.state
+        for effect in ship_effects(peer.world, state, peer.name, message, peer.tick):
+            peer.ledger.write(effect)
     peer.inputs.clear()
-    if tick % BOT_STEP_EVERY:
+    if peer.tick % DRONE_STEP_EVERY:
         return
-    for bot in bots_of(peer.ledger.state, peer.name):
-        new_bot = peek_next_bot_name(peer)
-        heading = choose_heading(peer.rng, peer.headings.get(bot))
-        effect = decide_bot_effect(peer.world, peer.ledger.state, bot, new_bot, heading)
+    for drone in drones_of(peer.ledger.state, peer.name):
+        heading = choose_heading(peer.rng, peer.headings.get(drone))
+        effect = decide_drone_effect(
+            peer.world, peer.ledger.state, drone, next_drone_name(peer), heading
+        )
         if effect is None:
             heading = choose_heading(peer.rng, None)  # blocked: turn
-        peer.headings[bot] = heading
-        if effect is None:
-            continue
-        if effect[0] == "build":
-            name_next_bot(peer)  # used now, even if the build fails
-        peer.ledger.write(effect)
+        peer.headings[drone] = heading
+        if effect is not None:
+            peer.ledger.write(effect)

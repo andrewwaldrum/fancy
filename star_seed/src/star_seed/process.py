@@ -1,0 +1,240 @@
+"""A peer as its own process: the game loop, sync over HTTP, and the page.
+
+    GET  /          the page (web/index.html)
+    GET  /config    this peer's name, and every view's name and URL
+    GET  /frames    server-sent events: a frame per tick, with the chunks
+                    of world that changed since this stream last sent them
+    GET  /sync?since=N   changes after a cursor (see net.py); 503 when
+                    this peer is isolated
+    POST /input     a control message (see controls.py), or
+                    {"isolate": true} to cut this peer off, or reconnect it
+
+Three threads: the game loop (TICKS_PER_SECOND), the sync loop (pulls
+from every other peer each SYNC_SECONDS), and the HTTP server. They
+share the game behind one lock; fetching over the network happens
+outside it.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from .net import (
+    Remote,
+    SyncError,
+    batch_since,
+    certified_clock,
+    certified_point,
+    fetch_over_http,
+    pull_from,
+)
+from .peer import Peer, make_peer, queue_input, start_peer, step_peer
+from .render import Surfaces, chunks_json, entity_frame, refresh_surfaces
+from .store import journal_to, open_store, read_changes
+from .world import WorldSpec, generate_world
+
+PAGE = Path(__file__).parent / "web" / "index.html"
+TICKS_PER_SECOND = 10
+SYNC_SECONDS = 0.5
+
+
+class Isolated(Exception):
+    """This peer is cut off, and doesn't answer syncs."""
+
+
+class PeerGame:
+    """One peer, its links to the others, and what it shows."""
+
+    def __init__(self, peer: Peer, remotes: list[Remote], views: list[dict]):
+        self.peer = peer
+        self.remotes = remotes
+        self.views = views
+        self.epoch = uuid.uuid4().hex
+        self.isolated = False
+        self.lock = threading.Lock()
+        self.new_frame = threading.Condition(self.lock)
+        self.surfaces = Surfaces(peer.world)
+        self.certified: tuple[int, str] = (0, peer.ledger.digest_at_clock(0))
+        self.frame_number = 0
+        self.entities = "{}"
+        with self.lock:
+            self.render()
+
+    # --- loops ---
+
+    def render(self) -> None:
+        """A new frame (call holding the lock)."""
+        refresh_surfaces(self.surfaces, self.peer.ledger.state["cells"])
+        frame = entity_frame(self.peer, self.certified, self.isolated)
+        self.entities = json.dumps(frame, separators=(",", ":"))
+        self.frame_number += 1
+        self.new_frame.notify_all()
+
+    def tick_forever(self) -> None:
+        period, next_tick = 1 / TICKS_PER_SECOND, time.monotonic()
+        while True:
+            with self.lock:
+                step_peer(self.peer)
+                self.render()
+            next_tick += period
+            time.sleep(max(0.0, next_tick - time.monotonic()))
+
+    def sync_forever(self) -> None:
+        while True:
+            time.sleep(SYNC_SECONDS)
+            if self.isolated:
+                continue
+            for remote in self.remotes:
+                try:
+                    pull_from(self.peer.ledger, remote, self.lock)
+                except SyncError:
+                    pass  # it's down or isolated: try again next time
+            with self.lock:
+                self.certify()
+
+    def certify(self) -> None:
+        """The digest at the latest certified point, if it moved."""
+        clock = certified_clock(self.peer.ledger, self.remotes)
+        point = certified_point(clock)
+        if point != self.certified[0]:
+            self.certified = (point, self.peer.ledger.digest_at_clock(point))
+
+    # --- requests ---
+
+    def batch(self, cursor: int) -> dict:
+        with self.lock:
+            if self.isolated:
+                raise Isolated()
+            return batch_since(self.peer.ledger, self.epoch, cursor)
+
+    def take_input(self, message: dict) -> None:
+        """A control message: "isolate" here, the rest at the next tick."""
+        if not isinstance(message, dict):
+            raise TypeError("input is a JSON object")
+        with self.lock:
+            if message.get("isolate"):
+                self.isolated = not self.isolated
+            queue_input(self.peer, message)
+
+    def next_frame(self, after: int, sent: dict) -> tuple[int, str]:
+        """The next frame after number `after`, with the chunks not yet sent."""
+        with self.new_frame:
+            self.new_frame.wait_for(lambda: self.frame_number != after, timeout=1)
+            chunks = chunks_json(self.surfaces, sent)
+            return self.frame_number, '{"chunks":' + chunks + "," + self.entities[1:]
+
+
+class PeerServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, game: PeerGame):
+        super().__init__(address, PeerHandler)
+        self.game = game
+
+
+class PeerHandler(BaseHTTPRequestHandler):
+    server: PeerServer
+
+    def log_message(self, *args) -> None:  # quiet
+        pass
+
+    def do_GET(self) -> None:
+        url = urlparse(self.path)
+        if url.path == "/":
+            self.send_body(PAGE.read_bytes(), "text/html; charset=utf-8")
+        elif url.path == "/config":
+            game = self.server.game
+            config = {"name": game.peer.name, "views": game.views}
+            self.send_json(config)
+        elif url.path == "/sync":
+            since = int(parse_qs(url.query).get("since", ["0"])[0])
+            try:
+                self.send_json(self.server.game.batch(since))
+            except Isolated:
+                self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "isolated")
+        elif url.path == "/frames":
+            self.stream_frames()
+        else:
+            self.send_error(HTTPStatus.NOT_FOUND)
+
+    def do_POST(self) -> None:
+        if self.path != "/input":
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        length = int(self.headers.get("Content-Length", 0))
+        try:
+            self.server.game.take_input(json.loads(self.rfile.read(length) or b"{}"))
+        except (ValueError, TypeError, KeyError, IndexError):
+            self.send_error(HTTPStatus.BAD_REQUEST)
+            return
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self.end_headers()
+
+    def send_body(self, body: bytes, kind: str) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the client gave up waiting (a sync timeout)
+
+    def send_json(self, value) -> None:
+        self.send_body(json.dumps(value).encode(), "application/json")
+
+    def stream_frames(self) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        number, sent = 0, {}
+        try:
+            while True:
+                number, frame = self.server.game.next_frame(number, sent)
+                self.wfile.write(f"data: {frame}\n\n".encode())
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def run_peer(
+    name: str,
+    port: int,
+    others: list[tuple[str, str]],
+    spec: WorldSpec,
+    store: Path,
+    flies_ship: bool,
+) -> None:
+    """Runs one peer until interrupted. `others` are (name, url) pairs.
+    Resumes from the store if it holds this world."""
+    spec = open_store(store, spec)
+    world = generate_world(spec)
+    peer = make_peer(name, world, flies_ship)
+    peer.ledger.merge(read_changes(store))  # already in the store
+    peer.ledger.journal = journal_to(store)
+    start_peer(peer)
+    remotes = [Remote(other, fetch_over_http(url)) for other, url in others]
+    views = [{"name": name, "url": f"http://127.0.0.1:{port}"}] + [
+        {"name": other, "url": url} for other, url in others
+    ]
+    game = PeerGame(peer, remotes, views)
+    for loop in (game.tick_forever, game.sync_forever):
+        threading.Thread(target=loop, daemon=True).start()
+    server = PeerServer(("127.0.0.1", port), game)
+    print(f"{name}: http://127.0.0.1:{port}  ({peer.ledger.change_count()} changes)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

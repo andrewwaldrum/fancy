@@ -1,170 +1,286 @@
-"""The world map: procedural terrain from a seed.
+"""The world: Minecraft-style terrain from a seed, built of the honeycomb's
+tetrahedra and octahedra (see honeycomb.py).
 
-The map is never stored or synced: every peer generates the same one from
-the same seed. Only what changes it (mining, blasting) goes into the shared
-log, as overrides of single tiles.
+The world is never stored or synced: every peer generates the same one
+from the same seed, and only the changes to it go into the shared log.
 
-    generate_map(seed)        caves of rock, veins of ore, a bedrock border
-    tile_at(world, tiles, c)  a tile, with the log's overrides applied
+    heights     rolling hills, and ridged mountains where the land is high
+    soil        the top two units of land
+    caves       worms: random walks that carve tunnels through the stone
+    crystal     clusters of ore, mostly underground
+    spires      columns of light standing on the land
+    bedrock     the floor
+    sea         below SEA_LEVEL, open: drawn as the grid
+
+A level-0 cell's material is what's at its centre. A finer cell (a piece
+of one that split) has its level-0 ancestor's material.
 """
 
 from __future__ import annotations
 
-import random
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, field
 
-Tile = str
-"""One character: EMPTY, ROCK, ORE, or BEDROCK."""
+from .honeycomb import OCT, TET, Cell, Point, centre_of, root_of
+from .noise import fractal_noise_2d, hash_ints, hash_unit, ridged_noise_2d
 
-EMPTY: Tile = " "
-ROCK: Tile = "#"
-ORE: Tile = "*"
-BEDROCK: Tile = "X"
-SOLID = frozenset({ROCK, ORE, BEDROCK})
-DIGGABLE = frozenset({ROCK, ORE})
+Material = int
+AIR: Material = 0
+STONE: Material = 1
+SOIL: Material = 2
+CRYSTAL: Material = 3
+LIGHT: Material = 4
+BEDROCK: Material = 5
+MATERIALS = {
+    AIR: "air",
+    STONE: "stone",
+    SOIL: "soil",
+    CRYSTAL: "crystal",
+    LIGHT: "light",
+    BEDROCK: "bedrock",
+}
 
-Cell = tuple[int, int]
-"""(x, y) on the map."""
+CHUNK = 16
+"""Columns per chunk side: what's generated, and redrawn, together."""
+BUCKET = 8
+"""The side of the boxes crystal is indexed by, for drones to find it."""
 
-CellKey = str
-"""A cell as a JSON object key: "x,y"."""
-
-TileOverrides = Mapping[CellKey, Tile]
-"""Tiles that differ from the generated map, by cell."""
-
-STEPS: tuple[Cell, ...] = ((1, 0), (-1, 0), (0, 1), (0, -1))
-
-WIDTH = 96
-HEIGHT = 64
-ROCK_FILL = 0.47
-SMOOTHING_ROUNDS = 4
-ORE_VEINS = 90
-ORE_VEIN_LENGTH = 10
+SOIL_DEPTH = 2.0
+WORMS_PER_CHUNK = 2
+WORM_STEPS = 36
+CRYSTALS_PER_CHUNK = 7
+SPIRES_PER_CHUNK = 2
 
 
 @dataclass(frozen=True)
-class WorldMap:
-    """The generated terrain, one string per row."""
+class WorldSpec:
+    """Everything the world is made from: the same spec, the same world."""
 
     seed: int
-    width: int
-    height: int
-    rows: tuple[str, ...]
-
-    def base_tile(self, cell: Cell) -> Tile:
-        x, y = cell
-        if not (0 <= x < self.width and 0 <= y < self.height):
-            return BEDROCK
-        return self.rows[y][x]
+    width: int = 64
+    height: int = 32
+    depth: int = 64
+    sea_level: int = 9
 
 
-def cell_key(cell: Cell) -> CellKey:
-    return f"{cell[0]},{cell[1]}"
+Chunk = tuple[int, int]
+"""(x, z) of a chunk: columns x // CHUNK, z // CHUNK."""
 
 
-def cell_of(key: CellKey) -> Cell:
-    x, y = key.split(",")
-    return int(x), int(y)
+@dataclass
+class World:
+    """A spec and what's been worked out from it (on demand, then kept)."""
 
+    spec: WorldSpec
+    carved_cubes: set[Point] = field(default_factory=set)
+    carved_points: set[Point] = field(default_factory=set)
+    crystal_cubes: set[Point] = field(default_factory=set)
+    crystal_points: set[Point] = field(default_factory=set)
+    spire_cubes: set[Point] = field(default_factory=set)
+    heights: dict[tuple[int, int], float] = field(default_factory=dict)
+    materials: dict[Cell, Material] = field(default_factory=dict)
+    crystal_buckets: dict[Point, list[Cell]] = field(default_factory=dict)
+    """The level-0 crystal cells, by bucket (see `bucket_of`)."""
 
-def neighbours_of(cell: Cell) -> Iterator[Cell]:
-    """The four cells beside one."""
-    x, y = cell
-    for dx, dy in STEPS:
-        yield x + dx, y + dy
-
-
-def is_adjacent(a: Cell, b: Cell) -> bool:
-    return abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1
-
-
-def tile_at(world: WorldMap, tiles: TileOverrides, cell: Cell) -> Tile:
-    """The tile at a cell now: the log's override, or the generated one."""
-    return tiles.get(cell_key(cell), world.base_tile(cell))
+    @property
+    def chunks(self) -> list[Chunk]:
+        s = self.spec
+        return [
+            (cx, cz)
+            for cx in range(math.ceil(s.width / CHUNK))
+            for cz in range(math.ceil(s.depth / CHUNK))
+        ]
 
 
 # ===================================================================
-# Generation
+# Height
 # ===================================================================
 
-Grid = list[list[Tile]]
+
+def terrain_height(seed: int, x: float, z: float, top: int) -> float:
+    """The land's height at (x, z): hills everywhere, ridged mountains
+    where the continental noise is high."""
+    continent = fractal_noise_2d(seed, x / 40, z / 40, 3)
+    hills = fractal_noise_2d(seed + 10, x / 14, z / 14, 4)
+    mountainous = min(1.0, max(0.0, (continent - 0.45) * 3.5))
+    ridges = ridged_noise_2d(seed + 20, x / 18, z / 18, 4)
+    height = 4 + continent * 9 + hills * 5 + mountainous * ridges * 17
+    return min(height, top - 2)
 
 
-def fill_random_rock(rng: random.Random, width: int, height: int) -> Grid:
-    return [
-        [ROCK if rng.random() < ROCK_FILL else EMPTY for _ in range(width)]
-        for _ in range(height)
+def height_at(world: World, x2: int, z2: int) -> float:
+    """The height at (x2 / 2, z2 / 2): half units, so every cell centre."""
+    key = (x2, z2)
+    if key not in world.heights:
+        world.heights[key] = terrain_height(
+            world.spec.seed, x2 / 2, z2 / 2, world.spec.height
+        )
+    return world.heights[key]
+
+
+# ===================================================================
+# Features: caves, crystal, spires
+# ===================================================================
+
+
+def mark_ball(
+    cubes: set[Point], points: set[Point], centre: tuple[float, ...], radius: float
+) -> None:
+    """Every cube centre and lattice point within `radius` of `centre`."""
+    cx, cy, cz = centre
+    r = math.ceil(radius) + 1
+    for x in range(math.floor(cx) - r, math.floor(cx) + r + 1):
+        for y in range(math.floor(cy) - r, math.floor(cy) + r + 1):
+            for z in range(math.floor(cz) - r, math.floor(cz) + r + 1):
+                if (x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2 <= radius**2:
+                    points.add((x, y, z))
+                if (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 + (
+                    z + 0.5 - cz
+                ) ** 2 <= radius**2:
+                    cubes.add((x, y, z))
+
+
+def carve_worm(world: World, chunk: Chunk, number: int) -> None:
+    """A tunnel: a wandering walk from somewhere in the chunk."""
+    seed = world.spec.seed
+    pick = lambda *k: hash_unit(seed, 7, *chunk, number, *k)  # noqa: E731
+    x = (chunk[0] + pick(0)) * CHUNK
+    z = (chunk[1] + pick(1)) * CHUNK
+    y = 2 + pick(2) * (height_at(world, round(2 * x), round(2 * z)) - 3)
+    yaw, pitch = pick(3) * 2 * math.pi, (pick(4) - 0.5) * 0.8
+    for step in range(WORM_STEPS):
+        radius = 1.1 + 1.2 * pick(5, step)
+        mark_ball(world.carved_cubes, world.carved_points, (x, y, z), radius)
+        yaw += (pick(6, step) - 0.5) * 0.9
+        pitch = max(-0.6, min(0.6, pitch + (pick(7, step) - 0.5) * 0.5))
+        x += math.cos(yaw) * math.cos(pitch)
+        z += math.sin(yaw) * math.cos(pitch)
+        y = max(1.5, y + math.sin(pitch))
+
+
+def grow_crystal(world: World, chunk: Chunk, number: int) -> None:
+    """A cluster of ore, deeper more often than not."""
+    seed = world.spec.seed
+    pick = lambda k: hash_unit(seed, 11, *chunk, number, k)  # noqa: E731
+    x = (chunk[0] + pick(0)) * CHUNK
+    z = (chunk[1] + pick(1)) * CHUNK
+    ground = height_at(world, round(2 * x), round(2 * z))
+    y = 1.5 + pick(2) ** 0.7 * (ground - 1)
+    radius = 0.9 + 1.1 * pick(3)
+    mark_ball(world.crystal_cubes, world.crystal_points, (x, y, z), radius)
+
+
+def raise_spire(world: World, chunk: Chunk, number: int) -> None:
+    """A column of light on the land (not in the sea)."""
+    seed = world.spec.seed
+    pick = lambda k: hash_unit(seed, 13, *chunk, number, k)  # noqa: E731
+    x = chunk[0] * CHUNK + int(pick(0) * CHUNK)
+    z = chunk[1] * CHUNK + int(pick(1) * CHUNK)
+    ground = height_at(world, 2 * x + 1, 2 * z + 1)
+    if ground < world.spec.sea_level + 1 or pick(2) < 0.35:
+        return
+    top = min(world.spec.height, int(ground) + 5 + int(pick(3) * 9))
+    for y in range(int(ground), top):
+        world.spire_cubes.add((x, y, z))
+
+
+def generate_world(spec: WorldSpec) -> World:
+    """The world's features, from its seed. Materials follow on demand."""
+    world = World(spec)
+    for chunk in world.chunks:
+        for n in range(WORMS_PER_CHUNK):
+            carve_worm(world, chunk, n)
+        for n in range(CRYSTALS_PER_CHUNK):
+            grow_crystal(world, chunk, n)
+        for n in range(SPIRES_PER_CHUNK):
+            raise_spire(world, chunk, n)
+    index_crystal(world)
+    return world
+
+
+def bucket_of(point: tuple[float, float, float]) -> Point:
+    return tuple(int(c // BUCKET) for c in point)  # type: ignore[return-value]
+
+
+def index_crystal(world: World) -> None:
+    """Every generated crystal cell, by bucket."""
+    candidates = [Cell(TET, 0, *p) for p in world.crystal_cubes] + [
+        Cell(OCT, 0, *p) for p in world.crystal_points if sum(p) % 2
     ]
+    for cell in sorted(candidates):
+        if base_material(world, cell) == CRYSTAL:
+            bucket = bucket_of(centre_of(cell))
+            world.crystal_buckets.setdefault(bucket, []).append(cell)
 
 
-def count_solid_around(grid: Grid, x: int, y: int) -> int:
-    """Solid cells among the eight around (x, y); off the map counts."""
-    height, width = len(grid), len(grid[0])
-    count = 0
-    for dy in (-1, 0, 1):
-        for dx in (-1, 0, 1):
-            if dx == dy == 0:
-                continue
-            nx, ny = x + dx, y + dy
-            outside = not (0 <= nx < width and 0 <= ny < height)
-            count += outside or grid[ny][nx] != EMPTY
-    return count
+# ===================================================================
+# Materials
+# ===================================================================
 
 
-def smoothed_tile(grid: Grid, x: int, y: int) -> Tile:
-    """Rock stays with 4 solid neighbours; anything fills with 5."""
-    solid = count_solid_around(grid, x, y)
-    keeps = grid[y][x] != EMPTY and solid >= 4
-    return ROCK if keeps or solid >= 5 else EMPTY
+def is_inside(spec: WorldSpec, cell: Cell) -> bool:
+    """Whether a level-0 cell is in the world's box."""
+    x, y, z = cell.point
+    if cell.kind == TET:
+        return 0 <= x < spec.width and 0 <= y < spec.height and 0 <= z < spec.depth
+    return 0 < x < spec.width and 0 < y < spec.height and 0 < z < spec.depth
 
 
-def smooth_caves(grid: Grid) -> Grid:
-    """One cellular-automaton round: crowded cells fill, lonely ones open."""
-    return [
-        [smoothed_tile(grid, x, y) for x in range(len(grid[0]))]
-        for y in range(len(grid))
-    ]
+def generate_material(world: World, cell: Cell) -> Material:
+    """A level-0 cell's material, from the terrain and features."""
+    spec = world.spec
+    if not is_inside(spec, cell):
+        return AIR
+    cx, cy, cz = centre_of(cell)
+    if cy < 1:
+        return BEDROCK
+    point = cell.point
+    if cell.kind == TET and point in world.spire_cubes:
+        return LIGHT
+    ground = height_at(world, round(2 * cx), round(2 * cz))
+    if cy >= ground:
+        return AIR
+    carved = world.carved_cubes if cell.kind == TET else world.carved_points
+    if point in carved:
+        return AIR
+    crystal = world.crystal_cubes if cell.kind == TET else world.crystal_points
+    if point in crystal:
+        return CRYSTAL
+    return SOIL if cy >= ground - SOIL_DEPTH else STONE
 
 
-def grow_ore_veins(rng: random.Random, grid: Grid) -> None:
-    """Random walks through rock that turn it to ore."""
-    height, width = len(grid), len(grid[0])
-    for _ in range(ORE_VEINS):
-        x, y = int(rng.random() * width), int(rng.random() * height)
-        for _ in range(ORE_VEIN_LENGTH):
-            if grid[y][x] == ROCK:
-                grid[y][x] = ORE
-            dx, dy = STEPS[int(rng.random() * len(STEPS))]
-            x = min(max(x + dx, 0), width - 1)
-            y = min(max(y + dy, 0), height - 1)
+def base_material(world: World, cell: Cell) -> Material:
+    """A cell's generated material: its level-0 ancestor's."""
+    root = root_of(cell) if cell.level else cell
+    found = world.materials.get(root)
+    if found is None:
+        found = world.materials[root] = generate_material(world, root)
+    return found
 
 
-def wall_with_bedrock(grid: Grid) -> None:
-    height, width = len(grid), len(grid[0])
-    for y in range(height):
-        for x in range(width):
-            if x in (0, width - 1) or y in (0, height - 1):
-                grid[y][x] = BEDROCK
+def chunk_of(cell: Cell) -> Chunk:
+    x, _, z = centre_of(cell)
+    return int(x // CHUNK), int(z // CHUNK)
 
 
-def generate_map(seed: int, width: int = WIDTH, height: int = HEIGHT) -> WorldMap:
-    """The same terrain for the same seed, on every peer and Python."""
-    rng = random.Random(seed)
-    grid = fill_random_rock(rng, width, height)
-    for _ in range(SMOOTHING_ROUNDS):
-        grid = smooth_caves(grid)
-    grow_ore_veins(rng, grid)
-    wall_with_bedrock(grid)
-    return WorldMap(seed, width, height, tuple("".join(row) for row in grid))
+def level0_cells_of_chunk(world: World, chunk: Chunk) -> list[Cell]:
+    """Every level-0 cell whose centre is in the chunk."""
+    spec = world.spec
+    x0, z0 = chunk[0] * CHUNK, chunk[1] * CHUNK
+    cells = []
+    for x in range(x0, min(x0 + CHUNK, spec.width)):
+        for z in range(z0, min(z0 + CHUNK, spec.depth)):
+            for y in range(spec.height):
+                cells.append(Cell(TET, 0, x, y, z))
+                if (x + y + z) % 2 and x > 0 and y > 0 and z > 0:
+                    cells.append(Cell(OCT, 0, x, y, z))
+    return cells
 
 
-def find_open_cell(world: WorldMap, near: Cell) -> Cell:
-    """The empty generated cell nearest `near` (for starting places)."""
-    cells = [
-        (x, y)
-        for y in range(world.height)
-        for x in range(world.width)
-        if world.base_tile((x, y)) == EMPTY
-    ]
-    return min(cells, key=lambda c: (abs(c[0] - near[0]) + abs(c[1] - near[1]), c))
+def start_column(spec: WorldSpec, name: str) -> tuple[int, int]:
+    """A column for a peer to start over, picked from the seed and its name."""
+    salt = hash_ints(0, *name.encode())
+    return (
+        int(spec.width * (0.15 + 0.7 * hash_unit(spec.seed, 17, salt))),
+        int(spec.depth * (0.15 + 0.7 * hash_unit(spec.seed, 19, salt))),
+    )

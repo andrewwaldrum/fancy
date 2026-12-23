@@ -1,179 +1,506 @@
-"""star_seed: the map, the rules, the ledger's rollback, and peers that
-converge through conflux."""
+"""star_seed: the honeycomb, the world, breaking it, and keeping peers in sync."""
+
+from __future__ import annotations
 
 import json
-import random
-import unittest
-from functools import partial
+import math
+import threading
+import urllib.request
 
-from star_seed import effects as fx
-from star_seed.ledger import CHECKPOINT_EVERY, Ledger
-from star_seed.render import frame_of_session
-from star_seed.server import Game
+import pytest
+
+from star_seed.controls import SHIP_SPEED, TURN_STEP, find_ray_hit, ship_effects
+from star_seed.effects import (
+    TOWER_GOAL,
+    deposit_effect,
+    drones_of,
+    empty_state,
+    found_effect,
+    launch_effect,
+    spawn_effect,
+    strike_effect,
+    tower_cost,
+)
+from star_seed.fractal import (
+    EMPTY,
+    LEAF,
+    MAX_LEVEL,
+    SPLIT,
+    ROCK_LEVEL,
+    blast_sphere,
+    cell_at,
+    exposed_faces_of,
+    leaves_of,
+    level0_cell_at,
+    presence_of,
+    solid_leaf_at,
+    strike_leaf,
+    surface_of_chunk,
+)
+from star_seed.honeycomb import (
+    OCT,
+    TET,
+    cell_key,
+    cell_of_key,
+    centre_of,
+    children_of,
+    corners_of,
+    face_neighbours_of,
+    octa,
+    parent_of,
+    root_of,
+    tet,
+    volume_of,
+)
+from star_seed.motion import DRONE_RADIUS, is_free, slide
+from star_seed.net import Remote, batch_since, certified_clock, pull_from
+from star_seed.noise import hash_ints, hash_unit
+from star_seed.peer import make_peer, queue_input, start_peer, step_peer
+from star_seed.process import PeerGame, PeerServer
+from star_seed.render import Surfaces, chunks_json, entity_frame, refresh_surfaces
 from star_seed.session import (
-    BOT_PEERS,
+    COLONIES,
     YOU,
+    certified_digest,
+    local_fetch,
     start_session,
     step_session,
-    sync_peers,
-    toggle_partition,
-    your_ship_cell,
 )
-from star_seed.world import BEDROCK, EMPTY, ORE, ROCK, WorldMap, generate_map
-
-# A tiny hand-made map: bedrock around, rock and ore inside.
-TINY = WorldMap(
-    0,
-    7,
-    5,
-    (
-        "XXXXXXX",
-        "X  #* X",
-        "X   * X",
-        "X #   X",
-        "XXXXXXX",
-    ),
+from star_seed.store import (
+    StoreError,
+    journal_to,
+    open_store,
+    read_changes,
+    replay_stores,
+)
+from star_seed.world import (
+    AIR,
+    CRYSTAL,
+    STONE,
+    WorldSpec,
+    base_material,
+    generate_world,
+    start_column,
 )
 
+SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
 
-def tiny_ledger(replica: str) -> Ledger:
-    return Ledger(
-        fx.empty_state(),
-        replica=replica,
-        apply_in_place=partial(fx.apply_effect, TINY),
+
+@pytest.fixture(scope="module")
+def world():
+    return generate_world(SMALL)
+
+
+def crystal_cell(world):
+    return next(iter(world.crystal_buckets.values()))[0]
+
+
+def solid_cell(world, level=0):
+    """Some solid level-0 cell (or its first descendant at `level`)."""
+    for x in range(world.spec.width):
+        cell = tet(0, (x, 2, x))
+        if base_material(world, cell) != AIR:
+            while cell.level < level:
+                cell = children_of(cell)[0]
+            return cell
+    raise AssertionError("no solid cell")
+
+
+# ===================================================================
+# The honeycomb
+# ===================================================================
+
+SAMPLE_CELLS = [tet(0, (1, 2, 3)), octa(0, (1, 0, 0)), octa(0, (1, 1, 1))]
+SAMPLE_CELLS += [child for cell in SAMPLE_CELLS for child in children_of(cell)]
+
+
+@pytest.mark.parametrize("cell", SAMPLE_CELLS, ids=cell_key)
+def test_children_fill_their_parent(cell):
+    children = children_of(cell)
+    assert math.isclose(sum(volume_of(c) for c in children), volume_of(cell))
+    assert all(parent_of(child) == cell for child in children)
+    assert len(children) == (5 if cell.kind == TET else 14)
+
+
+@pytest.mark.parametrize("cell", SAMPLE_CELLS, ids=cell_key)
+def test_cells_are_regular(cell):
+    scale = 1 / (1 << cell.level)
+    corners = [tuple(c * scale for c in p) for p in corners_of(cell)]
+    assert len(corners) == (4 if cell.kind == TET else 6)
+    centre = centre_of(cell)
+    radii = {round(math.dist(centre, c), 9) for c in corners}
+    assert len(radii) == 1  # every corner the same distance from the centre
+    edges = {round(math.dist(a, b), 9) for a in corners for b in corners if a != b}
+    shortest = math.sqrt(2) * scale  # every edge, a face diagonal of a cube
+    assert min(edges) == round(shortest, 9)
+
+
+@pytest.mark.parametrize("cell", SAMPLE_CELLS, ids=cell_key)
+def test_keys_round_trip_and_neighbours_are_mutual(cell):
+    assert cell_of_key(cell_key(cell)) == cell
+    for neighbour in face_neighbours_of(cell):
+        assert neighbour.kind != cell.kind
+        assert cell in face_neighbours_of(neighbour)
+
+
+def test_octahedra_sit_only_on_odd_points():
+    with pytest.raises(ValueError):
+        octa(0, (0, 0, 0))
+    assert root_of(children_of(children_of(octa(0, (1, 0, 0)))[3])[2]).kind == OCT
+
+
+@pytest.mark.parametrize(
+    "point", [(4.3, 5.7, 6.1), (3.05, 2.5, 2.9), (5.5, 5.4, 5.6), (1.9, 0.2, 7.77)]
+)
+def test_each_level_finds_the_cell_inside_the_coarser_one(point):
+    for level in range(1, MAX_LEVEL + 1):
+        assert parent_of(cell_at(point, level)) == cell_at(point, level - 1)
+
+
+def test_points_find_the_cell_they_are_in():
+    for cell in (tet(0, (4, 5, 6)), octa(0, (3, 2, 2)), octa(0, (5, 5, 5))):
+        assert level0_cell_at(centre_of(cell)) == cell
+
+
+# ===================================================================
+# The world
+# ===================================================================
+
+
+def test_noise_is_fixed_by_its_inputs():
+    assert hash_ints(7, 1, 2) == hash_ints(7, 1, 2)
+    assert hash_ints(7, 1, 2) != hash_ints(7, 2, 1)
+    values = [hash_unit(7, 17, i) for i in range(2000)]
+    assert all(0 <= v < 1 for v in values)
+    assert 0.45 < sum(values) / len(values) < 0.55
+
+
+def test_the_same_spec_makes_the_same_world(world):
+    again = generate_world(SMALL)
+    assert again.carved_cubes == world.carved_cubes
+    assert again.crystal_cubes == world.crystal_cubes
+    cells = [tet(0, (x, y, x)) for x in range(32) for y in range(24)]
+    assert [base_material(again, c) for c in cells] == [
+        base_material(world, c) for c in cells
+    ]
+    other = generate_world(WorldSpec(8, width=32, height=24, depth=32, sea_level=8))
+    assert other.crystal_cubes != world.crystal_cubes
+
+
+def test_the_world_has_land_sky_and_crystal(world):
+    assert base_material(world, tet(0, (5, 0, 5))) != AIR  # bedrock
+    assert base_material(world, tet(0, (5, 23, 5))) == AIR  # sky
+    assert world.crystal_buckets
+    crystal = next(iter(world.crystal_buckets.values()))[0]
+    assert base_material(world, crystal) == CRYSTAL
+
+
+def test_peers_start_in_different_places():
+    columns = {start_column(SMALL, name) for name in (YOU, *COLONIES)}
+    assert len(columns) == 3
+
+
+# ===================================================================
+# Breaking things
+# ===================================================================
+
+
+def test_crystal_splits_until_the_last_level_then_is_gathered(world):
+    marks = {}
+    cell = crystal_cell(world)
+    assert presence_of(world, marks, cell) == LEAF
+    while cell.level < MAX_LEVEL:
+        assert strike_leaf(world, marks, cell) is None
+        assert presence_of(world, marks, cell) == SPLIT
+        cell = children_of(cell)[0]
+        assert presence_of(world, marks, cell) == LEAF
+    assert strike_leaf(world, marks, cell) == CRYSTAL
+    assert presence_of(world, marks, cell) == EMPTY
+    assert strike_leaf(world, marks, cell) is None  # nothing left to strike
+
+
+def test_rock_crumbles_sooner(world):
+    marks = {}
+    root = solid_cell(world)
+    assert base_material(world, root) != CRYSTAL
+    strike_leaf(world, marks, root)
+    piece = children_of(root)[0]
+    assert piece.level == ROCK_LEVEL
+    assert strike_leaf(world, marks, piece) == base_material(world, root)
+    assert presence_of(world, marks, piece) == EMPTY
+
+
+def test_leaves_keep_the_volume_that_is_left(world):
+    marks = {}
+    root = crystal_cell(world)
+    strike_leaf(world, marks, root)
+    first = children_of(root)[0]
+    strike_leaf(world, marks, first)
+    gathered = children_of(first)[0]
+    strike_leaf(world, marks, gathered)
+    volume = sum(volume_of(c) for c in leaves_of(world, marks, root))
+    assert math.isclose(volume, volume_of(root) - volume_of(gathered))
+
+
+def test_solid_pieces_are_found_at_any_level(world):
+    marks = {}
+    assert solid_leaf_at(world, marks, (5.5, 22.5, 5.5)) is None  # sky
+    assert solid_leaf_at(world, marks, (5.3, 0.4, 5.6)).level == 0  # bedrock
+    root = solid_cell(world)
+    strike_leaf(world, marks, root)
+    inside = centre_of(children_of(root)[0])
+    assert solid_leaf_at(world, marks, inside) == children_of(root)[0]
+
+
+def test_a_blast_empties_its_middle_and_breaks_its_edge(world):
+    marks = {}
+    centre = (16.0, 3.0, 16.0)
+    taken = blast_sphere(world, marks, centre, 2.6)
+    assert taken[STONE] > 0  # what it took, by material
+    assert presence_of(world, marks, level0_cell_at(centre)) == EMPTY
+    assert "split" in marks.values()
+    for key, mark in marks.items():
+        if mark == "gone":
+            assert math.dist(centre_of(cell_of_key(key)), centre) < 2.6 + 1
+
+
+# ===================================================================
+# The log
+# ===================================================================
+
+
+def make_two_peers(world):
+    you = make_peer(YOU, world, flies_ship=True)
+    bot = make_peer("bot-1", world, flies_ship=False)
+    start_peer(you)
+    start_peer(bot)
+    return you, bot
+
+
+def test_a_ledger_reads_what_replaying_the_log_makes(world):
+    you, bot = make_two_peers(world)
+    for _ in range(40):
+        step_peer(you)
+        step_peer(bot)
+    you.ledger.merge(bot.ledger.arrivals)
+    bot.ledger.merge(you.ledger.arrivals)
+    assert you.ledger.rollbacks or bot.ledger.rollbacks  # late arrivals
+    assert you.ledger.state == you.ledger.log.value
+    assert bot.ledger.state == bot.ledger.log.value
+    assert you.ledger.digest() == bot.ledger.digest()
+
+
+def test_effects_that_no_longer_apply_do_nothing(world):
+    ledger = make_peer("bot-1", world, flies_ship=False).ledger
+    ledger.write(strike_effect("nobody.0", "T0:0,0,0", "mine"))
+    ledger.write(spawn_effect("bot-1.0", "bot-1", (3.5, 0.5, 3.5)))  # in bedrock
+    ledger.write(deposit_effect("nobody"))
+    assert ledger.state == empty_state()
+
+
+def test_cursor_sync_catches_up_and_restarts_with_a_new_epoch(world):
+    you, bot = make_two_peers(world)
+    for _ in range(20):
+        step_peer(bot)
+    remote = Remote("bot-1", local_fetch(bot))
+    assert certified_clock(you.ledger, [remote]) == 0  # not heard from yet
+    assert pull_from(you.ledger, remote) == bot.ledger.change_count()
+    assert pull_from(you.ledger, remote) == 0
+    assert remote.cursor == bot.ledger.change_count()
+    assert certified_clock(you.ledger, [remote]) == min(
+        you.ledger.latest_clock(), bot.ledger.latest_clock()
     )
+    restarted = Remote("bot-1", lambda cursor: batch_since(bot.ledger, "new", cursor))
+    restarted.cursor = 999
+    pull_from(you.ledger, restarted)
+    assert restarted.epoch == "new" and restarted.cursor == bot.ledger.change_count()
 
 
-class MapTests(unittest.TestCase):
-    def test_same_seed_same_map(self):
-        self.assertEqual(generate_map(3), generate_map(3))
-        self.assertNotEqual(generate_map(3).rows, generate_map(4).rows)
-
-    def test_walled_with_bedrock_and_holds_ore(self):
-        world = generate_map(3)
-        self.assertTrue(set(world.rows[0]) == set(world.rows[-1]) == {BEDROCK})
-        self.assertTrue(all(r[0] == r[-1] == BEDROCK for r in world.rows))
-        text = "".join(world.rows)
-        self.assertGreater(text.count(ORE), 100)
-        self.assertGreater(text.count(ROCK), text.count(EMPTY) / 3)
-
-
-class RuleTests(unittest.TestCase):
-    def setUp(self):
-        self.state = fx.empty_state()
-        self.apply(fx.spawn_effect("b", "bot-1", (3, 2)))
-
-    def apply(self, effect):
-        fx.apply_effect(TINY, self.state, effect)
-
-    def bot(self):
-        return self.state["bots"]["b"]
-
-    def test_mining_ore_carries_it_and_opens_the_tile(self):
-        self.apply(fx.mine_effect("b", (4, 2)))
-        self.assertEqual(self.bot()["ore"], 1)
-        self.assertEqual(self.state["tiles"]["4,2"], EMPTY)
-        self.assertEqual(self.state["mined"], {"bot-1": 1})
-        self.apply(fx.mine_effect("b", (4, 2)))  # nothing left there
-        self.assertEqual(self.bot()["ore"], 1)
-
-    def test_illegal_effects_change_nothing(self):
-        before = json.dumps(self.state, sort_keys=True)
-        self.apply(fx.move_effect("b", (3, 1)))  # rock
-        self.apply(fx.move_effect("b", (1, 1)))  # not beside it
-        self.apply(fx.mine_effect("b", (3, 4)))  # bedrock
-        self.apply(fx.build_effect("b", "c", (2, 2)))  # no ore
-        self.apply(["warp", "b", 9, 9])  # unknown
-        self.assertEqual(json.dumps(self.state, sort_keys=True), before)
-
-    def test_building_spends_ore(self):
-        self.bot()["ore"] = fx.BUILD_COST
-        self.apply(fx.build_effect("b", "c", (2, 2)))
-        self.assertEqual(self.bot()["ore"], 0)
-        self.assertEqual(self.state["bots"]["c"]["owner"], "bot-1")
-
-    def test_a_blast_clears_rock_and_ore_not_bedrock(self):
-        self.apply(fx.launch_effect("s", (3, 2)))
-        self.apply(fx.blast_effect("s", (3, 2), tick=1))
-        self.assertEqual(self.state["tiles"]["3,1"], EMPTY)
-        self.assertEqual(self.state["tiles"]["4,1"], EMPTY)
-        self.assertNotIn("3,4", self.state["tiles"])  # bedrock stays
-        self.assertEqual(self.state["blasts"], [[3, 2, 1]])
+def test_peers_agree_at_every_certified_point():
+    session = start_session(SMALL)
+    for _ in range(120):
+        step_session(session)
+    certified = {name: certified_digest(session, name) for name in session.peers}
+    point = min(p for p, _ in certified.values())
+    assert point > 0
+    digests = {p.ledger.digest_at_clock(point) for p in session.peers.values()}
+    assert len(digests) == 1
+    state = session.peers[YOU].ledger.state
+    assert drones_of(state, "bot-1") and YOU in state["ships"]
 
 
-class LedgerTests(unittest.TestCase):
-    def test_two_bots_mining_one_ore_agree_who_got_it(self):
-        a, b = tiny_ledger("a"), tiny_ledger("b")
-        a.write(fx.spawn_effect("a1", "a", (4, 3)))
-        b.write(fx.spawn_effect("b1", "b", (5, 2)))
-        a.sync(b)
-        a.write(fx.mine_effect("a1", (4, 2)))  # both at once
-        b.write(fx.mine_effect("b1", (4, 2)))
-        a.sync(b)
-        self.assertEqual(a.state, b.state)
-        carried = [bot["ore"] for bot in a.state["bots"].values()]
-        self.assertEqual(sorted(carried), [0, 1])
-
-    def test_incremental_state_matches_a_full_replay(self):
-        # Many writes on three replicas, synced at random: late changes
-        # sort into the middle and make the ledgers roll back.
-        rng = random.Random(5)
-        ledgers = [tiny_ledger(name) for name in "abc"]
-        for i, ledger in enumerate(ledgers):
-            ledger.write(
-                fx.spawn_effect(f"{ledger.replica}0", ledger.replica, (1 + i, 3 - i))
-            )
-        for _ in range(3 * CHECKPOINT_EVERY):
-            ledger = rng.choice(ledgers)
-            bot = f"{ledger.replica}0"
-            cell = (rng.randrange(1, 6), rng.randrange(1, 4))
-            ledger.write(rng.choice([fx.move_effect, fx.mine_effect])(bot, cell))
-            if rng.random() < 0.05:
-                rng.choice(ledgers).sync(rng.choice(ledgers))
-            _ = ledger.state
-        self.assertGreater(sum(l.rollbacks for l in ledgers), 0)
-        for ledger in ledgers:
-            self.assertEqual(ledger.state, ledger.log.value)
-        ledgers[0].sync(ledgers[1])
-        ledgers[1].sync(ledgers[2])
-        ledgers[0].sync(ledgers[1])
-        self.assertTrue(ledgers[0].state == ledgers[1].state == ledgers[2].state)
+# ===================================================================
+# Moving, and the goal
+# ===================================================================
 
 
-class SessionTests(unittest.TestCase):
-    def test_colonies_grow_and_replicas_converge(self):
-        session = start_session(7)
-        for _ in range(300):
-            step_session(session)
-        state = session.peers[YOU].ledger.state
-        for name in BOT_PEERS:
-            self.assertGreater(len(fx.bots_of(state, name)), 1)
-        self.assertEqual(len(set(session.digests.values())), 1)
-
-    def test_a_partition_diverges_then_heals(self):
-        session = start_session(7)
-        for _ in range(20):
-            step_session(session)
-        toggle_partition(session)
-        for _ in range(40):
-            step_session(session)
-        self.assertGreater(len(set(session.digests.values())), 1)
-        toggle_partition(session)
-        sync_peers(session)
-        self.assertEqual(len(set(session.digests.values())), 1)
-
-    def test_your_inputs_fly_your_ship(self):
-        game = Game(start_session(7))
-        start = your_ship_cell(game.session)
-        game.take_input({"steer": [0, -1]})
-        step_session(game.session)
-        self.assertEqual(your_ship_cell(game.session), (start[0], start[1] - 1))
-
-    def test_a_frame_is_json(self):
-        frame = json.loads(json.dumps(frame_of_session(start_session(7))))
-        self.assertEqual([v["name"] for v in frame["views"]], [YOU, *BOT_PEERS])
-        self.assertEqual(len(frame["views"][0]["rows"]), frame["height"])
+def test_bodies_slide_along_what_they_bump(world):
+    state = empty_state()
+    above = (8.5, 20.0, 8.5)
+    assert is_free(world, state, above, DRONE_RADIUS, 24)
+    assert not is_free(world, state, (8.5, 0.5, 8.5), DRONE_RADIUS, 24)
+    fallen = above
+    for _ in range(80):  # down until the land stops it
+        fallen = slide(world, state, fallen, (0.1, -0.4, 0.0), DRONE_RADIUS, 24)
+    assert fallen[0] > above[0]  # still sliding across
+    assert solid_leaf_at(world, {}, (fallen[0], fallen[1] - 0.6, fallen[2]))
+    assert is_free(world, state, fallen, DRONE_RADIUS, 24)
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_towers_rise_as_deposits_cover_each_level(world):
+    ledger = make_peer("bot-1", world, flies_ship=False).ledger
+    ledger.write(found_effect("bot-1", (10, 12, 10)))
+    ledger.write(spawn_effect("bot-1.0", "bot-1", (11.8, 12.5, 10.5)))
+    state = ledger.state
+    assert not is_free(world, state, (10.5, 12.5, 10.5), DRONE_RADIUS, 24)  # its column
+    state["drones"]["bot-1.0"]["shards"] = tower_cost(0) + tower_cost(1) + 5
+    ledger.write(deposit_effect("bot-1.0"))
+    tower = ledger.state["towers"]["bot-1"]
+    assert (tower["levels"], tower["bank"]) == (2, 5)
+    assert ledger.state["drones"]["bot-1.0"]["shards"] == 0
+
+
+def test_the_first_tower_to_the_goal_wins(world):
+    ledger = make_peer("bot-1", world, flies_ship=False).ledger
+    for owner, x in (("bot-1", 4), ("bot-2", 20)):
+        ledger.write(found_effect(owner, (x, 18, 10)))
+        ledger.write(spawn_effect(owner + ".0", owner, (x + 1.8, 18.5, 10.5)))
+    total = sum(tower_cost(level) for level in range(TOWER_GOAL))
+    for owner in ("bot-2", "bot-1"):
+        ledger.state["drones"][owner + ".0"]["shards"] = total
+        ledger.write(deposit_effect(owner + ".0"))
+    assert ledger.state["towers"]["bot-1"]["levels"] == TOWER_GOAL
+    assert ledger.state["winner"] == "bot-2"
+
+
+# ===================================================================
+# Stores
+# ===================================================================
+
+
+def test_stores_replay_to_one_state_in_any_order(tmp_path, world):
+    you, bot = make_two_peers(world)
+    stores = [tmp_path / "you", tmp_path / "bot-1"]
+    for store, peer in zip(stores, (you, bot)):
+        open_store(store, SMALL)
+        journal = journal_to(store)
+        for change in peer.ledger.arrivals:
+            journal(change)
+        peer.ledger.journal = journal
+    for _ in range(30):
+        step_peer(you)
+        step_peer(bot)
+    you.ledger.merge(bot.ledger.arrivals)
+    assert len(read_changes(stores[0])) == you.ledger.change_count()
+    _, forward = replay_stores(stores)
+    _, backward = replay_stores(stores[::-1])
+    assert forward.digest() == backward.digest() == you.ledger.digest()
+
+
+def test_a_store_keeps_to_its_world(tmp_path):
+    open_store(tmp_path, SMALL)
+    assert open_store(tmp_path, SMALL) == SMALL
+    with pytest.raises(StoreError):
+        open_store(tmp_path, WorldSpec(8))
+
+
+# ===================================================================
+# Controls, frames, and a peer over HTTP
+# ===================================================================
+
+
+def test_ship_inputs_become_effects(world):
+    ledger = make_peer(YOU, world, flies_ship=True).ledger
+    ledger.write(launch_effect(YOU, (16.5, 20.5, 16.5), 90))
+    state = ledger.state
+    moved = ship_effects(world, state, YOU, {"move": 1, "turn": -1}, 5)
+    kind, _, x, y, z, yaw = moved[0]
+    assert kind == "fly" and yaw == 90 - TURN_STEP and y == 20.5
+    assert math.isclose(math.dist((x, z), (16.5, 16.5)), SHIP_SPEED, abs_tol=0.02)
+    assert x > 16.5  # mostly toward +x, its heading
+    down = ship_effects(world, state, YOU, {"blast": [16.5, 20.5, 16.5, 0, -1, 0]}, 5)
+    assert down and down[0][0] == "blast"
+    assert (
+        ship_effects(world, state, YOU, {"blast": [16.5, 20.5, 16.5, 1, 0, 0]}, 5) == []
+    )
+    assert ship_effects(world, state, YOU, {"deposit": True}, 5) == [
+        deposit_effect(YOU)
+    ]
+    assert ship_effects(world, state, "nobody", {"move": 1}, 5) == []
+
+
+def test_rays_stop_at_the_first_solid_piece(world):
+    state = empty_state()
+    hit = find_ray_hit(world, state, (8.5, 22.0, 8.5), (0, -1, 0))
+    assert hit is not None
+    assert solid_leaf_at(world, {}, hit) is not None or hit[1] <= world.spec.sea_level
+    assert solid_leaf_at(world, {}, (hit[0], hit[1] + 0.2, hit[2])) is None
+
+
+def test_inputs_wait_for_the_tick(world):
+    peer = make_peer(YOU, world, flies_ship=True)
+    start_peer(peer)
+    before = dict(peer.ledger.state["ships"][YOU])
+    queue_input(peer, {"turn": 1})
+    assert peer.ledger.state["ships"][YOU] == before
+    step_peer(peer)
+    assert peer.ledger.state["ships"][YOU]["yaw"] == (before["yaw"] + TURN_STEP) % 360
+
+
+def test_surfaces_are_sent_once_and_again_when_they_change(world):
+    surfaces = Surfaces(world)
+    assert refresh_surfaces(surfaces, {}) == set(world.chunks)
+    sent = {}
+    first = json.loads(chunks_json(surfaces, sent))
+    assert set(first) == {f"{x},{z}" for x, z in world.chunks}
+    assert all(len(cells) % 4 == 0 and cells for cells in first.values())
+    assert json.loads(chunks_json(surfaces, sent)) == {}
+    marks = {}
+    blast_sphere(world, marks, (5.0, 4.0, 5.0), 2.6)
+    assert refresh_surfaces(surfaces, marks) == {(0, 0)}
+    assert set(json.loads(chunks_json(surfaces, sent))) == {"0,0"}
+
+
+def test_incremental_surfaces_match_a_full_recompute(world):
+    surfaces = Surfaces(world)
+    marks = {}
+    refresh_surfaces(surfaces, marks)
+    for centre in ((15.5, 5.0, 15.0), (8.0, 6.0, 20.0), (16.2, 4.0, 17.0)):
+        blast_sphere(world, marks, centre, 2.6)
+        refresh_surfaces(surfaces, marks)
+    for chunk in world.chunks:
+        flat = json.loads(surfaces.cells[chunk])
+        shown = sorted(tuple(flat[i : i + 4]) for i in range(0, len(flat), 4))
+        assert shown == sorted(surface_of_chunk(world, marks, chunk))
+
+
+def test_surface_cells_carry_their_exposed_faces(world):
+    marks = {}
+    blast_sphere(world, marks, (8.0, 6.0, 8.0), 2.6)
+    for code, x, y, z in surface_of_chunk(world, marks, (0, 0)):
+        kind = "O" if code & 1 else "T"
+        cell = cell_of_key(f"{kind}{(code >> 1) & 3}:{x},{y},{z}")
+        assert code >> 6 == exposed_faces_of(world, marks, cell) != 0
+
+
+def test_a_peer_serves_its_changes_and_frames_over_http(world):
+    peer = make_peer("bot-1", world, flies_ship=False)
+    start_peer(peer)
+    game = PeerGame(peer, [], [])
+    server = PeerServer(("127.0.0.1", 0), game)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with urllib.request.urlopen(f"{url}/sync?since=0", timeout=5) as reply:
+            batch = json.load(reply)
+        assert batch["epoch"] == game.epoch
+        assert len(batch["changes"]) == peer.ledger.change_count() == batch["next"]
+        game.take_input({"isolate": True})
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(f"{url}/sync?since=0", timeout=5)
+        frame = entity_frame(peer, game.certified, game.isolated)
+        assert frame["isolated"] and frame["colonies"]["bot-1"] == 1
+        assert frame["towers"][0][:1] == ["bot-1"] and frame["goal"] == TOWER_GOAL
+    finally:
+        server.shutdown()
+        server.server_close()

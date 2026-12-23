@@ -4,285 +4,960 @@
 <meta charset="utf-8">
 <title>STAR SEED</title>
 <style>
-  html, body { margin: 0; height: 100%; background: #010208; overflow: hidden; }
-  body { font-family: "Courier New", ui-monospace, monospace; color: #9ff; }
-  canvas { display: block; }
-  /* CRT: scanlines and a vignette, over everything, ignoring the mouse. */
-  .crt { position: fixed; inset: 0; pointer-events: none;
-    background:
-      repeating-linear-gradient(to bottom, rgba(0,0,0,0) 0 2px, rgba(0,0,0,.22) 2px 3px),
-      radial-gradient(ellipse at center, rgba(0,0,0,0) 60%, rgba(0,0,0,.65) 100%); }
-  .help { position: fixed; left: 16px; bottom: 10px; font-size: 12px; letter-spacing: 2px;
-    color: #3cf; text-shadow: 0 0 6px #0af; opacity: .8; pointer-events: none; }
-  .help b { color: #fff; }
+  html, body { margin: 0; height: 100%; background: #07031a; overflow: hidden;
+    font-family: "Courier New", ui-monospace, monospace; color: #9ff; }
+  #panes { position: fixed; inset: 52px 12px 34px 12px; display: grid;
+    grid-template-columns: 2fr 1fr; grid-template-rows: 1fr 1fr; gap: 12px; }
+  .pane { position: relative; border: 2px solid var(--c); border-radius: 2px;
+    box-shadow: 0 0 14px var(--c), inset 0 0 14px rgba(0,0,0,.6); overflow: hidden; }
+  .pane:first-child { grid-row: 1 / 3; }
+  .pane canvas { width: 100%; height: 100%; display: block; }
+  .label { position: absolute; left: 0; right: 0; top: 0; padding: 5px 10px; display: flex; flex-wrap: wrap;
+    justify-content: space-between; gap: 2px 14px; font-size: 12px; letter-spacing: 2px;
+    background: linear-gradient(rgba(7,3,26,.85), rgba(7,3,26,0)); pointer-events: none; z-index: 2; }
+  .label b { color: var(--c); text-shadow: 0 0 8px var(--c); }
+  .ok { color: #7fffb0; text-shadow: 0 0 6px #3f8; } .apart { color: #ff5aa0; text-shadow: 0 0 6px #f38; }
+  .tags { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 1; }
+  .tag { position: absolute; transform: translate(-50%, -100%); white-space: nowrap; font-size: 10px;
+    letter-spacing: 1px; color: var(--c); text-shadow: 0 0 6px var(--c); padding: 1px 4px;
+    background: rgba(7,3,26,.55); border: 1px solid var(--c); border-radius: 2px; }
+  .tag i { display: block; height: 3px; margin-top: 2px; background: rgba(255,255,255,.15); }
+  .tag i u { display: block; height: 100%; background: #ff2bd6; box-shadow: 0 0 6px #ff2bd6; }
+  .tag.tower { font-size: 11px; padding: 2px 6px; }
+  #title { position: fixed; left: 16px; top: 8px; font-size: 28px; font-weight: bold; letter-spacing: 6px;
+    background: linear-gradient(#ffe66d, #ff8a3d 45%, #ff2fa0); -webkit-background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 8px #ff2fa0); }
+  #status { position: fixed; left: 250px; right: 16px; top: 8px; display: flex; justify-content: space-between;
+    align-items: center; font-size: 12px; letter-spacing: 2px; }
+  .team { display: inline-block; margin-right: 22px; color: var(--c); text-shadow: 0 0 8px var(--c); }
+  .team s { display: inline-block; width: 120px; height: 6px; margin: 0 6px; vertical-align: middle;
+    border: 1px solid var(--c); text-decoration: none; position: relative; }
+  .team s u { position: absolute; left: 0; top: 0; bottom: 0; background: var(--c); box-shadow: 0 0 8px var(--c); }
+  #winner { position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%); font-size: 42px;
+    letter-spacing: 10px; font-weight: bold; color: #ffe66d; text-shadow: 0 0 18px #ff2fa0, 0 0 4px #fff;
+    pointer-events: none; display: none; z-index: 5; }
+  #help { position: fixed; left: 16px; bottom: 8px; font-size: 12px; letter-spacing: 2px; color: #3cf;
+    text-shadow: 0 0 6px #0af; }
+  #help b { color: #fff; }
+  #options { position: fixed; right: 20px; bottom: 44px; z-index: 6; display: none; padding: 10px 14px;
+    background: rgba(7,3,26,.92); border: 2px solid #ff2bd6; box-shadow: 0 0 16px #ff2bd6;
+    font-size: 13px; letter-spacing: 2px; color: #ffd0f4; }
+  #options.open { display: block; }
+  #options h3 { margin: 0 0 8px; font-size: 13px; color: #ff2bd6; text-shadow: 0 0 8px #ff2bd6; }
+  .opt { cursor: pointer; padding: 3px 0; display: flex; gap: 10px; }
+  .opt kbd { color: #fff; min-width: 1.2em; } .opt span { min-width: 8em; }
+  .opt b { color: #00f0ff; text-shadow: 0 0 6px #0af; }
+  .opt:hover b { color: #fff; }
 </style>
 </head>
 <body>
-<canvas id="screen"></canvas>
-<div class="crt"></div>
-<div class="help">
-  <b>WASD/ARROWS</b> FLY &nbsp; <b>SPACE</b> BLAST &nbsp; <b>CLICK</b> BLAST THERE &nbsp; <b>P</b> CUT / RESTORE YOUR LINK
-</div>
+<div id="title">STAR SEED</div>
+<div id="status"><span id="teams"></span><span id="link"></span></div>
+<div id="panes"></div>
+<div id="winner"></div>
+<div id="options"><h3>GRAPHICS</h3></div>
+<div id="help"><b>W/S</b> FLY &nbsp; <b>A/D</b> TURN &nbsp; <b>R/F</b> UP/DOWN &nbsp; <b>SPACE</b> BLAST
+  &nbsp; <b>CLICK</b> BLAST THERE &nbsp; <b>B</b> DEPOSIT AT YOUR TOWER &nbsp; <b>T</b> TAGS
+  &nbsp; <b>G</b> GRAPHICS &nbsp; <b>P</b> CUT LINK</div>
 <script>
 "use strict";
 
-// ----------------------------------------------------------------- palette
-const COLORS = {
-  you: "#00f0ff", "bot-1": "#ff8a00", "bot-2": "#b4ff00",
-  rock: "#1fb8ff", bedrock: "#a640ff", ore: "#ff2bd6", blast: "#ffd000",
-  grid: "rgba(0, 140, 255, 0.07)", rockFill: "rgba(0, 90, 160, 0.10)",
-  bedrockFill: "rgba(120, 0, 180, 0.12)", ink: "#010208",
+// =================================================================== palette
+const TEAM_COLORS = { you: "#00f0ff", "bot-1": "#ff8a3d", "bot-2": "#b4ff3a" };
+const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+const teamColor = (owner) => hex(TEAM_COLORS[owner] || "#ffffff");
+// By material: [face color, edge color]. 1 stone, 2 soil, 3 crystal, 4 light, 5 bedrock.
+const MATERIALS = {
+  1: [hex("#1a1160"), hex("#2fd8ff")],
+  2: [hex("#14246e"), hex("#3a8cff")],
+  3: [hex("#5a0e64"), hex("#ff2bd6")],
+  4: [hex("#7ff6ff"), hex("#e8ffff")],
+  5: [hex("#1f0a42"), hex("#8a46ff")],
 };
-const SOLID = new Set(["#", "*", "X"]);
-const BLAST_REACH = 8, BLAST_RADIUS = 2, TICK_MS = 100;
+const CRYSTAL_GLOW = [1.4, 0.25, 1.2];
+const BLAST_COLOR = [1.0, 0.55, 0.18];
+const EDGE_BY_LEVEL = [1.0, 0.7, 0.45];   // finer pieces, quieter edges
+const TASKS = { seek: "◎ SEEK", mine: "✦ MINE", dig: "▼ DIG", home: "⌂ HOME", build: "+ BUILD", roam: "~ ROAM" };
+const CARRY = 24;
+const CHUNK = 16;
+const TICK_MS = 100;
+const LIGHT = normalize([0.4, 0.8, -0.45]);
 
-const canvas = document.getElementById("screen");
-const ctx = canvas.getContext("2d");
-let frame = null, frameAt = 0;
-const previous = new Map();   // "<pane>/<id>" -> [x, y], for smooth motion
-const headings = new Map();   // "<pane>/<id>" -> angle
+// =================================================================== options
+const OPTIONS = [
+  { key: "shape", label: "SHAPE", hotkey: "1", values: ["smooth", "soft", "faceted"] },
+  { key: "edges", label: "EDGES", hotkey: "2", values: ["outline", "all", "none"] },
+  { key: "bloom", label: "BLOOM", hotkey: "3", values: ["soft", "strong", "off"] },
+  { key: "fog", label: "FOG", hotkey: "4", values: ["on", "off"] },
+  { key: "crt", label: "SCANLINES", hotkey: "5", values: ["on", "off"] },
+  { key: "resolution", label: "RESOLUTION", hotkey: "6", values: ["100%", "75%", "50%"] },
+  { key: "tags", label: "STATUS TAGS", hotkey: "T", values: ["on", "off"] },
+];
+const options = Object.assign(Object.fromEntries(OPTIONS.map((o) => [o.key, o.values[0]])),
+  JSON.parse(localStorage.getItem("star_seed.options") || "{}"));
 
-// ----------------------------------------------------------------- layout
-function fitCanvas() {
-  const ratio = window.devicePixelRatio || 1;
-  canvas.width = innerWidth * ratio;
-  canvas.height = innerHeight * ratio;
-  canvas.style.width = innerWidth + "px";
-  canvas.style.height = innerHeight + "px";
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-}
-addEventListener("resize", fitCanvas);
-fitCanvas();
-
-function paneRects() {
-  const top = 56, pad = 14, w = innerWidth, h = innerHeight - top - 40;
-  const mainW = Math.floor((w - pad * 3) * 0.66);
-  const sideW = w - mainW - pad * 3;
-  const sideH = Math.floor((h - pad) / 2);
-  return [
-    { x: pad, y: top, w: mainW, h: h, tile: 17 },
-    { x: pad * 2 + mainW, y: top, w: sideW, h: sideH, tile: 8 },
-    { x: pad * 2 + mainW, y: top + sideH + pad, w: sideW, h: sideH, tile: 8 },
-  ];
+function cycleOption(key) {
+  const option = OPTIONS.find((o) => o.key === key);
+  const i = option.values.indexOf(options[key]);
+  options[key] = option.values[(i + 1) % option.values.length];
+  localStorage.setItem("star_seed.options", JSON.stringify(options));
+  if (key === "shape" || key === "edges") for (const pane of panes) pane.rebuildAll();
+  drawOptions();
 }
 
-// ----------------------------------------------------------------- drawing
-function glow(color, blur) { ctx.shadowColor = color; ctx.shadowBlur = blur; }
-function noGlow() { ctx.shadowBlur = 0; }
+function drawOptions() {
+  const panel = document.getElementById("options");
+  panel.querySelectorAll(".opt").forEach((row) => row.remove());
+  for (const option of OPTIONS) {
+    const row = document.createElement("div");
+    row.className = "opt";
+    row.innerHTML = `<kbd>${option.hotkey}</kbd><span>${option.label}</span><b>${options[option.key].toUpperCase()}</b>`;
+    row.onclick = () => cycleOption(option.key);
+    panel.append(row);
+  }
+}
 
-function windowOf(view, rect) {
-  const cols = Math.ceil(rect.w / rect.tile), rows = Math.ceil(rect.h / rect.tile);
-  const clamp = (v, size, max) => Math.max(0, Math.min(v, max - size));
-  const [cx, cy] = view.camera;
-  return {
-    x0: clamp(Math.round(cx - cols / 2), cols, frame.width),
-    y0: clamp(Math.round(cy - rows / 2), rows, frame.height),
-    cols, rows,
+// =================================================================== math
+function normalize(v) { const l = Math.hypot(...v) || 1; return v.map((c) => c / l); }
+function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+function perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0];
+}
+function lookAt(eye, target, up) {
+  const z = normalize(sub(eye, target)), x = normalize(cross(up, z)), y = cross(z, x);
+  return [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0,
+          -dot(x, eye), -dot(y, eye), -dot(z, eye), 1];
+}
+function multiply(a, b) {   // column-major a * b
+  const out = new Array(16).fill(0);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++)
+    for (let k = 0; k < 4; k++) out[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
+  return out;
+}
+const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+const translate = (t) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, t[0], t[1], t[2], 1];
+const scale = (s) => [s[0], 0, 0, 0, 0, s[1], 0, 0, 0, 0, s[2], 0, 0, 0, 0, 1];
+function rotateY(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]; }
+function rotateX(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]; }
+const compose = (...ms) => ms.reduce((a, b) => multiply(a, b));
+function transformPoint(m, v) {
+  return [0, 1, 2].map((i) => m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2] + m[12 + i]);
+}
+function invert(m) {
+  const inv = new Array(16);
+  inv[0] = m[5]*m[10]*m[15]-m[5]*m[11]*m[14]-m[9]*m[6]*m[15]+m[9]*m[7]*m[14]+m[13]*m[6]*m[11]-m[13]*m[7]*m[10];
+  inv[4] = -m[4]*m[10]*m[15]+m[4]*m[11]*m[14]+m[8]*m[6]*m[15]-m[8]*m[7]*m[14]-m[12]*m[6]*m[11]+m[12]*m[7]*m[10];
+  inv[8] = m[4]*m[9]*m[15]-m[4]*m[11]*m[13]-m[8]*m[5]*m[15]+m[8]*m[7]*m[13]+m[12]*m[5]*m[11]-m[12]*m[7]*m[9];
+  inv[12] = -m[4]*m[9]*m[14]+m[4]*m[10]*m[13]+m[8]*m[5]*m[14]-m[8]*m[6]*m[13]-m[12]*m[5]*m[10]+m[12]*m[6]*m[9];
+  inv[1] = -m[1]*m[10]*m[15]+m[1]*m[11]*m[14]+m[9]*m[2]*m[15]-m[9]*m[3]*m[14]-m[13]*m[2]*m[11]+m[13]*m[3]*m[10];
+  inv[5] = m[0]*m[10]*m[15]-m[0]*m[11]*m[14]-m[8]*m[2]*m[15]+m[8]*m[3]*m[14]+m[12]*m[2]*m[11]-m[12]*m[3]*m[10];
+  inv[9] = -m[0]*m[9]*m[15]+m[0]*m[11]*m[13]+m[8]*m[1]*m[15]-m[8]*m[3]*m[13]-m[12]*m[1]*m[11]+m[12]*m[3]*m[9];
+  inv[13] = m[0]*m[9]*m[14]-m[0]*m[10]*m[13]-m[8]*m[1]*m[14]+m[8]*m[2]*m[13]+m[12]*m[1]*m[10]-m[12]*m[2]*m[9];
+  inv[2] = m[1]*m[6]*m[15]-m[1]*m[7]*m[14]-m[5]*m[2]*m[15]+m[5]*m[3]*m[14]+m[13]*m[2]*m[7]-m[13]*m[3]*m[6];
+  inv[6] = -m[0]*m[6]*m[15]+m[0]*m[7]*m[14]+m[4]*m[2]*m[15]-m[4]*m[3]*m[14]-m[12]*m[2]*m[7]+m[12]*m[3]*m[6];
+  inv[10] = m[0]*m[5]*m[15]-m[0]*m[7]*m[13]-m[4]*m[1]*m[15]+m[4]*m[3]*m[13]+m[12]*m[1]*m[7]-m[12]*m[3]*m[5];
+  inv[14] = -m[0]*m[5]*m[14]+m[0]*m[6]*m[13]+m[4]*m[1]*m[14]-m[4]*m[2]*m[13]-m[12]*m[1]*m[6]+m[12]*m[2]*m[5];
+  inv[3] = -m[1]*m[6]*m[11]+m[1]*m[7]*m[10]+m[5]*m[2]*m[11]-m[5]*m[3]*m[10]-m[9]*m[2]*m[7]+m[9]*m[3]*m[6];
+  inv[7] = m[0]*m[6]*m[11]-m[0]*m[7]*m[10]-m[4]*m[2]*m[11]+m[4]*m[3]*m[10]+m[8]*m[2]*m[7]-m[8]*m[3]*m[6];
+  inv[11] = -m[0]*m[5]*m[11]+m[0]*m[7]*m[9]+m[4]*m[1]*m[11]-m[4]*m[3]*m[9]-m[8]*m[1]*m[7]+m[8]*m[3]*m[5];
+  inv[15] = m[0]*m[5]*m[10]-m[0]*m[6]*m[9]-m[4]*m[1]*m[10]+m[4]*m[2]*m[9]+m[8]*m[1]*m[6]-m[8]*m[2]*m[5];
+  const det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+  return inv.map((v) => v / det);
+}
+function project(m, v) {   // m * [v, 1] -> [x, y, z, w]
+  return [0, 1, 2, 3].map((i) => m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2] + m[12 + i]);
+}
+
+// =================================================================== the honeycomb's faces
+// A surface cell is (code, x, y, z): code = octahedron (bit 0) | level << 1 | material << 3
+// | exposed faces << 6. Face i is the one against the server's face_neighbours_of(cell)[i].
+const CUBE_CORNERS = [];
+for (const dx of [0, 1]) for (const dy of [0, 1]) for (const dz of [0, 1]) CUBE_CORNERS.push([dx, dy, dz]);
+const parity = (v) => ((v % 2) + 2) % 2;
+
+function centreOf(code, x, y, z) {
+  const s = 1 / (1 << ((code >> 1) & 3));
+  return (code & 1) ? [x * s, y * s, z * s] : [(x + 0.5) * s, (y + 0.5) * s, (z + 0.5) * s];
+}
+
+function exposedFacesOf(code, x, y, z) {
+  const s = 1 / (1 << ((code >> 1) & 3)), mask = code >> 6, faces = [];
+  if (code & 1) {   // octahedron: a face per octant
+    CUBE_CORNERS.forEach(([dx, dy, dz], i) => {
+      if (!(mask & (1 << i))) return;
+      faces.push([[(x + 2 * dx - 1) * s, y * s, z * s], [x * s, (y + 2 * dy - 1) * s, z * s],
+                  [x * s, y * s, (z + 2 * dz - 1) * s]]);
+    });
+    return faces;
+  }
+  let i = 0;   // tetrahedron: a face toward each odd corner of its cube
+  for (const [dx, dy, dz] of CUBE_CORNERS) {
+    const ox = x + dx, oy = y + dy, oz = z + dz;
+    if (parity(ox + oy + oz) === 0) continue;
+    if (mask & (1 << i)) faces.push([[(x + 1 - dx) * s, oy * s, oz * s], [ox * s, (y + 1 - dy) * s, oz * s],
+                                     [ox * s, oy * s, (z + 1 - dz) * s]]);
+    i++;
+  }
+  return faces;
+}
+
+// =================================================================== meshing
+// A chunk's mesh is built with a margin of its neighbours' cells around it, so smoothing and
+// normals come out the same on both sides of a chunk border: no seams.
+const MARGIN = 3.5;
+const RELAX_STEPS = 2;
+const OUTLINE_COS = Math.cos((30 * Math.PI) / 180);
+
+function edgeKey(a, b) { return a < b ? a * 1e7 + b : b * 1e7 + a; }
+
+function buildChunk(name, chunks) {
+  const [cx, cz] = name.split(",").map(Number);
+  const x0 = cx * CHUNK, z0 = cz * CHUNK, x1 = x0 + CHUNK, z1 = z0 + CHUNK;
+  const index = new Map(), points = [], tris = [];
+  const vertex = (p) => {
+    const key = `${Math.round(p[0] * 8)},${Math.round(p[1] * 8)},${Math.round(p[2] * 8)}`;
+    let i = index.get(key);
+    if (i === undefined) { i = points.length / 3; index.set(key, i); points.push(...p); }
+    return i;
   };
-}
-
-function drawTerrain(view, rect, win) {
-  const t = rect.tile, rows = view.rows;
-  const at = (x, y) => (y < 0 || y >= frame.height || x < 0 || x >= frame.width) ? "X" : rows[y][x];
-  const px = (x) => rect.x + (x - win.x0) * t, py = (y) => rect.y + (y - win.y0) * t;
-
-  // The floor grid.
-  ctx.strokeStyle = COLORS.grid; ctx.lineWidth = 1; ctx.beginPath();
-  for (let x = 0; x <= win.cols; x++) { ctx.moveTo(rect.x + x * t, rect.y); ctx.lineTo(rect.x + x * t, rect.y + rect.h); }
-  for (let y = 0; y <= win.rows; y++) { ctx.moveTo(rect.x, rect.y + y * t); ctx.lineTo(rect.x + rect.w, rect.y + y * t); }
-  ctx.stroke();
-
-  // Solid ground: a faint fill, and glowing vector edges where it meets open space.
-  const rockEdges = new Path2D(), bedEdges = new Path2D(), ore = new Path2D();
-  for (let y = win.y0; y < win.y0 + win.rows && y < frame.height; y++) {
-    for (let x = win.x0; x < win.x0 + win.cols && x < frame.width; x++) {
-      const tile = rows[y][x];
-      if (!SOLID.has(tile)) continue;
-      const X = px(x), Y = py(y);
-      ctx.fillStyle = tile === "X" ? COLORS.bedrockFill : COLORS.rockFill;
-      ctx.fillRect(X, Y, t, t);
-      const edges = tile === "X" ? bedEdges : rockEdges;
-      if (!SOLID.has(at(x, y - 1))) { edges.moveTo(X, Y); edges.lineTo(X + t, Y); }
-      if (!SOLID.has(at(x, y + 1))) { edges.moveTo(X, Y + t); edges.lineTo(X + t, Y + t); }
-      if (!SOLID.has(at(x - 1, y))) { edges.moveTo(X, Y); edges.lineTo(X, Y + t); }
-      if (!SOLID.has(at(x + 1, y))) { edges.moveTo(X + t, Y); edges.lineTo(X + t, Y + t); }
-      if (tile === "*") {
-        const cx = X + t / 2, cy = Y + t / 2, r = t * 0.32;
-        ore.moveTo(cx, cy - r); ore.lineTo(cx + r, cy); ore.lineTo(cx, cy + r); ore.lineTo(cx - r, cy); ore.closePath();
+  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+    const flat = chunks.get(`${cx + dx},${cz + dz}`);
+    if (!flat) continue;
+    const own = dx === 0 && dz === 0;
+    for (let i = 0; i < flat.length; i += 4) {
+      const code = flat[i], x = flat[i + 1], y = flat[i + 2], z = flat[i + 3];
+      const centre = centreOf(code, x, y, z);
+      if (!own && (centre[0] < x0 - MARGIN || centre[0] > x1 + MARGIN ||
+                   centre[2] < z0 - MARGIN || centre[2] > z1 + MARGIN)) continue;
+      const material = (code >> 3) & 7, level = (code >> 1) & 3;
+      for (let [a, b, c] of exposedFacesOf(code, x, y, z)) {
+        if (dot(cross(sub(b, a), sub(c, a)), sub(a, centre)) < 0) [b, c] = [c, b];
+        tris.push({ v: [vertex(a), vertex(b), vertex(c)], material, level, own });
       }
     }
   }
-  ctx.lineWidth = Math.max(1, t / 8);
-  glow(COLORS.rock, t * 0.7); ctx.strokeStyle = COLORS.rock; ctx.stroke(rockEdges);
-  glow(COLORS.bedrock, t * 0.7); ctx.strokeStyle = COLORS.bedrock; ctx.stroke(bedEdges);
-  glow(COLORS.ore, t); ctx.strokeStyle = COLORS.ore; ctx.fillStyle = "rgba(255, 43, 214, 0.25)";
-  ctx.fill(ore); ctx.stroke(ore);
-  noGlow();
-  return { px, py };
-}
-
-function smoothed(key, x, y, k) {
-  const before = previous.get(key) || [x, y];
-  const moved = before[0] !== x || before[1] !== y;
-  if (moved) headings.set(key, Math.atan2(y - before[1], x - before[0]));
-  return [before[0] + (x - before[0]) * k, before[1] + (y - before[1]) * k];
-}
-
-function drawBots(view, rect, at, pane, k) {
-  const t = rect.tile;
-  for (const [id, x, y, owner, carried] of view.bots) {
-    const key = pane + "/" + id;
-    const [sx, sy] = smoothed(key, x, y, k);
-    const cx = at.px(sx) + t / 2, cy = at.py(sy) + t / 2;
-    if (cx < rect.x - t || cy < rect.y - t || cx > rect.x + rect.w + t || cy > rect.y + rect.h + t) continue;
-    const angle = headings.get(key) || 0, r = t * 0.42, color = COLORS[owner] || "#fff";
-    ctx.save(); ctx.translate(cx, cy); ctx.rotate(angle);
-    glow(color, t); ctx.strokeStyle = color; ctx.lineWidth = Math.max(1.2, t / 7);
-    ctx.fillStyle = "rgba(0,0,0,0.6)";
-    ctx.beginPath(); ctx.moveTo(r, 0); ctx.lineTo(-r * 0.8, r * 0.75); ctx.lineTo(-r * 0.4, 0); ctx.lineTo(-r * 0.8, -r * 0.75); ctx.closePath();
-    ctx.fill(); ctx.stroke();
-    ctx.restore();
-    // Carried ore: a dot each, toward a new bot.
-    ctx.fillStyle = COLORS.ore; glow(COLORS.ore, 6);
-    for (let i = 0; i < Math.min(carried, frame.build_cost); i++) ctx.fillRect(cx - t * 0.4 + i * t * 0.3, cy + t * 0.55, Math.max(1.5, t / 6), Math.max(1.5, t / 6));
-    noGlow();
+  const P = Float64Array.from(points), count = points.length / 3;
+  if (options.shape === "soft") relax(P, count, tris);
+  const faceNormal = (t) => {
+    const p = t.v.map((i) => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]);
+    return cross(sub(p[1], p[0]), sub(p[2], p[0]));   // unnormalized: weighted by area
+  };
+  for (const t of tris) { t.n = faceNormal(t); t.unit = normalize(t.n); }
+  let normals = null;
+  if (options.shape !== "faceted") {
+    normals = new Float64Array(count * 3);
+    for (const t of tris) for (const i of t.v) for (let k = 0; k < 3; k++) normals[i * 3 + k] += t.n[k];
   }
-}
-
-function drawShips(view, rect, at, pane, k) {
-  const t = rect.tile;
-  for (const [name, x, y] of view.ships) {
-    const [sx, sy] = smoothed(pane + "/ship:" + name, x, y, k);
-    const cx = at.px(sx) + t / 2, cy = at.py(sy) + t / 2;
-    const color = COLORS[name] || "#fff";
-    // Reach of a blast: a dashed ring.
-    ctx.setLineDash([t * 0.4, t * 0.6]); ctx.strokeStyle = "rgba(0, 240, 255, 0.25)"; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.arc(cx, cy, BLAST_REACH * t, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
-    glow(color, t * 1.6); ctx.strokeStyle = "#e8ffff"; ctx.lineWidth = Math.max(1.5, t / 6);
-    const r = t * 0.75;
-    ctx.beginPath(); ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r * 0.8, cy + r * 0.7); ctx.lineTo(cx, cy + r * 0.25); ctx.lineTo(cx - r * 0.8, cy + r * 0.7); ctx.closePath(); ctx.stroke();
-    ctx.strokeStyle = color; ctx.beginPath(); ctx.arc(cx, cy, r * 1.25, 0, Math.PI * 2); ctx.stroke();
-    noGlow();
-  }
-}
-
-function drawBlasts(view, rect, at) {
-  const t = rect.tile;
-  for (const [x, y, tick] of view.blasts) {
-    const age = frame.tick - tick + (performance.now() - frameAt) / TICK_MS;
-    if (age < 0 || age > 12) continue;
-    const cx = at.px(x) + t / 2, cy = at.py(y) + t / 2, fade = 1 - age / 12;
-    glow(COLORS.blast, 20 * fade); ctx.lineWidth = 2;
-    for (const scale of [1, 1.6]) {
-      ctx.strokeStyle = `rgba(255, 208, 0, ${fade / scale})`;
-      ctx.beginPath(); ctx.arc(cx, cy, t * (BLAST_RADIUS * 0.6 + age * 0.35) * scale, 0, Math.PI * 2); ctx.stroke();
+  const faces = [];
+  for (const t of tris) {
+    if (!t.own) continue;
+    const color = (MATERIALS[t.material] || MATERIALS[1])[0];
+    for (const i of t.v) {
+      const n = normals ? normalize([normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]]) : t.unit;
+      faces.push(P[i * 3], P[i * 3 + 1], P[i * 3 + 2], ...n, ...color);
     }
-    noGlow();
+  }
+  const lines = [];
+  if (options.edges !== "none") {
+    const edges = new Map();
+    for (const t of tris) for (let k = 0; k < 3; k++) {
+      const a = t.v[k], b = t.v[(k + 1) % 3], key = edgeKey(a, b);
+      if (!edges.has(key)) edges.set(key, { a, b, tris: [] });
+      edges.get(key).tris.push(t);
+    }
+    for (const { a, b, tris: around } of edges.values()) {
+      const mx = (P[a * 3] + P[b * 3]) / 2, mz = (P[a * 3 + 2] + P[b * 3 + 2]) / 2;
+      if (mx < x0 || mx >= x1 || mz < z0 || mz >= z1) continue;   // its own chunk draws it
+      if (options.edges === "outline" && around.length === 2 && dot(around[0].unit, around[1].unit) > OUTLINE_COS) continue;
+      const level = Math.max(...around.map((t) => t.level));
+      const color = (MATERIALS[around[0].material] || MATERIALS[1])[1].map((c) => c * EDGE_BY_LEVEL[level]);
+      for (const i of [a, b]) lines.push(P[i * 3], P[i * 3 + 1], P[i * 3 + 2], 0, 0, 0, ...color);
+    }
+  }
+  return { faces: new Float32Array(faces), lines: new Float32Array(lines) };
+}
+
+// Laplacian smoothing: each vertex moves halfway to the middle of its neighbours, twice.
+function relax(P, count, tris) {
+  const neighbours = Array.from({ length: count }, () => new Set());
+  for (const { v } of tris) for (let k = 0; k < 3; k++) {
+    neighbours[v[k]].add(v[(k + 1) % 3]); neighbours[v[k]].add(v[(k + 2) % 3]);
+  }
+  for (let step = 0; step < RELAX_STEPS; step++) {
+    const next = Float64Array.from(P);
+    for (let i = 0; i < count; i++) {
+      const around = neighbours[i];
+      if (!around.size) continue;
+      for (let k = 0; k < 3; k++) {
+        let sum = 0;
+        for (const j of around) sum += P[j * 3 + k];
+        next[i * 3 + k] = P[i * 3 + k] * 0.5 + (sum / around.size) * 0.5;
+      }
+    }
+    P.set(next);
   }
 }
 
-function neonText(text, x, y, color, size, align = "left") {
-  ctx.font = `bold ${size}px "Courier New", monospace`; ctx.textAlign = align; ctx.textBaseline = "top";
-  glow(color, size * 0.6); ctx.fillStyle = color; ctx.fillText(text, x, y); noGlow();
+// =================================================================== models
+// Entities are assemblies of plain solids (boxes, cylinders, octahedra...), not honeycomb cells.
+function orientOutward(tris) {
+  return tris.map(([a, b, c]) => {
+    const middle = [0, 1, 2].map((k) => (a[k] + b[k] + c[k]) / 3);
+    return dot(cross(sub(b, a), sub(c, a)), middle) < 0 ? [a, c, b] : [a, b, c];
+  });
 }
-
-function drawPane(view, rect, index, converged) {
-  const color = COLORS[view.name] || "#fff";
-  ctx.save();
-  ctx.beginPath(); ctx.rect(rect.x, rect.y, rect.w, rect.h); ctx.clip();
-  ctx.fillStyle = COLORS.ink; ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-  const win = windowOf(view, rect);
-  const k = Math.min(1, (performance.now() - frameAt) / TICK_MS);
-  const at = drawTerrain(view, rect, win);
-  drawBlasts(view, rect, at);
-  drawBots(view, rect, at, index, k);
-  drawShips(view, rect, at, index, k);
-  ctx.restore();
-
-  // Frame and labels.
-  glow(color, 14); ctx.strokeStyle = color; ctx.lineWidth = 2;
-  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1); noGlow();
-  const label = view.name === "you" ? "YOUR REPLICA" : `${view.name.toUpperCase()} REPLICA`;
-  ctx.fillStyle = "rgba(1, 2, 8, 0.75)"; ctx.fillRect(rect.x + 2, rect.y + 2, rect.w - 4, 22);
-  neonText(label, rect.x + 10, rect.y + 6, color, 13);
-  const sync = converged ? "✓" : "≠";
-  neonText(`STATE ${view.digest} ${sync}  CHANGES ${view.changes}  ROLLBACKS ${view.rollbacks}`,
-           rect.x + rect.w - 10, rect.y + 7, converged ? "#7fffb0" : "#ff5470", 11, "right");
-}
-
-function drawHud(converged) {
-  neonText("STAR SEED", 16, 12, "#ff2bd6", 28);
-  neonText("★", 196, 12, "#00f0ff", 28);
-  const you = frame.views[0];
-  const colony = (owner) => `${owner.toUpperCase()} ${you.colonies[owner] || 0}/${frame.max_bots} BOTS  ${you.mined[owner] || 0} ORE`;
-  neonText(colony("bot-1"), 240, 14, COLORS["bot-1"], 14);
-  neonText(colony("bot-2"), 240, 32, COLORS["bot-2"], 14);
-  const link = frame.partitioned ? "LINK CUT: REPLICAS DIVERGING" : (converged ? "LINK UP: REPLICAS CONVERGED" : "LINK UP: SYNCING");
-  neonText(link, innerWidth - 16, 14, frame.partitioned ? "#ff5470" : "#7fffb0", 15, "right");
-  neonText(`TICK ${frame.tick}`, innerWidth - 16, 34, "#3cf", 12, "right");
-}
-
-function draw() {
-  requestAnimationFrame(draw);
-  ctx.fillStyle = COLORS.ink; ctx.fillRect(0, 0, innerWidth, innerHeight);
-  if (!frame) { neonText("CONNECTING…", innerWidth / 2, innerHeight / 2, "#00f0ff", 24, "center"); return; }
-  const digests = new Set(frame.views.map((v) => v.digest));
-  const converged = digests.size === 1;
-  const rects = paneRects();
-  frame.views.forEach((view, i) => drawPane(view, rects[i], i, converged));
-  drawHud(converged);
-}
-
-// ----------------------------------------------------------------- frames in
-const events = new EventSource("/frames");
-events.onmessage = (message) => {
-  // Remember where everything was drawn, so it glides to where it is now.
-  if (frame) {
-    frame.views.forEach((view, i) => {
-      for (const [id, x, y] of view.bots) previous.set(i + "/" + id, [x, y]);
-      for (const [name, x, y] of view.ships) previous.set(i + "/ship:" + name, [x, y]);
-    });
+function boxSolid(sx, sy, sz) {
+  const p = (i, j, k) => [i * sx / 2, j * sy / 2, k * sz / 2], tris = [];
+  for (const s of [-1, 1]) {
+    tris.push([p(s, -1, -1), p(s, 1, -1), p(s, 1, 1)], [p(s, -1, -1), p(s, 1, 1), p(s, -1, 1)]);
+    tris.push([p(-1, s, -1), p(1, s, -1), p(1, s, 1)], [p(-1, s, -1), p(1, s, 1), p(-1, s, 1)]);
+    tris.push([p(-1, -1, s), p(1, -1, s), p(1, 1, s)], [p(-1, -1, s), p(1, 1, s), p(-1, 1, s)]);
   }
-  frame = JSON.parse(message.data);
-  frameAt = performance.now();
-};
+  return orientOutward(tris);
+}
+function octaSolid(rx, ry, rz) {
+  const c = [[rx, 0, 0], [-rx, 0, 0], [0, ry, 0], [0, -ry, 0], [0, 0, rz], [0, 0, -rz]], tris = [];
+  for (const a of [0, 1]) for (const b of [2, 3]) for (const d of [4, 5]) tris.push([c[a], c[b], c[d]]);
+  return orientOutward(tris);
+}
+function tetraSolid(r) {
+  const k = r / Math.sqrt(3), c = [[k, k, k], [k, -k, -k], [-k, k, -k], [-k, -k, k]];
+  return orientOutward([[c[0], c[1], c[2]], [c[0], c[1], c[3]], [c[0], c[2], c[3]], [c[1], c[2], c[3]]]);
+}
+function cylinderSolid(r, h, n) {
+  const ring = (y) => Array.from({ length: n }, (_, i) => [Math.cos((i / n) * 2 * Math.PI) * r, y, Math.sin((i / n) * 2 * Math.PI) * r]);
+  const top = ring(h / 2), bottom = ring(-h / 2), tris = [];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    tris.push([bottom[i], bottom[j], top[j]], [bottom[i], top[j], top[i]]);
+    tris.push([[0, h / 2, 0], top[i], top[j]], [[0, -h / 2, 0], bottom[j], bottom[i]]);
+  }
+  return orientOutward(tris);
+}
+function sphereSolid(r, rows, columns) {
+  const at = (i, j) => {
+    const t = (i / rows) * Math.PI, f = (j / columns) * 2 * Math.PI;
+    return [Math.sin(t) * Math.cos(f) * r, Math.cos(t) * r, Math.sin(t) * Math.sin(f) * r];
+  };
+  const tris = [];
+  for (let i = 0; i < rows; i++) for (let j = 0; j < columns; j++) {
+    if (i > 0) tris.push([at(i, j), at(i + 1, j), at(i, j + 1)]);
+    if (i < rows - 1) tris.push([at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
+  }
+  return orientOutward(tris);
+}
 
-// ----------------------------------------------------------------- input out
+// Edges where the faces either side bend by more than an angle (or that bound one face).
+function featureEdges(tris, cosLimit) {
+  const key = (p) => p.map((c) => Math.round(c * 1000)).join(",");
+  const edges = new Map();
+  for (const [a, b, c] of tris) {
+    const n = normalize(cross(sub(b, a), sub(c, a)));
+    for (const [p, q] of [[a, b], [b, c], [c, a]]) {
+      const k = [key(p), key(q)].sort().join("|");
+      if (!edges.has(k)) edges.set(k, { p, q, normals: [] });
+      edges.get(k).normals.push(n);
+    }
+  }
+  return [...edges.values()].filter(({ normals }) =>
+    normals.length !== 2 || dot(normals[0], normals[1]) < cosLimit).map(({ p, q }) => [p, q]);
+}
+
+// A model: parts baked into one mesh. Each part: solid, transform, face shade, edge shade
+// (multipliers of the tint each draw gives it, so one model serves every team).
+function makeModel(gl, parts) {
+  const faces = [], lines = [];
+  for (const { solid, at = IDENTITY, shade = 0.35, edge = 1.3 } of parts) {
+    const tris = solid.map((t) => t.map((p) => transformPoint(at, p)));
+    for (const [a, b, c] of tris) {
+      const n = normalize(cross(sub(b, a), sub(c, a)));
+      for (const p of [a, b, c]) faces.push(...p, ...n, shade, shade, shade);
+    }
+    if (edge > 0) for (const [p, q] of featureEdges(tris, Math.cos(Math.PI / 7)))
+      lines.push(...p, 0, 0, 0, edge, edge, edge, ...q, 0, 0, 0, edge, edge, edge);
+  }
+  return { faces: vertexArray(gl, new Float32Array(faces)), lines: vertexArray(gl, new Float32Array(lines)) };
+}
+
+function makeModels(gl) {
+  const arm = (yaw) => ({ solid: boxSolid(0.66, 0.035, 0.05), at: compose(translate([0, 0.02, 0]), rotateY(yaw)), shade: 0.22, edge: 0.6 });
+  const engine = (x) => ({ solid: cylinderSolid(0.075, 0.34, 10), at: compose(translate([x, -0.01, 0.4]), rotateX(Math.PI / 2)), shade: 1.5, edge: 1.4 });
+  const wing = (x, yaw) => ({ solid: boxSolid(0.62, 0.035, 0.3), at: compose(translate([x, -0.03, 0.12]), rotateY(yaw)), shade: 0.3, edge: 1.2 });
+  return {
+    drone: makeModel(gl, [
+      { solid: octaSolid(0.24, 0.12, 0.3), shade: 0.4, edge: 1.5 },
+      { solid: tetraSolid(0.09), at: translate([0, 0.08, -0.13]), shade: 1.8, edge: 1.8 },
+      arm(Math.PI / 4), arm(-Math.PI / 4),
+    ]),
+    rotor: makeModel(gl, [{ solid: cylinderSolid(0.12, 0.02, 10), shade: 0.25, edge: 1.2 }]),
+    cargo: makeModel(gl, [{ solid: boxSolid(0.18, 0.12, 0.18), shade: 1.0, edge: 1.2 }]),
+    ship: makeModel(gl, [
+      { solid: octaSolid(0.17, 0.13, 0.64), shade: 0.4, edge: 1.5 },
+      { solid: tetraSolid(0.12), at: translate([0, 0.1, -0.18]), shade: 1.8, edge: 1.8 },
+      wing(0.38, -0.35), wing(-0.38, 0.35), engine(0.2), engine(-0.2),
+      { solid: boxSolid(0.035, 0.24, 0.26), at: translate([0, 0.15, 0.36]), shade: 0.3, edge: 1.0 },
+    ]),
+    base: makeModel(gl, [
+      { solid: boxSolid(0.98, 0.98, 0.98), shade: 0.25, edge: 1.1 },
+      { solid: octaSolid(0.5, 0.12, 0.5), at: translate([0, 0.5, 0]), shade: 1.2, edge: 1.4 },
+    ]),
+    level: makeModel(gl, [
+      { solid: boxSolid(0.72, 0.84, 0.72), shade: 0.3, edge: 1.3 },
+      { solid: octaSolid(0.52, 0.1, 0.52), at: translate([0, 0.47, 0]), shade: 1.4, edge: 1.4 },
+    ]),
+    beacon: makeModel(gl, [{ solid: tetraSolid(0.32), shade: 1.6, edge: 2.0 }]),
+    shell: makeModel(gl, [{ solid: sphereSolid(1, 10, 16), shade: 1.0, edge: 0 }]),
+  };
+}
+
+// =================================================================== shaders
+const MESH_VS = `#version 300 es
+layout(location=0) in vec3 position; layout(location=1) in vec3 normal; layout(location=2) in vec3 color;
+uniform mat4 viewProj; uniform mat4 model;
+out vec3 vColor; out vec3 vNormal; out vec3 vWorld;
+void main() { vec4 w = model * vec4(position, 1.0); vWorld = w.xyz; vNormal = mat3(model) * normal;
+  vColor = color; gl_Position = viewProj * w; }`;
+const MESH_FS = `#version 300 es
+precision highp float; in vec3 vColor; in vec3 vNormal; in vec3 vWorld;
+uniform vec3 eye; uniform vec3 fogColor; uniform vec3 tint; uniform vec3 light;
+uniform float lit; uniform float fog; uniform float glow; uniform float shell;
+out vec4 outColor;
+void main() {
+  vec3 c = vColor * tint;
+  vec3 view = normalize(eye - vWorld);
+  if (shell > 0.0) {   // a glowing shell: bright at its rim, clear in its middle
+    float rim = pow(1.0 - abs(dot(normalize(vNormal), view)), 2.0);
+    c = tint * (0.08 + rim) * shell;
+  } else if (lit > 0.5) {
+    vec3 n = normalize(vNormal);
+    c *= 0.35 + 0.65 * abs(dot(n, light));
+    c += tint * pow(1.0 - abs(dot(n, view)), 3.0) * 0.12;
+  }
+  float d = distance(vWorld, eye);
+  outColor = vec4(mix(c * glow, fogColor, fog * smoothstep(30.0, 150.0, d) * 0.85), 1.0);
+}`;
+const SCREEN_VS = `#version 300 es
+out vec2 uv; void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  uv = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
+const SKY_FS = `#version 300 es
+precision highp float; in vec2 uv; uniform mat4 inverseViewProj; uniform vec3 eye; uniform vec3 sun;
+out vec4 outColor;
+void main() {
+  vec4 farH = inverseViewProj * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+  vec3 d = normalize(farH.xyz / farH.w - eye);
+  float h = clamp(d.y, -0.2, 1.0);
+  vec3 top = vec3(0.04, 0.02, 0.18), mid = vec3(0.24, 0.07, 0.52), horizon = vec3(0.95, 0.22, 0.62);
+  vec3 sky = mix(horizon, mid, smoothstep(0.0, 0.18, h));
+  sky = mix(sky, top, smoothstep(0.18, 0.7, h));
+  vec3 right = normalize(cross(sun, vec3(0.0, 1.0, 0.0))), up = cross(right, sun);
+  vec2 q = vec2(dot(d, right), dot(d, up)) / 0.2;
+  float r = length(q);
+  if (dot(d, sun) > 0.0 && r < 1.0) {
+    float v = q.y * 0.5 + 0.5;
+    vec3 disc = mix(vec3(0.95, 0.12, 0.5), vec3(1.0, 0.78, 0.25), smoothstep(0.15, 0.95, v));
+    float band = fract(q.y * 7.0);
+    float cut = q.y < 0.05 ? step(band, mix(0.05, 0.55, clamp(-q.y, 0.0, 1.0))) : 0.0;
+    sky = mix(sky, disc * 0.8, 1.0 - cut);
+  }
+  sky += vec3(1.0, 0.2, 0.55) * 0.12 * exp(-r * 1.2) * step(0.0, dot(d, sun));
+  outColor = vec4(sky, 1.0);
+}`;
+const SEA_VS = `#version 300 es
+layout(location=0) in vec3 position; uniform mat4 viewProj; out vec3 world;
+void main() { world = position; gl_Position = viewProj * vec4(position, 1.0); }`;
+const SEA_FS = `#version 300 es
+precision highp float; in vec3 world; uniform vec3 eye; uniform vec3 sun; uniform vec3 fogColor; uniform float fog;
+out vec4 outColor;
+void main() {
+  vec2 p = world.xz / 2.0;
+  vec2 g = abs(fract(p - 0.5) - 0.5) / fwidth(p);
+  float line = 1.0 - min(min(g.x, g.y), 1.0);
+  float dist = distance(world, eye);
+  vec3 base = mix(vec3(0.10, 0.05, 0.42), vec3(0.20, 0.06, 0.55), smoothstep(10.0, 140.0, dist));
+  vec3 color = base + vec3(1.0, 0.17, 0.84) * line * 1.4 * (1.0 - smoothstep(60.0, 200.0, dist));
+  vec3 view = normalize(world - eye);
+  color += vec3(1.0, 0.3, 0.55) * pow(max(dot(vec3(view.x, -view.y, view.z), sun), 0.0), 60.0) * 0.4;
+  outColor = vec4(mix(color, fogColor, fog * smoothstep(90.0, 260.0, dist) * 0.9), 1.0);
+}`;
+const BRIGHT_FS = `#version 300 es
+precision highp float; in vec2 uv; uniform sampler2D image; out vec4 outColor;
+void main() { vec3 c = texture(image, uv).rgb; float l = max(c.r, max(c.g, c.b));
+  outColor = vec4(c * smoothstep(0.45, 0.95, l), 1.0); }`;
+const BLUR_FS = `#version 300 es
+precision highp float; in vec2 uv; uniform sampler2D image; uniform vec2 step; out vec4 outColor;
+void main() { const float w[5] = float[](0.227, 0.194, 0.121, 0.054, 0.016);
+  vec3 c = texture(image, uv).rgb * w[0];
+  for (int i = 1; i < 5; i++) { c += texture(image, uv + step * float(i)).rgb * w[i];
+                                c += texture(image, uv - step * float(i)).rgb * w[i]; }
+  outColor = vec4(c, 1.0); }`;
+const COMPOSE_FS = `#version 300 es
+precision highp float; in vec2 uv; uniform sampler2D scene; uniform sampler2D bloom; uniform vec2 size;
+uniform float bloomStrength; uniform float crt;
+out vec4 outColor;
+void main() { vec3 c = texture(scene, uv).rgb + texture(bloom, uv).rgb * bloomStrength;
+  float vignette = mix(1.0, smoothstep(1.25, 0.35, length(uv - 0.5) * 1.6), crt);
+  float scan = mix(1.0, 0.92 + 0.08 * sin(uv.y * size.y * 3.14159), crt);
+  outColor = vec4(c * vignette * scan, 1.0); }`;
+
+// =================================================================== GL helpers
+function compile(gl, vs, fs) {
+  const program = gl.createProgram();
+  for (const [type, source] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source); gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+  const uniforms = {};
+  for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
+    const name = gl.getActiveUniform(program, i).name;
+    uniforms[name] = gl.getUniformLocation(program, name);
+  }
+  return { program, uniforms };
+}
+
+// Vertices of 9 floats (position, normal, color), or 3 (position only).
+function vertexArray(gl, data, stride = 9) {
+  const vao = gl.createVertexArray(), buffer = gl.createBuffer();
+  gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride * 4, 0);
+  if (stride === 9) {
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 36, 24);
+  }
+  gl.bindVertexArray(null);
+  return { vao, buffer, count: data.length / stride };
+}
+function freeArray(gl, part) { gl.deleteBuffer(part.buffer); gl.deleteVertexArray(part.vao); }
+
+function target(gl, width, height, depth) {
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, p, gl.LINEAR);
+  for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE);
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  if (depth) {
+    const rb = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, width, height);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rb);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { texture, framebuffer, width, height };
+}
+
+// =================================================================== a pane
+const FOG_COLOR = [0.42, 0.10, 0.48];
+
+class Pane {
+  constructor(view, index) {
+    this.view = view; this.index = index;
+    this.element = document.createElement("div");
+    this.element.className = "pane";
+    this.element.style.setProperty("--c", TEAM_COLORS[view.name] || "#fff");
+    this.canvas = document.createElement("canvas");
+    this.label = document.createElement("div"); this.label.className = "label";
+    this.tagLayer = document.createElement("div"); this.tagLayer.className = "tags";
+    this.element.append(this.canvas, this.tagLayer, this.label);
+    document.getElementById("panes").append(this.element);
+    const gl = this.gl = this.canvas.getContext("webgl2", { antialias: false });
+    this.mesh = compile(gl, MESH_VS, MESH_FS);
+    this.sky = compile(gl, SCREEN_VS, SKY_FS);
+    this.sea = compile(gl, SEA_VS, SEA_FS);
+    this.bright = compile(gl, SCREEN_VS, BRIGHT_FS);
+    this.blur = compile(gl, SCREEN_VS, BLUR_FS);
+    this.compose = compile(gl, SCREEN_VS, COMPOSE_FS);
+    this.models = makeModels(gl);
+    this.chunkData = new Map(); this.chunkMeshes = new Map(); this.dirty = new Set();
+    this.shown = new Map();   // entity -> where it's drawn, easing toward where it is
+    this.tags = new Map();
+    this.frame = null; this.seaPlane = null; this.size = [0, 0];
+    this.lastTime = performance.now(); this.frameAt = this.lastTime; this.frameNumber = 0;
+    this.events = new EventSource(view.url + "/frames");
+    this.events.onmessage = (message) => this.take(JSON.parse(message.data));
+  }
+
+  take(frame) {
+    for (const [name, flat] of Object.entries(frame.chunks)) {
+      this.chunkData.set(name, flat);
+      this.dirty.add(name);
+      const [cx, cz] = name.split(",").map(Number);   // its margin is in its neighbours' meshes
+      for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+        const other = `${cx + dx},${cz + dz}`;
+        if (this.chunkData.has(other)) this.dirty.add(other);
+      }
+    }
+    if (!this.seaPlane) {
+      const y = frame.sea + 0.02, a = -600, b = 700;
+      this.seaPlane = vertexArray(this.gl, new Float32Array([a, y, a, b, y, a, b, y, b, a, y, a, b, y, b, a, y, b]), 3);
+    }
+    this.frame = frame;
+    this.frameAt = performance.now();
+  }
+
+  rebuildAll() { for (const name of this.chunkData.keys()) this.dirty.add(name); }
+
+  rebuildDirty() {
+    const gl = this.gl;
+    for (const name of this.dirty) {
+      const old = this.chunkMeshes.get(name);
+      if (old) { freeArray(gl, old.faces); freeArray(gl, old.lines); }
+      const built = buildChunk(name, this.chunkData);
+      this.chunkMeshes.set(name, { faces: vertexArray(gl, built.faces), lines: vertexArray(gl, built.lines) });
+    }
+    this.dirty.clear();
+  }
+
+  resize() {
+    const ratio = Math.min(window.devicePixelRatio || 1, 2) * parseInt(options.resolution) / 100;
+    const w = Math.max(1, Math.floor(this.canvas.clientWidth * ratio));
+    const h = Math.max(1, Math.floor(this.canvas.clientHeight * ratio));
+    if (w === this.size[0] && h === this.size[1]) return;
+    this.canvas.width = w; this.canvas.height = h; this.size = [w, h];
+    const gl = this.gl;
+    this.scene = target(gl, w, h, true);
+    this.bloomA = target(gl, w >> 1, h >> 1, false);
+    this.bloomB = target(gl, w >> 1, h >> 1, false);
+  }
+
+  // Fluid motion: each thing is drawn easing toward where the latest frame says it is.
+  ease(key, point, yaw, dt, rate) {
+    let s = this.shown.get(key);
+    if (!s || Math.hypot(...sub(point, s.p)) > 6) {
+      s = { p: [...point], yaw: yaw ?? 0 };
+      this.shown.set(key, s);
+    }
+    const k = 1 - Math.exp(-dt * rate);
+    const moved = sub(point, s.p);
+    if (yaw === null && Math.hypot(moved[0], moved[2]) > 0.03)
+      yaw = (Math.atan2(moved[0], -moved[2]) * 180) / Math.PI;   // face where it's going
+    if (yaw !== null) {
+      const turn = ((yaw - s.yaw + 540) % 360) - 180;
+      s.yaw += turn * Math.min(1, k * 1.3);
+    }
+    s.p = s.p.map((c, i) => c + moved[i] * k);
+    s.seen = this.frameNumber;
+    return s;
+  }
+
+  updateShown(dt) {
+    const f = this.frame;
+    this.frameNumber += 1;
+    this.drones = f.drones.map((d) => ({ id: d[0], owner: d[4], shards: d[5], task: d[6],
+      s: this.ease("d:" + d[0], [d[1], d[2], d[3]], null, dt, 7) }));
+    this.ships = f.ships.map((s) => ({ name: s[0], shards: s[5], s: this.ease("s:" + s[0], [s[1], s[2], s[3]], s[4], dt, 10) }));
+    for (const [key, s] of this.shown) if (s.seen !== this.frameNumber) this.shown.delete(key);
+  }
+
+  camera() {
+    const f = this.frame, [w, h] = this.size;
+    let eye, look;
+    const ship = this.ships.find((s) => s.name === f.name);
+    if (ship) {
+      const p = ship.s.p, a = (ship.s.yaw * Math.PI) / 180, forward = [Math.sin(a), 0, -Math.cos(a)];
+      eye = [p[0] - forward[0] * 7, p[1] + 3, p[2] - forward[2] * 7];
+      look = [p[0] + forward[0] * 5, p[1] - 1.2, p[2] + forward[2] * 5];
+    } else {
+      const drone = this.drones.find((d) => d.owner === f.name);
+      const p = drone ? drone.s.p : f.camera.slice(0, 3);
+      const angle = performance.now() / 9000 + this.index * 2;
+      eye = [p[0] + Math.cos(angle) * 11, p[1] + 8, p[2] + Math.sin(angle) * 11];
+      look = p;
+    }
+    const viewProj = multiply(perspective(Math.PI / 3, w / h, 0.1, 500), lookAt(eye, look, [0, 1, 0]));
+    // The sun sits on the horizon ahead of whoever is looking.
+    const sun = normalize([look[0] - eye[0], 0.09 * Math.hypot(look[0] - eye[0], look[2] - eye[2]), look[2] - eye[2]]);
+    return { eye, viewProj, sun };
+  }
+
+  drawModel(model, matrix, tint, glow = 1) {
+    const gl = this.gl, u = this.mesh.uniforms;
+    gl.uniformMatrix4fv(u.model, false, matrix);
+    gl.uniform3fv(u.tint, tint);
+    gl.uniform1f(u.lit, 1); gl.uniform1f(u.glow, glow);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.bindVertexArray(model.faces.vao); gl.drawArrays(gl.TRIANGLES, 0, model.faces.count);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.uniform1f(u.lit, 0); gl.uniform1f(u.glow, glow * 1.2);
+    gl.bindVertexArray(model.lines.vao); gl.drawArrays(gl.LINES, 0, model.lines.count);
+  }
+
+  drawEntities(time) {
+    const f = this.frame, m = this.models;
+    for (const d of this.drones) {
+      const p = d.s.p, tint = teamColor(d.owner), bob = Math.sin(time * 3 + p[0]) * 0.04;
+      const body = compose(translate([p[0], p[1] + bob, p[2]]), rotateY((-d.s.yaw * Math.PI) / 180));
+      this.drawModel(m.drone, body, tint);
+      for (const [x, z] of [[0.23, 0.23], [-0.23, 0.23], [0.23, -0.23], [-0.23, -0.23]])
+        this.drawModel(m.rotor, compose(body, translate([x, 0.06, z]), rotateY(time * 14 + x * 3)), tint);
+      if (d.shards > 0) {
+        const fill = Math.min(1, d.shards / CARRY);
+        this.drawModel(m.cargo, compose(body, translate([0, -0.13 - 0.06 * fill, 0]), scale([1, 0.2 + fill, 1])), CRYSTAL_GLOW);
+      }
+    }
+    for (const s of this.ships) {
+      const p = s.s.p, tint = teamColor(s.name);
+      const roll = Math.sin(time * 1.7) * 0.05;
+      this.drawModel(m.ship, compose(translate([p[0], p[1] + Math.sin(time * 2) * 0.05, p[2]]),
+                                     rotateY((-s.s.yaw * Math.PI) / 180), rotateX(roll)), tint);
+    }
+    for (const [owner, x, y, z, levels] of f.towers) {
+      const tint = teamColor(owner), cx = x + 0.5, cz = z + 0.5;
+      this.drawModel(m.base, translate([cx, y + 0.5, cz]), tint);
+      for (let i = 0; i < levels; i++) this.drawModel(m.level, translate([cx, y + 1.5 + i, cz]), tint);
+      const won = f.winner === owner, pulse = won ? 1.3 + 0.5 * Math.sin(time * 5) : 1;
+      this.drawModel(m.beacon, compose(translate([cx, y + 1.6 + levels + Math.sin(time * 2) * 0.1, cz]),
+                                       rotateY(time * 1.5), scale([pulse, pulse, pulse])), tint, won ? 1.6 : 1);
+    }
+  }
+
+  drawBlasts(now) {
+    const gl = this.gl, u = this.mesh.uniforms, f = this.frame, m = this.models.shell;
+    const since = (now - this.frameAt) / TICK_MS;
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false);
+    for (const [x, y, z, tick] of f.blasts) {
+      const age = f.tick - tick + since;
+      if (age < 0 || age > 12) continue;
+      const radius = 0.6 + Math.min(age, 6) * 0.35, fade = Math.pow(1 - age / 12, 1.5);
+      gl.uniformMatrix4fv(u.model, false, compose(translate([x, y, z]), scale([radius, radius, radius])));
+      gl.uniform3fv(u.tint, BLAST_COLOR); gl.uniform1f(u.shell, fade * 1.4); gl.uniform1f(u.glow, 1);
+      gl.bindVertexArray(m.faces.vao); gl.drawArrays(gl.TRIANGLES, 0, m.faces.count);
+    }
+    gl.uniform1f(u.shell, 0);
+    gl.depthMask(true); gl.disable(gl.BLEND);
+  }
+
+  draw(now) {
+    if (!this.frame) return;
+    const dt = Math.min(0.1, (now - this.lastTime) / 1000); this.lastTime = now;
+    this.resize();
+    this.rebuildDirty();
+    this.updateShown(dt);
+    const gl = this.gl, [w, h] = this.size, time = now / 1000;
+    const { eye, viewProj, sun } = this.camera();
+    this.lastCamera = { eye, viewProj };
+    const fog = options.fog === "on" ? 1 : 0;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.framebuffer);
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(this.sky.program);
+    gl.uniformMatrix4fv(this.sky.uniforms.inverseViewProj, false, invert(viewProj));
+    gl.uniform3fv(this.sky.uniforms.eye, eye); gl.uniform3fv(this.sky.uniforms.sun, sun);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.useProgram(this.sea.program);
+    const su = this.sea.uniforms;
+    gl.uniformMatrix4fv(su.viewProj, false, viewProj);
+    gl.uniform3fv(su.eye, eye); gl.uniform3fv(su.sun, sun); gl.uniform3fv(su.fogColor, FOG_COLOR); gl.uniform1f(su.fog, fog);
+    gl.bindVertexArray(this.seaPlane.vao); gl.drawArrays(gl.TRIANGLES, 0, this.seaPlane.count);
+
+    gl.useProgram(this.mesh.program);
+    const u = this.mesh.uniforms;
+    gl.uniformMatrix4fv(u.viewProj, false, viewProj); gl.uniformMatrix4fv(u.model, false, IDENTITY);
+    gl.uniform3fv(u.eye, eye); gl.uniform3fv(u.fogColor, FOG_COLOR); gl.uniform3fv(u.light, LIGHT);
+    gl.uniform3fv(u.tint, [1, 1, 1]); gl.uniform1f(u.fog, fog); gl.uniform1f(u.shell, 0);
+    gl.polygonOffset(1, 1);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.uniform1f(u.lit, 1); gl.uniform1f(u.glow, 1.0);
+    for (const chunk of this.chunkMeshes.values()) { gl.bindVertexArray(chunk.faces.vao); gl.drawArrays(gl.TRIANGLES, 0, chunk.faces.count); }
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.uniform1f(u.lit, 0); gl.uniform1f(u.glow, 1.15);
+    for (const chunk of this.chunkMeshes.values()) { gl.bindVertexArray(chunk.lines.vao); gl.drawArrays(gl.LINES, 0, chunk.lines.count); }
+
+    this.drawEntities(time);
+    this.drawBlasts(now);
+    gl.bindVertexArray(null);
+    this.postProcess();
+    this.drawTags(viewProj, eye);
+    this.drawLabel();
+  }
+
+  postProcess() {
+    const gl = this.gl, [w, h] = this.size;
+    gl.disable(gl.DEPTH_TEST);
+    const strength = { off: 0, soft: 1.3, strong: 2.4 }[options.bloom];
+    const pass = (program, from, to, uniforms = {}) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, to.framebuffer);
+      gl.viewport(0, 0, to.width, to.height);
+      gl.useProgram(program.program);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, from.texture);
+      gl.uniform1i(program.uniforms.image, 0);
+      for (const [name, value] of Object.entries(uniforms)) gl.uniform2fv(program.uniforms[name], value);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+    if (strength) {
+      pass(this.bright, this.scene, this.bloomA);
+      for (const spread of [1, 2.5]) {
+        pass(this.blur, this.bloomA, this.bloomB, { step: [spread / this.bloomA.width, 0] });
+        pass(this.blur, this.bloomB, this.bloomA, { step: [0, spread / this.bloomA.height] });
+      }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, w, h);
+    const c = this.compose;
+    gl.useProgram(c.program);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.scene.texture);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.bloomA.texture);
+    gl.uniform1i(c.uniforms.scene, 0); gl.uniform1i(c.uniforms.bloom, 1);
+    gl.uniform2fv(c.uniforms.size, [w, h]);
+    gl.uniform1f(c.uniforms.bloomStrength, strength); gl.uniform1f(c.uniforms.crt, options.crt === "on" ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  // Status tags: a drone's number, task and cargo; a tower's height and what the next level needs.
+  drawTags(viewProj, eye) {
+    const used = new Set();
+    if (options.tags === "on") {
+      const box = [this.canvas.clientWidth, this.canvas.clientHeight];
+      const place = (key, point, html, color, className) => {
+        const clip = project(viewProj, point);
+        if (clip[3] <= 0.1 || Math.hypot(...sub(point, eye)) > 40) return;
+        const x = (clip[0] / clip[3] * 0.5 + 0.5) * box[0], y = (0.5 - clip[1] / clip[3] * 0.5) * box[1];
+        if (x < -50 || y < -20 || x > box[0] + 50 || y > box[1] + 40) return;
+        let tag = this.tags.get(key);
+        if (!tag) { tag = document.createElement("div"); this.tagLayer.append(tag); this.tags.set(key, tag); }
+        tag.className = "tag " + className;
+        tag.style.setProperty("--c", color);
+        if (tag.dataset.html !== html) {
+          tag.innerHTML = html; tag.dataset.html = html; tag.style.display = "";
+          tag.dataset.w = tag.offsetWidth; tag.dataset.h = tag.offsetHeight;
+        }
+        placed.push({ tag, x, y, w: +tag.dataset.w, h: +tag.dataset.h });
+        used.add(key);
+      };
+      const placed = [];
+      for (const d of this.drones) {
+        const number = d.id.split(".").pop();
+        const fill = Math.round(Math.min(1, d.shards / CARRY) * 100);
+        place("d:" + d.id, [d.s.p[0], d.s.p[1] + 0.45, d.s.p[2]],
+          `<b>${number}</b> ${TASKS[d.task] || d.task}<i><u style="width:${fill}%"></u></i>`,
+          TEAM_COLORS[d.owner] || "#fff", "");
+      }
+      for (const [owner, x, y, z, levels, bank, cost] of this.frame.towers) {
+        const fill = levels >= this.frame.goal ? 100 : Math.round((bank / cost) * 100);
+        place("t:" + owner, [x + 0.5, y + 2.4 + levels, z + 0.5],
+          `TOWER ${levels}/${this.frame.goal}<i><u style="width:${fill}%"></u></i>`,
+          TEAM_COLORS[owner] || "#fff", "tower");
+      }
+      // Stack tags that would overlap: nearest the bottom stays, the rest rise above it.
+      placed.sort((a, b) => b.y - a.y);
+      const settled = [];
+      for (const t of placed) {
+        for (let tries = 0; tries < 8; tries++) {
+          const hit = settled.find((o) => Math.abs(o.x - t.x) < (o.w + t.w) / 2 && t.y > o.y - o.h && t.y - t.h < o.y);
+          if (!hit) break;
+          t.y = hit.y - hit.h - 1;
+        }
+        settled.push(t);
+        t.tag.style.left = `${t.x}px`; t.tag.style.top = `${t.y}px`; t.tag.style.display = "";
+      }
+    }
+    for (const [key, tag] of this.tags) if (!used.has(key)) tag.style.display = "none";
+  }
+
+  drawLabel() {
+    const f = this.frame;
+    const agreed = panes.filter((p) => p.frame && p.frame.certified[0] === f.certified[0])
+      .every((p) => p.frame.certified[1] === f.certified[1]);
+    const mark = agreed ? `<span class="ok">✓</span>` : `<span class="apart">≠</span>`;
+    const title = f.name === "you" ? "YOUR REPLICA" : `${f.name.toUpperCase()} REPLICA`;
+    const html = `<b>${title}${f.isolated ? " · CUT OFF" : ""}</b>` +
+      `<span>CERTIFIED @${f.certified[0]} ${f.certified[1]} ${mark} · ${f.changes} CHANGES · ${f.rollbacks} ROLLBACKS</span>`;
+    if (this.label.dataset.html !== html) { this.label.innerHTML = html; this.label.dataset.html = html; }
+  }
+
+  // A ray from the camera through a pixel of this pane, for click-to-blast.
+  rayAt(clientX, clientY) {
+    if (!this.lastCamera) return null;
+    const box = this.canvas.getBoundingClientRect();
+    const nx = ((clientX - box.left) / box.width) * 2 - 1, ny = 1 - ((clientY - box.top) / box.height) * 2;
+    const far = project(invert(this.lastCamera.viewProj), [nx, ny, 1]);
+    const eye = this.lastCamera.eye;
+    return [...eye, ...normalize(sub(far.slice(0, 3).map((c) => c / far[3]), eye))];
+  }
+}
+
+// =================================================================== the page
+const panes = [];
+let you = null;
+
+function drawHud() {
+  const f = panes[0] && panes[0].frame;
+  if (!f) return;
+  const ship = f.ships.find((s) => s[0] === f.name);
+  const teams = f.towers.map(([owner, , , , levels]) => {
+    const drones = f.colonies[owner] ? ` · ${f.colonies[owner]} DRONES` : "";
+    const carrying = owner === f.name && ship ? ` · CARRYING ${ship[5]}` : "";
+    return `<span class="team" style="--c:${TEAM_COLORS[owner] || "#fff"}">${owner.toUpperCase()}` +
+      `<s><u style="width:${(levels / f.goal) * 100}%"></u></s>${levels}/${f.goal}${drones}${carrying}</span>`;
+  }).join("");
+  const teamsBox = document.getElementById("teams");
+  if (teamsBox.dataset.html !== teams) { teamsBox.innerHTML = teams; teamsBox.dataset.html = teams; }
+  document.getElementById("link").innerHTML = f.isolated
+    ? `<span class="apart">LINK CUT: REPLICAS DIVERGING</span>`
+    : `<span class="ok">LINK UP: PEERS SYNCING OVER HTTP</span>`;
+  const winner = document.getElementById("winner");
+  winner.style.display = f.winner ? "block" : "none";
+  if (f.winner) winner.textContent = f.winner === f.name ? "YOUR TOWER STANDS" : `${f.winner.toUpperCase()} WINS`;
+}
+
+function drawAll(now) {
+  requestAnimationFrame(drawAll);
+  for (const pane of panes) pane.draw(now);
+  drawHud();
+}
+
 function send(message) {
-  fetch("/input", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(message) });
+  if (!you) return;
+  fetch(you.url + "/input", { method: "POST", body: JSON.stringify(message) });
 }
 
-const STEER = {
-  ArrowUp: [0, -1], KeyW: [0, -1], ArrowDown: [0, 1], KeyS: [0, 1],
-  ArrowLeft: [-1, 0], KeyA: [-1, 0], ArrowRight: [1, 0], KeyD: [1, 0],
+const KEYS = {
+  KeyW: { move: 1 }, ArrowUp: { move: 1 }, KeyS: { move: -1 }, ArrowDown: { move: -1 },
+  KeyA: { turn: -1 }, ArrowLeft: { turn: -1 }, KeyD: { turn: 1 }, ArrowRight: { turn: 1 },
+  KeyR: { climb: 1 }, KeyF: { climb: -1 },
 };
 const held = new Set();
 addEventListener("keydown", (e) => {
-  if (STEER[e.code]) { held.add(e.code); e.preventDefault(); }
-  if (e.code === "Space" && frame && !e.repeat) {
-    const ship = frame.views[0].ships.find((s) => s[0] === "you");
-    if (ship) send({ blast: [ship[1], ship[2]] });
-    e.preventDefault();
-  }
-  if (e.code === "KeyP" && !e.repeat) send({ partition: true });
+  if (KEYS[e.code]) { held.add(e.code); e.preventDefault(); }
+  if (e.repeat) return;
+  if (e.code === "Space") { send({ blast: "ahead" }); e.preventDefault(); }
+  if (e.code === "KeyB") send({ deposit: true });
+  if (e.code === "KeyP") send({ isolate: true });
+  if (e.code === "KeyG") document.getElementById("options").classList.toggle("open");
+  const option = OPTIONS.find((o) => o.hotkey === e.key.toUpperCase());
+  if (option) cycleOption(option.key);
 });
 addEventListener("keyup", (e) => held.delete(e.code));
-setInterval(() => {   // one step per tick while a key is held
-  const code = [...held].pop();
-  if (code) send({ steer: STEER[code] });
+addEventListener("blur", () => held.clear());
+setInterval(() => {
+  const message = Object.assign({}, ...[...held].map((code) => KEYS[code]));
+  if (Object.keys(message).length) send(message);
 }, TICK_MS);
 
-canvas.addEventListener("click", (e) => {
-  if (!frame) return;
-  const rect = paneRects()[0];
-  if (e.clientX < rect.x || e.clientY < rect.y || e.clientX > rect.x + rect.w || e.clientY > rect.y + rect.h) return;
-  const win = windowOf(frame.views[0], rect);
-  const x = win.x0 + Math.floor((e.clientX - rect.x) / rect.tile);
-  const y = win.y0 + Math.floor((e.clientY - rect.y) / rect.tile);
-  send({ blast: [x, y] });
+drawOptions();
+fetch("/config").then((r) => r.json()).then((config) => {
+  config.views.forEach((view, i) => panes.push(new Pane(view, i)));
+  you = config.views[0];
+  panes[0].canvas.addEventListener("click", (e) => {
+    const ray = panes[0].rayAt(e.clientX, e.clientY);
+    if (ray) send({ blast: ray });
+  });
+  requestAnimationFrame(drawAll);
 });
-
-draw();
 </script>
 </body>
 </html>

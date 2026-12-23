@@ -1,12 +1,19 @@
-"""star_seed: a small multiplayer game in a destructible world, whose
-state is shared between peers as a conflux Versioned log of effects.
+"""star_seed: drones mine a fractal 3D world, whose state is shared
+between peer processes as a conflux Versioned log of effects.
 
-    world      procedural terrain from a seed (never synced)
-    effects    the log's entries, and the rules that apply them
+    noise      integer hashing and value noise, the same on every machine
+    honeycomb  the tetrahedral-octahedral honeycomb, and its fractal split
+    world      procedural terrain, caves, crystals and spires from a seed
+    fractal    marks on cells ("split", "gone"): breaking, and surfaces
+    motion     bodies moving freely between the cells, and what they bump
+    effects    the log's entries, and the rules (towers, the goal)
     ledger     a Versioned of effects, read incrementally, with rollback
-    bots       what a bot does next, decided by its owner
-    peer       one headless game instance: a replica, its bots, its inputs
-    session    the peers and the network between them
-    render     frames for the webview, from each peer's own replica
-    server     the game loop, and the page it streams frames to
+    store      a peer's seed and changes on disk; replaying them
+    bots       what a drone does next (mine, dig, build, carry home)
+    peer       one headless game instance: a replica, its drones, inputs
+    net        cursor sync between replicas, and certified digests
+    session    the peers in one process (headless runs, tests)
+    process    one peer as a process: its loops and its HTTP server
+    render     frames for the webview: incremental surfaces, entities
+    controls   a player's input, as the effects their ship writes
 """

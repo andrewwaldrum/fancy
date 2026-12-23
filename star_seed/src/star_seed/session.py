@@ -1,143 +1,94 @@
-"""Session: the peers of one game, and the network between them.
+"""Session: the peers of one game, linked in one process.
 
-Three headless peers: "you" (a ship a person flies from the webview) and
-two bot colonies, "bot-1" and "bot-2", each starting from one bot. Every
-SYNC_EVERY ticks each linked pair syncs their Ledgers (conflux's
-Versioned.sync: each pulls the changes it lacks). That's a stand-in for a
-network: the peers could as well be processes on different machines
-exchanging the same changes.
-
-`toggle_partition` cuts "you" off from the bots: the replicas diverge
-(you see your own blasts, not their digging) until it's healed, when
-they merge and converge again.
+The same peers as `play` runs as separate processes, linked by direct
+calls instead of HTTP: for the tests, and for `headless` runs. Each peer
+pulls from the others through `net.Remote`, exactly as over the network;
+only the fetch differs.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from conflux.change import Hash
-
-from .effects import (
-    Effect,
-    blast_effect,
-    bots_of,
-    cell_of_thing,
-    fly_effect,
-    grow_effect,
-    launch_effect,
-    spawn_effect,
+from .net import (
+    Remote,
+    SyncError,
+    batch_since,
+    certified_clock,
+    certified_point,
+    pull_from,
 )
-from .peer import Peer, PeerName, make_peer, name_next_bot, queue_input, step_peer
-from .world import Cell, WorldMap, find_open_cell, generate_map
+from .peer import Peer, PeerName, make_peer, start_peer, step_peer
+from .world import World, WorldSpec, generate_world
 
 YOU: PeerName = "you"
-BOT_PEERS: tuple[PeerName, ...] = ("bot-1", "bot-2")
+COLONIES: tuple[PeerName, ...] = ("bot-1", "bot-2")
 SYNC_EVERY = 5
 """Ticks between syncs (at 10 ticks a second: twice a second)."""
-HOST: PeerName = YOU
-"""The peer that writes the world's own effects (ore growing back)."""
-GROW_EVERY = 3
-"""Ticks between tries at growing ore (on a random cell; only rock grows)."""
 TICKS_PER_SECOND = 10
 
 
 @dataclass
 class Session:
-    world: WorldMap
+    world: World
     peers: dict[PeerName, Peer]
-    tick: int = 0
-    partitioned: bool = False
-    digests: dict[PeerName, Hash] = field(default_factory=dict)
-    """Each peer's state hash right after the last sync: all equal when
-    they converged."""
+    remotes: dict[PeerName, list[Remote]]
+    """What each peer pulls from."""
+    isolated: bool = False
+    """You're cut off: you don't pull, and nobody can pull from you."""
 
 
-def start_session(seed: int) -> Session:
-    """A new world, your ship in the middle, a bot at each side."""
-    world = generate_map(seed)
-    peers = {name: make_peer(name, world) for name in (YOU, *BOT_PEERS)}
-    middle = find_open_cell(world, (world.width // 2, world.height // 2))
-    peers[YOU].ledger.write(launch_effect(YOU, middle))
-    for name, x in zip(BOT_PEERS, (world.width // 5, world.width * 4 // 5)):
-        start = find_open_cell(world, (x, world.height // 2))
-        peers[name].ledger.write(spawn_effect(name_next_bot(peers[name]), name, start))
-    session = Session(world, peers)
-    sync_peers(session)
+def local_fetch(peer: Peer):
+    def fetch(cursor: int):
+        return batch_since(peer.ledger, "local", cursor)
+
+    return fetch
+
+
+def start_session(spec: WorldSpec) -> Session:
+    """A new world: your ship, and a drone for each colony."""
+    world = generate_world(spec)
+    peers = {
+        name: make_peer(name, world, flies_ship=name == YOU)
+        for name in (YOU, *COLONIES)
+    }
+    for peer in peers.values():
+        start_peer(peer)
+    remotes = {
+        name: [
+            Remote(other, local_fetch(peers[other])) for other in peers if other != name
+        ]
+        for name in peers
+    }
+    session = Session(world, peers, remotes)
+    sync_session(session)
     return session
 
 
-def links_of(session: Session) -> list[tuple[PeerName, PeerName]]:
-    """Which pairs can reach each other now. Synced in this order, one
-    round leaves every connected peer holding every change."""
-    links = [(BOT_PEERS[0], BOT_PEERS[1])]
-    if not session.partitioned:
-        links += [(YOU, name) for name in BOT_PEERS]
-    return links
+def is_linked(session: Session, a: PeerName, b: PeerName) -> bool:
+    return not (session.isolated and YOU in (a, b))
 
 
-def sync_peers(session: Session) -> None:
-    for a, b in links_of(session):
-        session.peers[a].ledger.sync(session.peers[b].ledger)
-    session.digests = {n: p.ledger.digest() for n, p in session.peers.items()}
-
-
-def grow_ore(session: Session) -> None:
-    host = session.peers[HOST]
-    world = session.world
-    cell = (
-        host.rng.randrange(1, world.width - 1),
-        host.rng.randrange(1, world.height - 1),
-    )
-    host.ledger.write(grow_effect(cell))
+def sync_session(session: Session) -> None:
+    """Every peer pulls from every peer it can reach."""
+    for name, peer in session.peers.items():
+        for remote in session.remotes[name]:
+            if is_linked(session, name, remote.name):
+                try:
+                    pull_from(peer.ledger, remote)
+                except SyncError:
+                    pass
 
 
 def step_session(session: Session) -> None:
-    session.tick += 1
-    if session.tick % GROW_EVERY == 0:
-        grow_ore(session)
     for peer in session.peers.values():
-        step_peer(peer, session.tick)
-    if session.tick % SYNC_EVERY == 0:
-        sync_peers(session)
+        step_peer(peer)
+    if session.peers[YOU].tick % SYNC_EVERY == 0:
+        sync_session(session)
 
 
-def toggle_partition(session: Session) -> None:
-    session.partitioned = not session.partitioned
-
-
-# ===================================================================
-# Your controls
-# ===================================================================
-
-
-def your_ship_cell(session: Session) -> Cell | None:
-    ship = session.peers[YOU].ledger.state["ships"].get(YOU)
-    return cell_of_thing(ship) if ship else None
-
-
-def queue_your_input(session: Session, effect: Effect) -> None:
-    queue_input(session.peers[YOU], effect)
-
-
-def steer_your_ship(session: Session, dx: int, dy: int) -> None:
-    """One step; the rules keep it inside the map."""
-    here = your_ship_cell(session)
-    if here is not None and abs(dx) + abs(dy) == 1:
-        queue_your_input(session, fly_effect(YOU, (here[0] + dx, here[1] + dy)))
-
-
-def blast_at(session: Session, cell: Cell) -> None:
-    queue_your_input(session, blast_effect(YOU, cell, session.tick))
-
-
-def camera_of(session: Session, name: PeerName) -> Cell:
-    """What a peer's view follows: your ship, or a colony's first bot."""
-    state = session.peers[name].ledger.state
-    if name == YOU:
-        ship = state["ships"].get(YOU)
-        return cell_of_thing(ship) if ship else (0, 0)
-    bots = bots_of(state, name)
-    if bots:
-        return cell_of_thing(state["bots"][bots[0]])
-    return session.world.width // 2, session.world.height // 2
+def certified_digest(session: Session, name: PeerName) -> tuple[int, str]:
+    """A peer's certified point and its state's digest there."""
+    peer = session.peers[name]
+    point = certified_point(certified_clock(peer.ledger, session.remotes[name]))
+    return point, peer.ledger.digest_at_clock(point)

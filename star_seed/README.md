@@ -1,69 +1,119 @@
 # star_seed
 
-Bots live in a procedural, destructible world. They mine ore and build
-more bots. You fly a ship and blast the rock. The game state is shared
-between peers as a conflux `Versioned` log, and the browser draws it in
-80s neon vectors.
+Drones live in a procedural 3D world made of tetrahedra and octahedra.
+They mine crystal, build more drones, and carry shards home to raise
+their colony's tower. You fly a ship, blast the land for crystal, and
+raise yours. The first tower to 20 levels wins. Each player is its own process; their replicas sync over HTTP as a
+conflux `Versioned` log, and the browser draws each one in synthwave
+neon: dark faces, glowing edges, a grid sea and a striped sun.
 
 ```sh
-scripts/star_seed serve            # then open http://127.0.0.1:8090
-scripts/star_seed headless --ticks 600
-pytest tests                       # (conftest finds conflux beside it)
+scripts/star_seed play                 # three peer processes; open http://127.0.0.1:8090
+scripts/star_seed play --seed 3        # another world
+scripts/star_seed headless --ticks 600 # the same peers in one process, no view
+scripts/star_seed replay runs/seed-7/* # a stored game's final state
+pytest tests                           # (conftest finds conflux beside it)
 ```
 
-Controls: **WASD/arrows** fly, **space** blasts under the ship, **click**
-blasts there (within the dashed ring), **P** cuts your link to the bots
-and restores it.
+Controls: **W/S** fly, **A/D** turn, **R/F** up and down, **space** blasts
+ahead, **click** blasts where you click, **B** deposits your shards at
+your tower (fly near it), **P** cuts your link to the other peers and
+restores it.
+
+View: **T** status tags (each drone's task and cargo; each tower's
+height), **G** the graphics panel, **1–6** cycle its options: shape
+(smooth, soft, faceted), edges (outline, all, none), bloom, fog,
+scanlines, resolution. They're kept in the browser's local storage.
 
 ## How it's built
 
 ```
-  browser (web/index.html)          canvas, vectors, glow; draws frames,
-        ^  frames (SSE)  | input    sends keys and clicks
-        |                v (POST)
-  server.py   one game loop, 10 ticks a second
-        |
-  session.py  three headless peers, and the "network" between them
-   ┌──────────────┬──────────────┬──────────────┐
-   you            bot-1          bot-2          each a Peer: its own
-   ship inputs    its bots       its bots       Ledger (replica), and
-   Ledger ◄─sync─► Ledger ◄─sync─► Ledger        what it's authority for
+  browser (web/index.html)   WebGL2: per-chunk meshes, bloom, sky, sea
+     ^ frames (SSE)      | input (POST)        one pane per peer, each
+     |                   v                     from that peer's server
+  ┌────────────────┐  ┌────────────────┐  ┌────────────────┐
+  │ peer you :8090 │  │ peer bot-1     │  │ peer bot-2     │
+  │ ship inputs    │  │ its drones     │  │ its drones     │  process.py
+  │ Ledger         │◄─►  Ledger        │◄─►  Ledger        │  net.py
+  │ runs/.../you   │  │ runs/.../bot-1 │  │ runs/.../bot-2 │  store.py
+  └────────────────┘  └────────────────┘  └────────────────┘
+        GET /sync?since=N  (each pulls from the others)
 ```
 
-- **Only inputs and effects are logged.** The terrain is generated from
-  the seed (`world.py`) on every peer and never sent. The log holds
-  control inputs (`fly`, `blast`), bot effects (`spawn`, `move`, `mine`,
-  `build`), and the world's own (`grow`: ore crystallizes in rock). The
-  state is what replaying them makes: tile overrides, bots, ships.
-- **Effects say what was tried, not the result.** `["mine", "bot-1.3", 12,
-  7]` doesn't say "+1 ore". The rules (`effects.py`) decide when it
-  replays, and an effect that isn't legal any more does nothing. Two bots
-  mining one tile at once agree, on every peer, about who got it.
-- **Each peer is the authority for its own things.** A bot's brain
-  (`bots.py`) runs only on its owner, so no other peer needs to run it,
-  nor its memory (its heading).
-- **Sync is conflux's.** Each peer's log is a plain `Versioned` (not a
-  `Value`: the edits are game effects, and the apply function is the
-  rules). `Versioned.sync` exchanges the changes each side lacks.
-- **A Ledger reads the log incrementally** (`ledger.py`). It wraps the
-  `Versioned` and doesn't subclass it. `Versioned.value` replays from the
-  start; the Ledger keeps the state it last read and applies only new
-  changes. A change from another peer that sorts before what's already
-  applied makes it roll back to the last checkpoint and replay from there.
-  The tests check that `ledger.state == ledger.log.value`.
-- **The views prove the sync.** Each pane is rendered from that peer's own
-  replica, with its state hash. They match (✓) after each sync. Press P and
-  they drift apart, then converge when the link is back.
+### The world
+
+- **The honeycomb** (`honeycomb.py`). Space is tiled by regular
+  tetrahedra and octahedra: each unit cube holds the tetrahedron on its
+  four even corners, and an octahedron sits on each odd lattice point. A
+  cell is `(kind, level, x, y, z)`.
+- **It is fractal.** A tetrahedron is 4 half-size tetrahedra and an
+  octahedron; an octahedron is 6 octahedra and 8 tetrahedra. Children
+  sit on the 2× lattice, so every level is the same honeycomb, finer.
+  Striking a piece splits it, down to `MAX_LEVEL`, where it is gathered.
+  A blast removes what's inside a sphere and splits what its edge cuts.
+- **Generation** (`world.py`, `noise.py`) is Minecraft-like, from the
+  seed alone: fBm and ridged value noise for height, worm caves, crystal
+  clusters, light spires, a bedrock floor and a sea level. The noise is
+  integer-hashed (splitmix64), so every machine builds the same world.
+- **Bodies move between the cells, not on them** (`motion.py`). A drone
+  or ship has a free position and a radius. It's free where its centre
+  and six probes at its radius are out of solid pieces at the finest
+  level they're broken to, out of towers, and in the world. Steps slide
+  an axis at a time, dropping a blocked axis, and step up ledges. The
+  rules check each step's end, so every peer agrees where things are.
+  Positions are rounded to 1/64 of a cube, so they replay exactly.
+- **The goal** (`effects.py`). Each team founds a tower where it starts.
+  Shards (crystal) are carried by drones, or by your ship, and deposited
+  at the tower. Its bank raises a level whenever it covers the next one,
+  each dearer than the last. Your blasts gather crystal too, half as
+  well as striking it piece by piece. Rock crumbles after one split, so
+  drones tunnel at a fair pace.
+- **Only changes are stored.** A peer's store is its `world.json` (the
+  seed and size) and `changes.jsonl`, every change it has seen. The
+  terrain is regenerated; the marks (`"split"`/`"gone"` per cell) come
+  from replaying the changes. `replay` merges stores in any order and
+  gets the same final state hash.
+
+### Drawing it
+
+- **Surfaces update incrementally** (`render.py`). A mark changes only
+  its level-0 cell and the faces of the cells across its faces, so only
+  those are recomputed (about 1 ms a tick, against 30–50 ms for whole
+  chunks). Each surface cell says which of its faces are exposed, so the
+  page draws only those.
+- **The page meshes each chunk with a margin** of its neighbours' cells,
+  so smooth normals, soft relaxing, and outline edges agree across chunk
+  borders. Outline edges are creases (over 30°) and boundaries; finer
+  pieces get quieter edges, so craters don't glitter.
+- **Entities are assemblies** of plain solids (octahedra, boxes,
+  cylinders, a tetrahedron) tinted by team, drawn easing toward where
+  the latest frame puts them, so motion is fluid at 10 ticks a second.
+
+### The sync
+
+- **Effects say what was tried, not the result** (`effects.py`). The rules
+  decide when they replay, so two drones striking one piece agree, on
+  every peer, about who got it.
+- **Each peer is the authority for its own things.** A drone's choices
+  (`bots.py`) run only on its owner's process.
+- **Cursor sync** (`net.py`). `/sync?since=N` returns the changes a peer
+  has seen after its N-th, in arrival order. Each puller keeps a cursor
+  per remote; a restarted remote has a new epoch, which resets it.
+- **A Ledger reads the log incrementally** (`ledger.py`): it wraps a
+  `Versioned`, keeps checkpoints, and rolls back when an earlier change
+  arrives late. The tests check `ledger.state == ledger.log.value`.
+- **Certified digests prove the sync.** A peer's certified clock is the
+  earliest of its own and what each remote had when last fully pulled:
+  no change can still arrive before it. Each pane shows its state's
+  digest at the latest multiple of 40 below that, and all panes at the
+  same point match (✓). Press P and yours stalls; restore it and it
+  catches up.
 
 Nothing in conflux changed: the game composes `Versioned` and `Change`
 and supplies its own `apply`.
 
 ## Next steps
 
-- **Separate processes:** a peer per process, syncing changes over HTTP
-  (offer hashes, send what's missing). `Session.sync_peers` is the one
-  place that would change.
-- **Compaction:** fold old changes into a checkpoint state, so the log
-  doesn't grow forever.
-- **Frames as diffs:** send only the tiles that changed since the last
-  frame, not every row.
+- **Compaction:** fold old changes into a checkpoint state, so stores
+  and catch-up don't grow forever.
+- **Gameplay:** drones that respond to your blasts; crystal that regrows.
