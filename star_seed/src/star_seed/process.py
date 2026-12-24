@@ -32,12 +32,14 @@ from .net import (
     batch_since,
     certified_clock,
     certified_point,
+    diverged_from,
     fetch_over_http,
+    keep_keyframes,
     pull_from,
 )
 from .peer import Peer, make_peer, queue_input, start_peer, step_peer
 from .render import Surfaces, chunks_json, entity_frame, refresh_surfaces
-from .store import journal_to, open_store, read_changes
+from .store import compact_store, journal_to, load_store, open_store
 from .world import WorldSpec, generate_world
 
 PAGE = Path(__file__).parent / "web" / "index.html"
@@ -52,16 +54,23 @@ class Isolated(Exception):
 class PeerGame:
     """One peer, its links to the others, and what it shows."""
 
-    def __init__(self, peer: Peer, remotes: list[Remote], views: list[dict]):
+    def __init__(
+        self, peer: Peer, remotes: list[Remote], views: list[dict], store: Path
+    ):
         self.peer = peer
         self.remotes = remotes
+        self.store = store
         self.views = views
         self.epoch = uuid.uuid4().hex
         self.isolated = False
         self.lock = threading.Lock()
         self.new_frame = threading.Condition(self.lock)
         self.surfaces = Surfaces(peer.world)
-        self.certified: tuple[int, str] = (0, peer.ledger.digest_at_clock(0))
+        base = peer.ledger.base_clock
+        self.certified: tuple[int, str] = (base, peer.ledger.digest_at_clock(base))
+        self.diverged: list[int] = []
+        self.stored_base = base
+        """The base the store holds: compacted again when the ledger's moves."""
         self.frame_number = 0
         self.entities = "{}"
         with self.lock:
@@ -72,7 +81,7 @@ class PeerGame:
     def render(self) -> None:
         """A new frame (call holding the lock)."""
         refresh_surfaces(self.surfaces, self.peer.ledger.state["cells"])
-        frame = entity_frame(self.peer, self.certified, self.isolated)
+        frame = entity_frame(self.peer, self.certified, self.isolated, self.diverged)
         self.entities = json.dumps(frame, separators=(",", ":"))
         self.frame_number += 1
         self.new_frame.notify_all()
@@ -98,13 +107,25 @@ class PeerGame:
                     pass  # it's down or isolated: try again next time
             with self.lock:
                 self.certify()
+                self.keep_keyframes()
 
     def certify(self) -> None:
         """The digest at the latest certified point, if it moved."""
-        clock = certified_clock(self.peer.ledger, self.remotes)
-        point = certified_point(clock)
+        ledger = self.peer.ledger
+        clock = certified_clock(ledger, self.remotes)
+        point = max(certified_point(clock), ledger.base_clock)
         if point != self.certified[0]:
-            self.certified = (point, self.peer.ledger.digest_at_clock(point))
+            self.certified = (point, ledger.digest_at_clock(point))
+
+    def keep_keyframes(self) -> None:
+        """Marks keyframes, and forgets history the peers agree on (here,
+        or as a newer base taken from a peer)."""
+        ledger = self.peer.ledger
+        keep_keyframes(ledger, self.remotes)
+        if ledger.base_clock != self.stored_base:
+            compact_store(self.store, ledger)
+            self.stored_base = ledger.base_clock
+        self.diverged = diverged_from(ledger, self.remotes)
 
     # --- requests ---
 
@@ -207,6 +228,17 @@ class PeerHandler(BaseHTTPRequestHandler):
             pass
 
 
+def catch_up(peer: Peer, remotes: list[Remote]) -> None:
+    """Pulls what the others hold before writing anything: a peer new to a
+    game that has forgotten its start takes their keyframe first, so its
+    own first changes come after it (not before, where they'd be ignored)."""
+    for remote in remotes:
+        try:
+            pull_from(peer.ledger, remote)
+        except SyncError:
+            pass  # not up yet: its changes come by the sync loop
+
+
 def run_peer(
     name: str,
     port: int,
@@ -220,14 +252,18 @@ def run_peer(
     spec = open_store(store, spec)
     world = generate_world(spec)
     peer = make_peer(name, world, flies_ship)
-    peer.ledger.merge(read_changes(store))  # already in the store
+    load_store(store, peer.ledger)  # already in the store: not journaled again
     peer.ledger.journal = journal_to(store)
-    start_peer(peer)
     remotes = [Remote(other, fetch_over_http(url)) for other, url in others]
+    loaded = peer.ledger.base_clock
+    catch_up(peer, remotes)
+    if peer.ledger.base_clock != loaded:
+        compact_store(store, peer.ledger)
+    start_peer(peer)
     views = [{"name": name, "url": f"http://127.0.0.1:{port}"}] + [
         {"name": other, "url": url} for other, url in others
     ]
-    game = PeerGame(peer, remotes, views)
+    game = PeerGame(peer, remotes, views, store)
     for loop in (game.tick_forever, game.sync_forever):
         threading.Thread(target=loop, daemon=True).start()
     server = PeerServer(("127.0.0.1", port), game)

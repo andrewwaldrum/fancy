@@ -483,10 +483,10 @@ def test_surface_cells_carry_their_exposed_faces(world):
         assert code >> 6 == exposed_faces_of(world, marks, cell) != 0
 
 
-def test_a_peer_serves_its_changes_and_frames_over_http(world):
+def test_a_peer_serves_its_changes_and_frames_over_http(world, tmp_path):
     peer = make_peer("bot-1", world, flies_ship=False)
     start_peer(peer)
-    game = PeerGame(peer, [], [])
+    game = PeerGame(peer, [], [], tmp_path)
     server = PeerServer(("127.0.0.1", 0), game)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}"

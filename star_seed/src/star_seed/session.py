@@ -16,6 +16,7 @@ from .net import (
     batch_since,
     certified_clock,
     certified_point,
+    keep_keyframes,
     pull_from,
 )
 from .peer import Peer, PeerName, make_peer, start_peer, step_peer
@@ -70,7 +71,9 @@ def is_linked(session: Session, a: PeerName, b: PeerName) -> bool:
 
 
 def sync_session(session: Session) -> None:
-    """Every peer pulls from every peer it can reach."""
+    """Every peer pulls from every peer it can reach, then keeps its
+    keyframes (forgetting history every peer agrees on) before the next
+    peer pulls, as a peer process does: others may not have caught up."""
     for name, peer in session.peers.items():
         for remote in session.remotes[name]:
             if is_linked(session, name, remote.name):
@@ -78,6 +81,7 @@ def sync_session(session: Session) -> None:
                     pull_from(peer.ledger, remote)
                 except SyncError:
                     pass
+        keep_keyframes(peer.ledger, session.remotes[name])
 
 
 def step_session(session: Session) -> None:
@@ -89,6 +93,7 @@ def step_session(session: Session) -> None:
 
 def certified_digest(session: Session, name: PeerName) -> tuple[int, str]:
     """A peer's certified point and its state's digest there."""
-    peer = session.peers[name]
-    point = certified_point(certified_clock(peer.ledger, session.remotes[name]))
-    return point, peer.ledger.digest_at_clock(point)
+    ledger = session.peers[name].ledger
+    point = certified_point(certified_clock(ledger, session.remotes[name]))
+    point = max(point, ledger.base_clock)
+    return point, ledger.digest_at_clock(point)

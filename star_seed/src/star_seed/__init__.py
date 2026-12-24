@@ -8,10 +8,11 @@ between peer processes as a conflux Versioned log of effects.
     motion     bodies moving freely between the cells, and what they bump
     effects    the log's entries, and the rules (towers, the goal)
     ledger     a Versioned of effects, read incrementally, with rollback
-    store      a peer's seed and changes on disk; replaying them
+    store      a peer's seed, keyframe and changes on disk; replaying them
     bots       what a drone does next (mine, dig, build, carry home)
     peer       one headless game instance: a replica, its drones, inputs
-    net        cursor sync between replicas, and certified digests
+    net        cursor sync between replicas, certified digests, and the
+               keyframes every peer agrees to forget history at
     session    the peers in one process (headless runs, tests)
     process    one peer as a process: its loops and its HTTP server
     render     frames for the webview: incremental surfaces, entities

@@ -75,12 +75,17 @@ def report_line(session) -> str:
     )
     if state["winner"]:
         colonies += f"  WINNER {state['winner']}"
+    ledgers = [p.ledger for p in session.peers.values()]
     point = min(certified_digest(session, n)[0] for n in session.peers)
-    digests = {p.ledger.digest_at_clock(point) for p in session.peers.values()}
+    point = max([point, *(ledger.base_clock for ledger in ledgers)])
+    digests = {ledger.digest_at_clock(point) for ledger in ledgers}
     agreed = f"agreed @{point}" if len(digests) == 1 else f"apart @{point}"
+    bases = sorted({ledger.base_clock for ledger in ledgers})
+    held = max(ledger.change_count() for ledger in ledgers)
     return (
         f"tick {session.peers[YOU].tick}  {colonies}  "
-        f"pieces {len(state['cells'])}  certified {agreed}"
+        f"pieces {len(state['cells'])}  certified {agreed}  "
+        f"keyframe @{'/'.join(map(str, bases))} holding {held}"
     )
 
 
@@ -99,7 +104,10 @@ def run_replay(stores: list[Path]) -> int:
         print(f"star_seed: {error}", file=sys.stderr)
         return 1
     state = ledger.state
-    print(f"seed {world.spec.seed}: {ledger.change_count()} changes")
+    print(
+        f"seed {world.spec.seed}: keyframe @{ledger.base_clock}, "
+        f"{ledger.change_count()} changes after it"
+    )
     print(f"pieces marked: {len(state['cells'])}  drones: {len(state['drones'])}")
     print(f"gathered: {state['gathered']}")
     print(f"final state: {ledger.digest()}")

@@ -4,7 +4,10 @@ Each peer keeps its changes in the order they arrived (`Ledger.arrivals`).
 Another peer asks for everything after a cursor and gets a batch:
 
     {"epoch": "<id of this run>", "clock": <latest clock held>,
-     "changes": [<conflux change JSON>, ...], "next": <the new cursor>}
+     "changes": [<conflux change JSON>, ...], "next": <the new cursor>,
+     "more": <whether there are more>, "marks": [[clock, digest], ...],
+     "base": {"clock": ..., "state": ...}   (only for a cursor before
+                                             what's still held)}
 
 It merges the changes (the Ledger skips ones it holds) and keeps the
 cursor for next time. Because arrivals include what a peer heard from
@@ -17,6 +20,16 @@ clock of all our peers (and our own) is a point in history nothing can
 be added before: the state there is final, and peers that agree on
 history have the same digest there. See `certified_clock`.
 
+Keyframes (conflux's horizon.py has the reasoning). Below its certified
+clock a peer marks a keyframe every KEYFRAME_EVERY clocks: the state
+there, and its digest. Marks ride on every batch. The latest clock that
+every peer has marked with the same digest is agreed: each peer holds all
+of history up to it, so each forgets that history (`keep_keyframes`) and
+starts from the keyframe. A peer whose cursor is from before that (it
+restarted with nothing, or is new) gets the keyframe in the batch, and
+starts from it too. A peer that's down or cut off holds every horizon,
+and so every agreement, back: nothing is forgotten without it.
+
 The fetch is a function, so peers link the same way in one process (the
 tests, `session.py`) and over HTTP (`fetch_over_http`).
 """
@@ -28,11 +41,13 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from conflux.change import change_from_json, change_to_json
-from conflux.horizon import horizon_of, snap_to
+from conflux.hashing import Hash
+from conflux.horizon import agreed_clock, diverged_clocks, horizon_of, snap_to
+from conflux.squash import Keyframe
 
 from .ledger import Ledger
 
@@ -48,6 +63,9 @@ BATCH_LIMIT = 2000
 CERTIFY_EVERY = 40
 """Certified states are kept at clocks that are multiples of this, so
 peers compare digests at the same points."""
+KEYFRAME_EVERY = 400
+"""Keyframes are marked at clocks that are multiples of this (about every
+15 seconds of play)."""
 
 
 class SyncError(OSError):
@@ -65,22 +83,35 @@ class Remote:
     clock: int | None = None
     """Its latest clock when we last took everything it held."""
     reachable: bool = False
+    marks: dict[int, Hash] = field(default_factory=dict)
+    """Its keyframes, as it last advertised them."""
 
 
 def batch_since(ledger: Ledger, epoch: str, cursor: int) -> Batch:
-    """The changes after `cursor` in arrival order (at most BATCH_LIMIT)."""
-    changes = ledger.arrivals[cursor : cursor + BATCH_LIMIT]
-    return {
+    """The changes after `cursor` in arrival order (at most BATCH_LIMIT),
+    with this ledger's marks, and its base if `cursor` is before it."""
+    start = max(cursor, ledger.arrivals_start)
+    changes = ledger.arrivals_from(start, BATCH_LIMIT)
+    batch = {
         "epoch": epoch,
         "clock": ledger.latest_clock(),
         "changes": [change_to_json(c) for c in changes],
-        "next": cursor + len(changes),
-        "more": cursor + len(changes) < len(ledger.arrivals),
+        "next": start + len(changes),
+        "more": start + len(changes) < ledger.arrival_count(),
+        "marks": sorted([clock, digest] for clock, digest in ledger.marks.items()),
     }
+    if cursor < ledger.arrivals_start and ledger.base is not None:
+        batch["base"] = {"clock": ledger.base.clock, "state": ledger.base.state}
+    return batch
 
 
 def take_batch(ledger: Ledger, remote: Remote, batch: Batch) -> int:
-    """Merges a batch; returns how many changes were new."""
+    """Merges a batch, starting from its base first if that's newer than
+    ours; returns how many changes were new."""
+    base = batch.get("base")
+    if base is not None and base["clock"] > ledger.base_clock:
+        ledger.rebase(Keyframe(base["clock"], base["state"]))
+    remote.marks = {clock: digest for clock, digest in batch.get("marks", [])}
     new = ledger.merge(change_from_json(c) for c in batch["changes"])
     remote.cursor = batch["next"]
     if not batch["more"]:
@@ -123,6 +154,25 @@ def certified_clock(ledger: Ledger, remotes: list[Remote]) -> int:
 def certified_point(clock: int) -> int:
     """The latest multiple of CERTIFY_EVERY at or before `clock`."""
     return snap_to(clock, CERTIFY_EVERY)
+
+
+def keep_keyframes(ledger: Ledger, remotes: list[Remote]) -> bool:
+    """Marks a keyframe below the certified clock, and rebases onto the
+    one every peer agrees on, if that's newer. Returns whether it rebased
+    (so the store can forget too)."""
+    point = snap_to(certified_clock(ledger, remotes), KEYFRAME_EVERY)
+    if point > ledger.base_clock and point not in ledger.marks:
+        ledger.mark_keyframe(point)
+    agreed = agreed_clock(ledger.marks, [r.marks for r in remotes])
+    if agreed is None or agreed <= ledger.base_clock:
+        return False
+    ledger.rebase_to_mark(agreed)
+    return True
+
+
+def diverged_from(ledger: Ledger, remotes: list[Remote]) -> list[int]:
+    """Clocks where some peer's keyframe digest differs from ours."""
+    return diverged_clocks(ledger.marks, [r.marks for r in remotes])
 
 
 # ===================================================================

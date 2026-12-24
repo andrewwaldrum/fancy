@@ -122,7 +122,12 @@ def camera_of(peer: Peer) -> list[float]:
     return [spec.width / 2, spec.height, spec.depth / 2, 0]
 
 
-def entity_frame(peer: Peer, certified: tuple[int, str], isolated: bool) -> Frame:
+def entity_frame(
+    peer: Peer,
+    certified: tuple[int, str],
+    isolated: bool,
+    diverged: list[int] | None = None,
+) -> Frame:
     state = peer.ledger.state
     spec = peer.world.spec
     owners = sorted({d["owner"] for d in state["drones"].values()})
@@ -153,5 +158,7 @@ def entity_frame(peer: Peer, certified: tuple[int, str], isolated: bool) -> Fram
         "changes": peer.ledger.change_count(),
         "rollbacks": peer.ledger.rollbacks,
         "certified": [certified[0], certified[1][:8]],
+        "keyframe": peer.ledger.base_clock,
+        "diverged": diverged or [],
         "isolated": isolated,
     }

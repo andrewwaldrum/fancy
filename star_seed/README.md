@@ -5,7 +5,8 @@ They mine crystal, build more drones, and carry shards home to raise
 their colony's tower. You fly a ship, blast the land for crystal, and
 raise yours. The first tower to 20 levels wins. Each player is its own process; their replicas sync over HTTP as a
 conflux `Versioned` log, and the browser draws each one in synthwave
-neon: dark faces, glowing edges, a grid sea and a striped sun.
+neon: dark faces, glowing edges, a grid sea and a striped sun, fixed in
+the sky over a far ridge: warm toward it, starry and cool away from it.
 
 ```sh
 scripts/star_seed play                 # three peer processes; open http://127.0.0.1:8090
@@ -68,10 +69,12 @@ scanlines, resolution. They're kept in the browser's local storage.
   each dearer than the last. Your blasts gather crystal too, half as
   well as striking it piece by piece. Rock crumbles after one split, so
   drones tunnel at a fair pace.
-- **Only changes are stored.** A peer's store is its `world.json` (the
-  seed and size) and `changes.jsonl`, every change it has seen. The
-  terrain is regenerated; the marks (`"split"`/`"gone"` per cell) come
-  from replaying the changes. `replay` merges stores in any order and
+- **A keyframe and the changes after it are stored.** A peer's store is
+  its `world.json` (the seed and size), `keyframe.json` (the state at the
+  latest clock every peer agreed on), and `changes.jsonl` (the changes
+  after it). The terrain is regenerated; the marks (`"split"`/`"gone"`
+  per cell) come from the keyframe and the changes replayed. `replay`
+  merges stores in any order, from the newest keyframe among them, and
   gets the same final state hash.
 
 ### Drawing it
@@ -108,12 +111,21 @@ scanlines, resolution. They're kept in the browser's local storage.
   digest at the latest multiple of 40 below that, and all panes at the
   same point match (✓). Press P and yours stalls; restore it and it
   catches up.
+- **Peers forget the history they all agree on** (conflux's `horizon.py`
+  explains why it's safe). Every 400 clocks below its certified clock, a
+  peer marks a keyframe: the state there and its digest. Marks ride on
+  every `/sync` batch. The latest clock every peer has marked with the same
+  digest is agreed: each peer holds all history up to it, so each rebases
+  onto it and compacts its store, with no extra messages. A peer that is
+  down or cut off holds everyone back, so nothing is forgotten without it.
+  A peer that asks from before what's held (new, or restarted with no
+  store) gets the keyframe in its batch. A differing digest is divergence:
+  it's never agreed, and the frame reports it (`diverged`). Peers hold a
+  few hundred changes instead of the whole game.
 
-Nothing in conflux changed: the game composes `Versioned` and `Change`
-and supplies its own `apply`.
+The game composes conflux's `Versioned`, `Change`, `Keyframe` and horizon
+functions, and supplies its own `apply`.
 
 ## Next steps
 
-- **Compaction:** fold old changes into a checkpoint state, so stores
-  and catch-up don't grow forever.
 - **Gameplay:** drones that respond to your blasts; crystal that regrows.

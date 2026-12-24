@@ -14,6 +14,12 @@ The order is the Versioned's own (Lamport clock, replica, hash), so
 For sync between processes, a Ledger also keeps its changes in the order
 they arrived here (`arrivals`): a peer asks another for everything after
 a cursor, and so gets what it wrote and what it heard from others.
+
+History is forgotten at keyframes (see net.py for when). A Ledger marks a
+keyframe at a clock it knows is final: it keeps the state there and its
+digest. Rebased onto one, it drops every change at or before that clock,
+the start of `arrivals` with them (cursors still count from the first
+arrival ever), and ignores such changes if they arrive later.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ from typing import Any
 
 from conflux.change import Change, Hash
 from conflux.hashing import json_hash
+from conflux.squash import Keyframe
 from conflux.versioned import Versioned
 
 State = Any
@@ -41,6 +48,8 @@ hash is unique, so a Change itself is never compared."""
 
 CHECKPOINT_EVERY = 256
 """Applied changes between kept copies of the state."""
+MARKS_KEPT = 4
+"""Keyframes kept (with their states) until one is agreed."""
 
 
 def encode_effect(effect: Effect) -> bytes:
@@ -77,7 +86,14 @@ class Ledger:
             apply=lambda s, e: apply_in_place(copy.deepcopy(s), e),
         )
         self.arrivals: list[Change] = []
-        """Every change held, in the order it came to this ledger."""
+        """Every change held, in the order it came to this ledger, from
+        position `arrivals_start` on (the ones before were forgotten)."""
+        self.arrivals_start = 0
+        self.base: Keyframe | None = None
+        """The keyframe this ledger starts from; None for the initial state."""
+        self.marks: dict[int, Hash] = {}
+        """Keyframes made here: clock -> digest of the state there."""
+        self._frames: dict[int, State] = {}
         self.rollbacks = 0
         """How many times a late change made it replay (for the HUD)."""
         self._initial = copy.deepcopy(initial)
@@ -103,7 +119,7 @@ class Ledger:
 
     def merge(self, changes: Iterable[Change]) -> int:
         """Adds changes from elsewhere; returns how many were new."""
-        new = {c.digest(): c for c in changes}
+        new = {c.digest(): c for c in changes if c.clock > self.base_clock}
         new = {d: c for d, c in new.items() if d not in self._seen}
         if not new:
             return 0
@@ -132,11 +148,26 @@ class Ledger:
     # --- reading ---
 
     def change_count(self) -> int:
-        return len(self.arrivals)
+        """Changes held: the ones after the base."""
+        return len(self._sorted)
+
+    def arrival_count(self) -> int:
+        """Changes that ever arrived here: the cursor past the last one."""
+        return self.arrivals_start + len(self.arrivals)
+
+    def arrivals_from(self, cursor: int, limit: int) -> list[Change]:
+        """Up to `limit` arrivals from position `cursor` (or from the first
+        one still held, if those before were forgotten)."""
+        start = max(cursor, self.arrivals_start) - self.arrivals_start
+        return self.arrivals[start : start + limit]
 
     def latest_clock(self) -> int:
         """The highest clock held: this replica's next write is past it."""
-        return self._sorted[-1][0] if self._sorted else 0
+        return self._sorted[-1][0] if self._sorted else self.base_clock
+
+    @property
+    def base_clock(self) -> int:
+        return self.base.clock if self.base is not None else 0
 
     @property
     def state(self) -> State:
@@ -149,7 +180,13 @@ class Ledger:
         return json_hash(self.state)
 
     def state_at_clock(self, clock: int) -> State:
-        """The state made by the changes with clocks up to `clock` (a copy)."""
+        """The state made by the changes with clocks up to `clock` (a copy).
+
+        Raises:
+            ValueError: If `clock` is before the base (that's forgotten).
+        """
+        if clock < self.base_clock:
+            raise ValueError(f"clock {clock} is before the base at {self.base_clock}")
         end = bisect.bisect_right(self._sorted, (clock, "\U0010ffff"))
         position, kept = max(
             (c for c in self._checkpoints if c[0] <= end), key=lambda c: c[0]
@@ -161,6 +198,87 @@ class Ledger:
 
     def digest_at_clock(self, clock: int) -> Hash:
         return json_hash(self.state_at_clock(clock))
+
+    # --- keyframes ---
+
+    def mark_keyframe(self, clock: int) -> Hash:
+        """Keeps the state at `clock` as a keyframe, and returns its digest.
+        Call it only at a clock that is final (see net.py).
+
+        Raises:
+            ValueError: If `clock` is before the base.
+        """
+        state = self.state_at_clock(clock)
+        self._frames[clock] = state
+        self.marks[clock] = json_hash(state)
+        for old in sorted(self.marks)[:-MARKS_KEPT]:
+            del self.marks[old]
+            self._frames.pop(old, None)
+        return self.marks[clock]
+
+    def keyframe_at(self, clock: int) -> Keyframe:
+        """A keyframe this ledger marked (a copy).
+
+        Raises:
+            KeyError: If it marked none at `clock`.
+        """
+        return Keyframe(clock, copy.deepcopy(self._frames[clock]))
+
+    def rebase_to_mark(self, clock: int) -> None:
+        """Starts again from a keyframe marked here, forgetting the history
+        before it. The state now is kept: the keyframe came from it.
+
+        Raises:
+            KeyError: If it marked none at `clock`.
+            ValueError: If it is older than the base.
+        """
+        removed = self._forget_through(self.keyframe_at(clock))
+        if self._applied >= removed:
+            later = [(p - removed, s) for p, s in self._checkpoints if p > removed]
+            self._applied -= removed
+            self._checkpoints = [(0, copy.deepcopy(self._frames[clock])), *later]
+        else:
+            self._restart_from_base()
+
+    def rebase(self, keyframe: Keyframe) -> None:
+        """Starts again from a keyframe from elsewhere (another peer, or a
+        store), forgetting the history before it. The changes held after it
+        are replayed onto it.
+
+        Raises:
+            ValueError: If it is older than the base.
+        """
+        self._forget_through(keyframe)
+        self._restart_from_base()
+
+    def _forget_through(self, keyframe: Keyframe) -> int:
+        """Drops what the keyframe folds in; returns how many sorted
+        changes went."""
+        if keyframe.clock < self.base_clock:
+            raise ValueError(
+                f"keyframe at {keyframe.clock} is older than the base at "
+                f"{self.base_clock}"
+            )
+        self.log.rebase(keyframe)
+        self.base = Keyframe(keyframe.clock, copy.deepcopy(keyframe.state))
+        removed = bisect.bisect_right(self._sorted, (keyframe.clock, "\U0010ffff"))
+        self._sorted = self._sorted[removed:]
+        first_kept = next(
+            (i for i, c in enumerate(self.arrivals) if c.clock > keyframe.clock),
+            len(self.arrivals),
+        )
+        self.arrivals = self.arrivals[first_kept:]
+        self.arrivals_start += first_kept
+        self._seen = {entry[2] for entry in self._sorted}
+        for old in [c for c in self.marks if c < keyframe.clock]:
+            del self.marks[old]
+            self._frames.pop(old, None)
+        return removed
+
+    def _restart_from_base(self) -> None:
+        assert self.base is not None
+        self._applied, self._state = 0, copy.deepcopy(self.base.state)
+        self._checkpoints = [(0, copy.deepcopy(self.base.state))]
 
     # --- keeping up ---
 
