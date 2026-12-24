@@ -41,22 +41,31 @@ class Change:
             the highest clock its replica had seen.
         replica: The name of the replica that wrote it.
         payload: The encoded edit.
+        covers: The hashes of the changes this one replaces, sorted, for a
+            squash (see squash.py). Wherever it arrives they are dropped,
+            and they are never taken again. Empty for an ordinary change.
     """
 
     clock: int
     replica: str
     payload: bytes
+    covers: tuple[Hash, ...] = ()
 
     def digest(self) -> Hash:
         """Returns the hash that identifies this change.
 
         Returns:
-            The SHA-256 hex digest of the clock, replica, and payload.
+            The SHA-256 hex digest of the clock, replica, covers (when
+            there are any, so ordinary changes keep their hashes), and
+            payload.
         """
         # The header contains no literal newline, so the boundary is unambiguous.
-        header = json.dumps([self.clock, self.replica], separators=(",", ":")).encode(
-            "utf-8"
-        )
+        fields = [
+            self.clock,
+            self.replica,
+            *([list(self.covers)] if self.covers else []),
+        ]
+        header = json.dumps(fields, separators=(",", ":")).encode("utf-8")
         # TODO you got a hashing library, maybe use that instead of sha256 directly.
         return sha256(header + b"\n" + self.payload).hexdigest()
 
@@ -271,12 +280,14 @@ def required(
 
 def change_to_json(change: Change) -> dict[str, Any]:
     """A change as JSON (its payload must be UTF-8, as Value's are)."""
-    return {
+    data = {
         "clock": change.clock,
         "replica": change.replica,
         "payload": change.payload.decode(),
     }
+    return {**data, "covers": list(change.covers)} if change.covers else data
 
 
 def change_from_json(data: Mapping[str, Any]) -> Change:
-    return Change(data["clock"], data["replica"], data["payload"].encode())
+    covers = tuple(data.get("covers", ()))
+    return Change(data["clock"], data["replica"], data["payload"].encode(), covers)

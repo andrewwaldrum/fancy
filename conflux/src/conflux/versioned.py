@@ -1,6 +1,11 @@
 """Versioned: a replica's log of changes over any state, with pluggable
 encoding, application, and ordering of edits. Replicas exchange the changes
-the other is missing, and converge once they hold the same ones."""
+the other is missing, and converge once they hold the same ones.
+
+History can be made smaller (see squash.py): `squash` replaces the changes
+up to a clock with fewer that reach the same state, and `rebase` starts
+again from a keyframe, forgetting everything before it. Hashes a replica
+dropped on purpose are retired: sync never asks for them again."""
 
 from __future__ import annotations
 
@@ -23,6 +28,7 @@ from conflux.change import (
     replay,
     required,
 )
+from conflux.squash import Keyframe, Run, SquashMethod, drop_redundant
 
 SyncMode = Literal["all", "required"]
 """Which changes a sync exchanges: every one, or only those the state needs."""
@@ -91,6 +97,9 @@ class Versioned(Generic[State, Edit]):
         self._results: dict[tuple[Hashable, Hash], State] = dict(results or {})
         self._changes: dict[Hash, Change] | None = None
         self._clock = 0
+        self._retired: dict[Hash, int] = {}
+        """Hashes dropped on purpose -> a clock at or after theirs."""
+        self._base: Keyframe[State] | None = None
 
     # --- writing ---
 
@@ -130,10 +139,25 @@ class Versioned(Generic[State, Edit]):
             self._store(change.digest(), change)
 
     def _store(self, digest: Hash, change: Change) -> None:
+        self._clock = max(self._clock, change.clock)
+        if digest in self._retired or self._is_before_base(change):
+            self._retired.setdefault(digest, change.clock)
+            return
+        for covered in change.covers:
+            self._retire(covered, change.clock)
         if self._changes is None:
             self._changes = {}
         self._changes[digest] = change
-        self._clock = max(self._clock, change.clock)
+
+    def _retire(self, digest: Hash, clock: int) -> None:
+        """Drops a change on purpose, and never takes it again. `clock` is
+        at or after the change's own (a covered change's isn't known)."""
+        self._retired[digest] = clock
+        if self._changes is not None:
+            self._changes.pop(digest, None)
+
+    def _is_before_base(self, change: Change) -> bool:
+        return self._base is not None and change.clock <= self._base.clock
 
     def _see(self, changes: Iterable[Change]) -> None:
         """Moves the clock past `changes`, whether or not they are kept.
@@ -207,7 +231,7 @@ class Versioned(Generic[State, Edit]):
         Args:
             offered: Hashes another replica holds.
         """
-        return set(offered).difference(self._changes or ())
+        return set(offered).difference(self._changes or (), self._retired)
 
     def get_changes(self, hashes: Iterable[Hash]) -> list[Change]:
         """Returns the changes for the given hashes.
@@ -248,6 +272,103 @@ class Versioned(Generic[State, Edit]):
             the current one.
         """
         return required(self._initial, {}, self._changes or {}, self._step, self._order)
+
+    # --- making history smaller ---
+
+    def _run_through(self, through: int | None) -> list[Change]:
+        return [c for c in self.changes() if through is None or c.clock <= through]
+
+    def squash(
+        self, through: int | None = None, method: SquashMethod = drop_redundant
+    ) -> list[Hash]:
+        """Replaces the changes up to a clock with fewer that reach the same
+        state. The value doesn't change.
+
+        Call it only up to a horizon (see horizon.py). A change that
+        arrives later at or before `through` would apply in a different
+        place than it would have among the originals.
+
+        Args:
+            through: The last clock to squash; every change if None.
+            method: Picks the replacements: `drop_redundant` (the default)
+                or `combine_with(diff)`, from squash.py, or your own.
+
+        Returns:
+            The hashes of the changes that replace the run.
+        """
+        changes = self._run_through(through)
+        applied = active(changes, self._undo_target)
+        run = Run(
+            self._initial, changes, applied, self._step, self._order, self._encode
+        )
+        replacements = method(run)
+        kept = {c.digest() for c in replacements}
+        for change in changes:
+            if change.digest() not in kept:
+                self._retire(change.digest(), change.clock)
+        self.merge(replacements)
+        return [c.digest() for c in replacements]
+
+    def keyframe(self, through: int | None = None) -> Keyframe[State]:
+        """The state made by the changes up to a clock.
+
+        Args:
+            through: The keyframe's clock; this replica's latest if None.
+
+        Returns:
+            The keyframe, to `rebase` onto here or on another replica.
+        """
+        changes = self._run_through(through)
+        state = replay(self._initial, active(changes, self._undo_target), self._step)
+        return Keyframe(self._clock if through is None else through, state)
+
+    def rebase(self, keyframe: Keyframe[State]) -> None:
+        """Starts again from a keyframe, forgetting every change at or
+        before its clock. Such changes that arrive later are ignored.
+
+        The value doesn't change if the keyframe was made from the changes
+        this replica holds (on any replica that held the same ones).
+
+        Args:
+            keyframe: The new start. It is copied.
+
+        Raises:
+            ValueError: If it is older than the current base.
+        """
+        if self._base is not None and keyframe.clock < self._base.clock:
+            raise ValueError(
+                f"keyframe at {keyframe.clock} is older than the base at "
+                f"{self._base.clock}"
+            )
+        for change in self._run_through(keyframe.clock):
+            self._retire(change.digest(), change.clock)
+        # The base rules these out by clock now: no need to keep their hashes.
+        self._retired = {
+            digest: clock
+            for digest, clock in self._retired.items()
+            if clock > keyframe.clock
+        }
+        self._initial = copy.deepcopy(keyframe.state)
+        self._base = Keyframe(keyframe.clock, copy.deepcopy(keyframe.state))
+        self._clock = max(self._clock, keyframe.clock)
+
+    @property
+    def clock(self) -> int:
+        """The latest clock this replica has seen: its next write is past
+        it, and so is every change it writes from now on."""
+        return self._clock
+
+    @property
+    def base(self) -> Keyframe[State] | None:
+        """The keyframe this replica starts from, or None for the initial
+        state it was made with."""
+        return self._base
+
+    def retired(self) -> set[Hash]:
+        """Returns the hashes this replica dropped on purpose (squashed or
+        covered) and still remembers. Sync never takes them again, nor any
+        change at or before the base."""
+        return set(self._retired)
 
     # --- syncing ---
 

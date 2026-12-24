@@ -11,6 +11,9 @@ Modules, from the bottom up:
     hashing     canonical JSON and the hashes taken of content.
     change      Change: one edit, named by its hash; ordering and replay.
     versioned   Versioned: a replica's log of changes over any state.
+    squash      Squash methods and Keyframe: making a history smaller.
+    horizon     When history is final, and when every replica agrees to
+                forget it.
     value       Value: a Versioned that edits like an int, dict, list, set.
     dependent   Dependent: a Value recording what a thing depends on.
     domains     Domain, Domains: named parts and their values (versions).
@@ -32,5 +35,6 @@ __version__ = "0.1.0"
 from conflux.change import Change
 from conflux.dependent import Dependent
 from conflux.domains import Domain, Domains
+from conflux.squash import Keyframe, combine_with, drop_redundant
 from conflux.value import Value
 from conflux.versioned import Versioned

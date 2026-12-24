@@ -1,31 +1,33 @@
 # General guideline:
-Use clear functional style with simple composable function where possible.  
+- Prefer functions and named data types
+- Use clear functional style with simple composable function where appropriate.  
 - Name things with some specificity, subject_verb_object.  if a method then verb_object where appropriate.     
-- Focus on clean architecture with few options and we can make more complex later.    
+- Focus on clean architecture with few options.  Classes are cheap, understanding is not.  
+- Let complexity be a composable dimension not an integral feature.     
+
+## Testing
+- Test all edge cases, mins, maxes, malformed input, exceptions.
+- Test perfomance.  slower is not a failure but should be known.
+- for larger systems create integration testing of non-trivial size. 
 
 ## Python:
+- prefer functions over classes.
+- prefer named types over primitives.  
 - Favor dataclasses and type hints where appropriate. 
 - In function(where appropriate) have an option to give a list or a single value and creating a list from the value.  
 - Favor named types for clarity over primitives.  
 
 ## Bash style
-
-- Follow these rules for every bash script and function you write. 
-- Avoid options where possible.  
-- Favor creating functions that process a single input. 
-- Make tools that do simple things as their own scripts and call those in other scripts.  
-- Where appropriate allow both argumented and piped input.  
+- Avoid options where possible. 
+- The perfect script takes one or many inputs via arguments or piped input.  
+- Use ez and ez_arg to leverage a single process function.
+- Make tools that do simple things as their own scripts and compose.
 
 ### File layout
-- Start with `#!/usr/bin/env bash`.
 - Script names are snake_case with no `.sh` extension (e.g. `git_add`, `git_modified`).
 - Right after the shebang, write a header comment:
   - Line 1: `# <name> - <one-line description ending in a period>.`
   - Then a bare `#` line.
-  - Then usage examples, each on its own line, indented with `#` plus 3 spaces.
-
-- Source shared helpers relative to the script: `source "$(dirname "$0")/ez"`.
-- Leave one blank line between the header, the `source` line, and each function.
 
 ### Functions
 - Declare them as `function name()`. Use both the `function` keyword and the `()`.

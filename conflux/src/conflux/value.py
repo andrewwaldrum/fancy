@@ -89,6 +89,12 @@ def apply_edit(state: Any, edit: list) -> Any:
     return state
 
 
+def replace_whole(before: Any, after: Any) -> list:
+    """The edit that turns any value into `after`: a diff for
+    `combine_with`, so a squash of a Value is one change."""
+    return ["set_in", [], after]
+
+
 class Value(Versioned):
     """A Versioned that reads and writes like the int, dict, list, or set it
     holds.

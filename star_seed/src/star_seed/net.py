@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from conflux.change import change_from_json, change_to_json
+from conflux.horizon import horizon_of, snap_to
 
 from .ledger import Ledger
 
@@ -116,15 +117,12 @@ def pull_from(
 def certified_clock(ledger: Ledger, remotes: list[Remote]) -> int:
     """The latest clock no change can still arrive before (see above).
     0 until every remote has been heard from in full."""
-    clocks = [r.clock for r in remotes]
-    if any(c is None for c in clocks):
-        return 0
-    return min([ledger.latest_clock(), *clocks])  # type: ignore[list-item]
+    return horizon_of(ledger.latest_clock(), [r.clock for r in remotes])
 
 
 def certified_point(clock: int) -> int:
     """The latest multiple of CERTIFY_EVERY at or before `clock`."""
-    return clock - clock % CERTIFY_EVERY
+    return snap_to(clock, CERTIFY_EVERY)
 
 
 # ===================================================================

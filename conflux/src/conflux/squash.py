@@ -1,0 +1,126 @@
+"""Squash and keyframes: two ways to make a replica's history smaller.
+
+    squash      Replaces the changes up to a clock with fewer changes that
+                reach the same state. The method picks them:
+
+                    drop_redundant      only the changes the state needs.
+                                        No new change, so nothing to share:
+                                        each replica drops its own.
+                    combine_with(diff)  one change that does the run's work.
+                                        It covers the run (Change.covers),
+                                        so wherever it arrives the run is
+                                        dropped: it spreads by sync.
+
+    keyframe    The state at a clock. A replica rebased onto one forgets
+                every change at or before that clock, and starts from the
+                keyframe's state. History is lost, not compressed.
+
+Both are safe only up to a horizon: a clock no change can still arrive at
+or before (see horizon.py). Below it every replica holds the same changes,
+so each makes the same squash and the same keyframe on its own: the same
+change with the same hash, the same state. Replicas then need to agree
+only on when, never on what.
+
+An undo written later, of a change a squash or keyframe has folded in,
+finds nothing to undo.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Generic
+
+from conflux.change import (
+    Change,
+    Edit,
+    OrderKey,
+    State,
+    Step,
+    replay,
+    required,
+)
+
+SQUASH_REPLICA = "squash"
+"""The replica name a combined change is written under: the same on every
+replica, so replicas that squash the same run make the same change."""
+
+
+@dataclass(frozen=True)
+class Run:
+    """The changes a squash replaces, and what it needs to replace them.
+
+    Attributes:
+        before: The state before the run (the replica's starting state).
+        changes: Every change in the run, in apply order, undos included.
+        applied: The ones that apply once undos are taken into account.
+        step: Applies one change to a state.
+        order: The sort key that decides apply order.
+        encode: Turns an edit into payload bytes.
+    """
+
+    before: Any
+    changes: list[Change]
+    applied: list[Change]
+    step: Step
+    order: OrderKey
+    encode: Callable[[Any], bytes]
+
+
+SquashMethod = Callable[[Run], list[Change]]
+"""Picks the changes that replace a run. Replaying them from `run.before`
+must reach the state the run reaches, and the same run must always give the
+same changes."""
+
+
+@dataclass(frozen=True)
+class Keyframe(Generic[State]):
+    """The state at a clock: a new start for a replica's history.
+
+    Attributes:
+        clock: Every change at or before it is folded into `state`.
+        state: The state those changes make.
+    """
+
+    clock: int
+    state: State
+
+
+def drop_redundant(run: Run) -> list[Change]:
+    """Keeps only the changes the run's state needs (see `required`).
+
+    Costs one replay per change in the run.
+    """
+    applied = {change.digest(): change for change in run.applied}
+    return required(run.before, {}, applied, run.step, run.order)
+
+
+def covered_by(changes: list[Change]) -> tuple[str, ...]:
+    """The hashes a change replacing `changes` covers: theirs, and what
+    any earlier squash among them covered (so replicas that never took that
+    squash drop its originals too)."""
+    digests = {change.digest() for change in changes}
+    return tuple(sorted(digests.union(*(change.covers for change in changes))))
+
+
+def combine_with(diff: Callable[[State, State], Edit]) -> SquashMethod:
+    """A method that replaces a run with one change.
+
+    Args:
+        diff: Makes the edit that turns one state into another. It must be
+            deterministic, so every replica makes the same change.
+
+    Returns:
+        The method. The change it makes sorts where the run's last change
+        did, under SQUASH_REPLICA, and covers the run.
+    """
+
+    def combine(run: Run) -> list[Change]:
+        if not run.changes:
+            return []
+        after = replay(run.before, run.applied, run.step)
+        clock = max(change.clock for change in run.changes)
+        payload = run.encode(diff(run.before, after))
+        return [Change(clock, SQUASH_REPLICA, payload, covered_by(run.changes))]
+
+    return combine
