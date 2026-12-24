@@ -1,16 +1,22 @@
-"""Drones: what a drone does next, decided by the peer that owns it.
+"""Drones: what a colony's drones do next, decided by the peer that owns it.
 
 A drone's brain runs only on its owner; the other peers replay the
 effects it writes. It reads its owner's replica, so it may act on news a
 little old; the rules (effects.py) drop whatever isn't legal any more.
 
+A colony starts with one drone and has two goals, in turn:
+
+    grow     until it has MAX_DRONES: gather crystal, which its tower
+             builds drones of (a build, whenever the bank covers one)
+    rise     then: gather what its tower's next level still lacks,
+             crystal or bloom, the larger share of its cost first
+
 Each step a drone does one thing, the first that applies:
 
-    build    full (CARRY shards), and the colony's small: a new drone
-    home     full: fly to the tower, and deposit there
+    home     full (CARRY shards): fly to its tower, and deposit there
     mine     strike the nearest piece of crystal in reach: it splits,
-             and its finest pieces are gathered as shards
-    seek     glide toward the nearest crystal in SIGHT
+             and its finest pieces are gathered as shards (bloom: pick)
+    seek     glide toward the nearest crystal in SIGHT (bloom: forage)
     dig      strike what's in the way of a step (drones tunnel)
     roam     on along its heading, hovering over the land
 
@@ -25,46 +31,54 @@ import math
 import random
 
 from .effects import (
-    BUILD_COST,
+    BLOOM_SHARDS,
+    CRYSTAL_SHARDS,
+    DRONE_COST,
     DRONE_DEPOSIT_REACH,
+    DRONE_MOVE,
     REACH,
+    TOWER_GOAL,
     DroneId,
     Effect,
     GameState,
+    Owner,
+    Resource,
     Task,
     build_effect,
+    cargo_of,
     deposit_effect,
     drone_top,
-    drones_of,
+    is_covered,
     is_drone_free,
+    is_growing,
     is_near_tower,
     move_effect,
     strike_effect,
     tower_centre,
+    tower_cost,
 )
 from .fractal import leaves_of, solid_leaf_at
 from .honeycomb import Cell, cell_key, centre_of
 from .motion import DRONE_RADIUS, Position, blocking_leaf, position_of, slide
-from .world import World, bucket_of
+from .world import BLOOM, CRYSTAL, Material, World, bucket_of
+
+Goal = str
+GROW: Goal = "grow"
+RISE: Goal = "rise"
 
 SIGHT = 12.0
-"""How far a drone sees crystal."""
-MAX_DRONES_PER_OWNER = 8
-CARRY = BUILD_COST
-"""Shards a drone gathers before it goes to build, or home."""
+"""How far a drone sees ore."""
+CARRY = 24
+"""Shards a drone gathers before it goes home."""
 DRONE_SPEED = 0.4
 MIN_STEP = 0.02
 """A slide shorter than this is stuck: dig instead."""
 HOVER = 1.5
 """Roaming drones sink until there's land this near below them."""
 TURN_CHANCE = 0.08
-BESIDE: tuple[Position, ...] = (
-    (0.9, 0, 0),
-    (-0.9, 0, 0),
-    (0, 0, 0.9),
-    (0, 0, -0.9),
-    (0, 0.9, 0),
-)
+ORE_OF: dict[Resource, Material] = {CRYSTAL_SHARDS: CRYSTAL, BLOOM_SHARDS: BLOOM}
+SEEK_TASK: dict[Resource, Task] = {CRYSTAL_SHARDS: "seek", BLOOM_SHARDS: "forage"}
+STRIKE_TASK: dict[Resource, Task] = {CRYSTAL_SHARDS: "mine", BLOOM_SHARDS: "pick"}
 
 Heading = float
 """A roaming drone's yaw, in degrees (0 toward -z, 90 toward +x)."""
@@ -77,13 +91,35 @@ def choose_heading(rng: random.Random, heading: Heading | None) -> Heading:
     return heading
 
 
-def nearest_crystal(world: World, state: GameState, here: Position) -> Cell | None:
-    """The nearest crystal in SIGHT with pieces left."""
+def colony_goal(state: GameState, owner: Owner) -> Goal:
+    return GROW if is_growing(state, owner) else RISE
+
+
+def wanted_resources(state: GameState, owner: Owner) -> list[Resource]:
+    """What a colony's drones gather, most wanted first: crystal while it
+    grows; then what its tower's next level still lacks, the larger share
+    of its cost first (none, once the tower is done)."""
+    tower = state["towers"].get(owner)
+    if colony_goal(state, owner) == GROW or tower is None:
+        return [CRYSTAL_SHARDS]
+    cost = tower_cost(tower["levels"])
+    lacking = {
+        r: (cost[r] - tower[r]) / cost[r] for r in (CRYSTAL_SHARDS, BLOOM_SHARDS)
+    }
+    wanted = [r for r in lacking if lacking[r] > 0 and tower["levels"] < TOWER_GOAL]
+    return sorted(wanted, key=lambda r: (-lacking[r], r))
+
+
+def nearest_ore(
+    world: World, state: GameState, here: Position, ore: Material
+) -> Cell | None:
+    """The nearest cell of `ore` in SIGHT with pieces left."""
+    buckets = world.ore_buckets.get(ore, {})
     bx, by, bz = bucket_of(here)
     nearby = [
         cell
         for dx, dy, dz in itertools.product((-1, 0, 1), repeat=3)
-        for cell in world.crystal_buckets.get((bx + dx, by + dy, bz + dz), ())
+        for cell in buckets.get((bx + dx, by + dy, bz + dz), ())
     ]
     nearby.sort(key=lambda c: math.dist(centre_of(c), here))
     for cell in nearby:
@@ -95,12 +131,17 @@ def nearest_crystal(world: World, state: GameState, here: Position) -> Cell | No
 
 
 def strike_if_in_reach(
-    world: World, state: GameState, drone: DroneId, root: Cell, here: Position
+    world: World,
+    state: GameState,
+    drone: DroneId,
+    root: Cell,
+    here: Position,
+    task: Task,
 ) -> Effect | None:
     leaves = leaves_of(world, state["cells"], root)
     leaf = min(leaves, key=lambda c: math.dist(centre_of(c), here), default=None)
     if leaf is not None and math.dist(centre_of(leaf), here) <= REACH:
-        return strike_effect(drone, cell_key(leaf), "mine")
+        return strike_effect(drone, cell_key(leaf), task)
     return None
 
 
@@ -114,7 +155,7 @@ def glide(
 ) -> Effect | None:
     """A step of `delta` (sliding as it can), or a strike at what blocks it."""
     there = slide(world, state, here, delta, DRONE_RADIUS, drone_top(world))
-    if math.dist(there, here) > MIN_STEP:
+    if MIN_STEP < math.dist(there, here) <= DRONE_MOVE:
         return move_effect(drone, there, task)
     leaf = blocking_leaf(world, state, here, delta, DRONE_RADIUS)
     if leaf is not None and math.dist(centre_of(leaf), here) <= REACH:
@@ -149,47 +190,62 @@ def roam(
     return glide(world, state, drone, here, delta, "roam")
 
 
-def build_beside(
-    world: World, state: GameState, drone: DroneId, new_drone: DroneId, here: Position
+def go_home(
+    world: World, state: GameState, drone: DroneId, here: Position, owner: Owner
 ) -> Effect | None:
-    for offset in BESIDE:
-        spot = tuple(h + o for h, o in zip(here, offset))
-        if is_drone_free(world, state, spot):  # type: ignore[arg-type]
-            return build_effect(drone, new_drone, spot)  # type: ignore[arg-type]
+    tower = state["towers"].get(owner)
+    if tower is None:
+        return None
+    if is_near_tower(tower, here, DRONE_DEPOSIT_REACH):
+        return deposit_effect(drone)
+    return step_toward(world, state, drone, here, tower_centre(tower), "home")
+
+
+def go_gather(
+    world: World, state: GameState, drone: DroneId, here: Position, owner: Owner
+) -> Effect | None:
+    """Toward the nearest of what the colony wants most that's in sight."""
+    for resource in wanted_resources(state, owner):
+        target = nearest_ore(world, state, here, ORE_OF[resource])
+        if target is not None:
+            struck = strike_if_in_reach(
+                world, state, drone, target, here, STRIKE_TASK[resource]
+            )
+            return struck or step_toward(
+                world, state, drone, here, centre_of(target), SEEK_TASK[resource]
+            )
     return None
 
 
 def decide_drone_effect(
-    world: World,
-    state: GameState,
-    drone: DroneId,
-    new_drone: DroneId,
-    heading: Heading,
+    world: World, state: GameState, drone: DroneId, heading: Heading
 ) -> Effect | None:
-    """What `drone` does next. `new_drone` names a drone it would build,
-    and `heading` is where it roams when no crystal is in sight."""
+    """What `drone` does next; `heading` is where it roams when nothing
+    it wants is in sight."""
     found = state["drones"].get(drone)
     if found is None:
         return None
     here = position_of(found)
     owner = found["owner"]
-    if found["shards"] >= CARRY:
-        if len(drones_of(state, owner)) < MAX_DRONES_PER_OWNER:
-            built = build_beside(world, state, drone, new_drone, here)
-            if built is not None:
-                return built
-        tower = state["towers"].get(owner)
-        if tower is not None:
-            if is_near_tower(tower, here, DRONE_DEPOSIT_REACH):
-                return deposit_effect(drone)
-            return step_toward(world, state, drone, here, tower_centre(tower), "home")
-    target = nearest_crystal(world, state, here)
-    if target is not None:
-        struck = strike_if_in_reach(world, state, drone, target, here)
-        return struck or step_toward(
-            world, state, drone, here, centre_of(target), "seek"
-        )
-    return roam(world, state, drone, here, heading)
+    if cargo_of(found) >= CARRY:
+        home = go_home(world, state, drone, here, owner)
+        if home is not None:
+            return home
+    gathered = go_gather(world, state, drone, here, owner)
+    return gathered or roam(world, state, drone, here, heading)
+
+
+def decide_colony_effect(
+    state: GameState, owner: Owner, new_drone: DroneId
+) -> Effect | None:
+    """A build at the colony's tower, named `new_drone`, while it grows
+    and its bank covers one."""
+    tower = state["towers"].get(owner)
+    if tower is None or colony_goal(state, owner) != GROW:
+        return None
+    if is_covered(tower, DRONE_COST):
+        return build_effect(owner, new_drone)
+    return None
 
 
 def find_start_cube(

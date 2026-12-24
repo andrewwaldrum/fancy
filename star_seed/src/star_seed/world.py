@@ -7,7 +7,9 @@ from the same seed, and only the changes to it go into the shared log.
     heights     rolling hills, and ridged mountains where the land is high
     soil        the top two units of land
     caves       worms: random walks that carve tunnels through the stone
-    crystal     clusters of ore, mostly underground
+    crystal     clusters of ore, mostly underground: drones are built of it
+    bloom       patches of growth in the land's top layer, never deeper:
+                towers are built of it (and crystal)
     spires      columns of light standing on the land
     bedrock     the floor
     sea         below SEA_LEVEL, open: drawn as the grid
@@ -31,6 +33,7 @@ SOIL: Material = 2
 CRYSTAL: Material = 3
 LIGHT: Material = 4
 BEDROCK: Material = 5
+BLOOM: Material = 6
 MATERIALS = {
     AIR: "air",
     STONE: "stone",
@@ -38,18 +41,28 @@ MATERIALS = {
     CRYSTAL: "crystal",
     LIGHT: "light",
     BEDROCK: "bedrock",
+    BLOOM: "bloom",
 }
+ORES: tuple[Material, ...] = (CRYSTAL, BLOOM)
+"""What drones gather: indexed by bucket, for them to find."""
 
 CHUNK = 16
 """Columns per chunk side: what's generated, and redrawn, together."""
 BUCKET = 8
-"""The side of the boxes crystal is indexed by, for drones to find it."""
+"""The side of the boxes ore is indexed by, for drones to find it."""
 
 SOIL_DEPTH = 2.0
 WORMS_PER_CHUNK = 2
 WORM_STEPS = 36
 CRYSTALS_PER_CHUNK = 7
 SPIRES_PER_CHUNK = 2
+BLOOM_DEPTH = 1.0
+"""How far down from the land's top bloom grows."""
+BLOOM_PATCH = 0.55
+"""Bloom grows where its patch noise is above this (about one column
+in six)."""
+BLOOM_SCALE = 5.0
+"""The size of bloom patches, in cubes."""
 
 
 @dataclass(frozen=True)
@@ -79,8 +92,8 @@ class World:
     spire_cubes: set[Point] = field(default_factory=set)
     heights: dict[tuple[int, int], float] = field(default_factory=dict)
     materials: dict[Cell, Material] = field(default_factory=dict)
-    crystal_buckets: dict[Point, list[Cell]] = field(default_factory=dict)
-    """The level-0 crystal cells, by bucket (see `bucket_of`)."""
+    ore_buckets: dict[Material, dict[Point, list[Cell]]] = field(default_factory=dict)
+    """Ore -> bucket -> its level-0 cells there (see `bucket_of`)."""
 
     @property
     def chunks(self) -> list[Chunk]:
@@ -194,7 +207,7 @@ def generate_world(spec: WorldSpec) -> World:
             grow_crystal(world, chunk, n)
         for n in range(SPIRES_PER_CHUNK):
             raise_spire(world, chunk, n)
-    index_crystal(world)
+    index_ores(world)
     return world
 
 
@@ -202,15 +215,35 @@ def bucket_of(point: tuple[float, float, float]) -> Point:
     return tuple(int(c // BUCKET) for c in point)  # type: ignore[return-value]
 
 
-def index_crystal(world: World) -> None:
-    """Every generated crystal cell, by bucket."""
-    candidates = [Cell(TET, 0, *p) for p in world.crystal_cubes] + [
-        Cell(OCT, 0, *p) for p in world.crystal_points if sum(p) % 2
-    ]
-    for cell in sorted(candidates):
-        if base_material(world, cell) == CRYSTAL:
-            bucket = bucket_of(centre_of(cell))
-            world.crystal_buckets.setdefault(bucket, []).append(cell)
+def bloom_candidates(world: World) -> list[Cell]:
+    """The level-0 cells near the top of the land, in bloom patches: a
+    tetrahedron's centre is over its column's middle, an octahedron's
+    over a corner, so each is looked for under its own centre."""
+    spec, cells = world.spec, []
+    for x in range(spec.width + 1):
+        for z in range(spec.depth + 1):
+            for kind, cx, cz in ((TET, x + 0.5, z + 0.5), (OCT, x, z)):
+                if not is_bloom_column(world, cx, cz):
+                    continue
+                ground = height_at(world, round(2 * cx), round(2 * cz))
+                for y in range(max(0, int(ground - BLOOM_DEPTH) - 1), int(ground) + 1):
+                    if kind == TET or (x + y + z) % 2:
+                        cells.append(Cell(kind, 0, x, y, z))
+    return cells
+
+
+def index_ores(world: World) -> None:
+    """Every generated cell of ore, by ore and bucket."""
+    candidates = (
+        [Cell(TET, 0, *p) for p in world.crystal_cubes]
+        + [Cell(OCT, 0, *p) for p in world.crystal_points if sum(p) % 2]
+        + bloom_candidates(world)
+    )
+    for cell in sorted(set(candidates)):
+        material = base_material(world, cell)
+        if material in ORES:
+            buckets = world.ore_buckets.setdefault(material, {})
+            buckets.setdefault(bucket_of(centre_of(cell)), []).append(cell)
 
 
 # ===================================================================
@@ -246,7 +279,19 @@ def generate_material(world: World, cell: Cell) -> Material:
     crystal = world.crystal_cubes if cell.kind == TET else world.crystal_points
     if point in crystal:
         return CRYSTAL
+    if cy >= ground - BLOOM_DEPTH and is_bloom_column(world, cx, cz):
+        return BLOOM
     return SOIL if cy >= ground - SOIL_DEPTH else STONE
+
+
+def is_bloom_column(world: World, x: float, z: float) -> bool:
+    """Whether bloom grows on the land at (x, z): in a patch, above the
+    sea."""
+    spec = world.spec
+    if height_at(world, round(2 * x), round(2 * z)) < spec.sea_level + 1:
+        return False
+    patch = fractal_noise_2d(spec.seed + 30, x / BLOOM_SCALE, z / BLOOM_SCALE, 2)
+    return patch > BLOOM_PATCH
 
 
 def base_material(world: World, cell: Cell) -> Material:

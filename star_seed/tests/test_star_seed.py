@@ -11,7 +11,10 @@ import pytest
 
 from star_seed.controls import SHIP_SPEED, TURN_STEP, find_ray_hit, ship_effects
 from star_seed.effects import (
+    MAX_DRONES,
+    RESOURCES,
     TOWER_GOAL,
+    cargo_of,
     deposit_effect,
     drones_of,
     empty_state,
@@ -91,13 +94,19 @@ from star_seed.world import (
 SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
 
 
+def grow_colony(state, owner):
+    """Fills a colony up to MAX_DRONES, far off, so its tower may rise."""
+    for n in range(1, MAX_DRONES):
+        state["drones"][f"{owner}.{n}"] = {**state["drones"][f"{owner}.0"], "y": 99}
+
+
 @pytest.fixture(scope="module")
 def world():
     return generate_world(SMALL)
 
 
 def crystal_cell(world):
-    return next(iter(world.crystal_buckets.values()))[0]
+    return next(iter(world.ore_buckets[CRYSTAL].values()))[0]
 
 
 def solid_cell(world, level=0):
@@ -195,8 +204,8 @@ def test_the_same_spec_makes_the_same_world(world):
 def test_the_world_has_land_sky_and_crystal(world):
     assert base_material(world, tet(0, (5, 0, 5))) != AIR  # bedrock
     assert base_material(world, tet(0, (5, 23, 5))) == AIR  # sky
-    assert world.crystal_buckets
-    crystal = next(iter(world.crystal_buckets.values()))[0]
+    assert world.ore_buckets[CRYSTAL]
+    crystal = next(iter(world.ore_buckets[CRYSTAL].values()))[0]
     assert base_material(world, crystal) == CRYSTAL
 
 
@@ -358,11 +367,14 @@ def test_towers_rise_as_deposits_cover_each_level(world):
     ledger.write(spawn_effect("bot-1.0", "bot-1", (11.8, 12.5, 10.5)))
     state = ledger.state
     assert not is_free(world, state, (10.5, 12.5, 10.5), DRONE_RADIUS, 24)  # its column
-    state["drones"]["bot-1.0"]["shards"] = tower_cost(0) + tower_cost(1) + 5
+    grow_colony(ledger.state, "bot-1")
+    drone = state["drones"]["bot-1.0"]
+    for r in RESOURCES:
+        drone[r] = tower_cost(0)[r] + tower_cost(1)[r] + 5
     ledger.write(deposit_effect("bot-1.0"))
     tower = ledger.state["towers"]["bot-1"]
-    assert (tower["levels"], tower["bank"]) == (2, 5)
-    assert ledger.state["drones"]["bot-1.0"]["shards"] == 0
+    assert (tower["levels"], tower["crystal"], tower["bloom"]) == (2, 5, 5)
+    assert cargo_of(ledger.state["drones"]["bot-1.0"]) == 0
 
 
 def test_the_first_tower_to_the_goal_wins(world):
@@ -370,9 +382,11 @@ def test_the_first_tower_to_the_goal_wins(world):
     for owner, x in (("bot-1", 4), ("bot-2", 20)):
         ledger.write(found_effect(owner, (x, 18, 10)))
         ledger.write(spawn_effect(owner + ".0", owner, (x + 1.8, 18.5, 10.5)))
-    total = sum(tower_cost(level) for level in range(TOWER_GOAL))
     for owner in ("bot-2", "bot-1"):
-        ledger.state["drones"][owner + ".0"]["shards"] = total
+        grow_colony(ledger.state, owner)
+        drone = ledger.state["drones"][owner + ".0"]
+        for r in RESOURCES:
+            drone[r] = sum(tower_cost(level)[r] for level in range(TOWER_GOAL))
         ledger.write(deposit_effect(owner + ".0"))
     assert ledger.state["towers"]["bot-1"]["levels"] == TOWER_GOAL
     assert ledger.state["winner"] == "bot-2"
@@ -541,7 +555,7 @@ def test_a_peer_serves_its_changes_and_frames_over_http(world, tmp_path):
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(f"{url}/sync?since=0", timeout=5)
         frame = entity_frame(peer, game.certified, game.isolated)
-        assert frame["isolated"] and frame["colonies"]["bot-1"] == 1
+        assert frame["isolated"] and frame["colonies"]["bot-1"]["drones"] == 1
         assert frame["towers"][0][:1] == ["bot-1"] and frame["goal"] == TOWER_GOAL
     finally:
         server.shutdown()

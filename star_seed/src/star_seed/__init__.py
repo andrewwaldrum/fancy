@@ -3,14 +3,14 @@ between peer processes as a conflux Versioned log of effects.
 
     noise      integer hashing and value noise, the same on every machine
     honeycomb  the tetrahedral-octahedral honeycomb, and its fractal split
-    world      procedural terrain, caves, crystals and spires from a seed
+    world      procedural terrain, caves, crystal, bloom and spires from a seed
     fractal    marks on cells ("split", "gone"): breaking, and surfaces
     motion     bodies moving freely between the cells, and what they bump
-    effects    the log's entries, and the rules (towers, the goal)
+    effects    the log's entries, and the rules (resources, towers, the goal)
     codec      each effect kind as an opcode: compact payloads, one line a change
     ledger     a Versioned of effects, read incrementally, with rollback
     store      a peer's store, named by its recipe's hash: keyframe and changes
-    bots       what a drone does next (mine, dig, build, carry home)
+    bots       what a colony does next: grow, then rise (mine, pick, dig, home)
     peer       one headless game instance: a replica, its drones, inputs
     net        cursor sync between replicas, certified digests, and the
                keyframes every peer agrees to forget history at

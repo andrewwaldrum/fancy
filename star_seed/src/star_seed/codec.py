@@ -75,9 +75,10 @@ def read_sixtyfourths(text: str) -> float:
 TASK_LETTERS = {
     "seek": "s",
     "mine": "m",
+    "forage": "f",
+    "pick": "p",
     "dig": "d",
     "home": "h",
-    "build": "b",
     "roam": "r",
 }
 TASKS_BY_LETTER = {letter: task for task, letter in TASK_LETTERS.items()}
@@ -102,7 +103,7 @@ OPCODES = (
     Opcode("spawn", "s", (NAME, NAME, AT, AT, AT)),  # drone, owner, point
     Opcode("move", "m", (NAME, AT, AT, AT, TASK)),  # drone, point, task
     Opcode("strike", "k", (NAME, NAME, TASK)),  # drone, cell key, task
-    Opcode("build", "b", (NAME, NAME, AT, AT, AT)),  # drone, new drone, point
+    Opcode("build", "b", (NAME, NAME)),  # owner, new drone
     Opcode("deposit", "d", (NAME,)),  # carrier
     Opcode("launch", "l", (NAME, AT, AT, AT, INT)),  # ship, point, yaw
     Opcode("fly", "y", (NAME, AT, AT, AT, INT)),  # ship, point, yaw

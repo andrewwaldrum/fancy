@@ -79,7 +79,7 @@ def played():
 
 
 @functools.cache
-def history(ticks=300):
+def history(ticks=500):
     session, everything = run_session(ticks)
     return session.world, tuple(everything.values())
 

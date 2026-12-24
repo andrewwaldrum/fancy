@@ -12,14 +12,22 @@ the same everywhere: the seed plus the log is the whole game.
     world effects    found, spawn, move, strike, build,  (a peer's drones)
                      deposit
 
-The goal: gather crystal and raise your tower. Shards are carried (by a
-drone, or a ship) and deposited at the owner's tower, into its bank; the
-tower rises a level whenever the bank covers the next one's cost, which
-grows with height. The first tower to TOWER_GOAL levels wins.
+There are two resources, gathered as shards: crystal, mostly
+underground, and bloom, only in the land's top layer. Carriers (drones,
+and ships) take what they gather home to their owner's tower, into its
+bank. A colony grows first: its tower builds a drone from DRONE_COST of
+its banked crystal, up to MAX_DRONES, and doesn't rise. Then it rises:
+the tower gains a level whenever its bank covers the next one's cost,
+in crystal and bloom both, which grows with height. (A ship's tower has
+no colony: it only rises.) The first tower to TOWER_GOAL levels wins.
 
     GameState  {"cells": marks (see fractal.py), "drones": {...},
                 "ships": {...}, "towers": {...}, "blasts": [...],
                 "gathered": {...}, "winner": owner | None}
+    drone      {"x", "y", "z", "owner", "crystal", "bloom", "task"}
+    ship       {"x", "y", "z", "yaw", "crystal", "bloom"}
+    tower      {"x", "y", "z", "levels", "crystal", "bloom"}  (its bank)
+    gathered   owner -> {"crystal": n, "bloom": n}
 """
 
 from __future__ import annotations
@@ -40,7 +48,10 @@ from .motion import (
     position_of,
     quantize,
 )
-from .world import CRYSTAL, World
+from .world import BLOOM, CRYSTAL, Material, World
+
+RULES_VERSION = 2
+"""Which rules these are: a log replays the same only under its own."""
 
 Effect = list
 """[kind, *args], as JSON."""
@@ -53,11 +64,23 @@ Owner = str
 """The peer a drone belongs to (the one that decides what it does), or a
 ship's name: its tower's owner."""
 Task = str
-"""What a drone is up to, for its status: seek, mine, dig, home, build,
-roam."""
+"""What a drone is up to, for its status: seek and mine (crystal),
+forage and pick (bloom), dig, home, roam."""
+Resource = str
+CRYSTAL_SHARDS: Resource = "crystal"
+BLOOM_SHARDS: Resource = "bloom"
+RESOURCES: tuple[Resource, ...] = (CRYSTAL_SHARDS, BLOOM_SHARDS)
+RESOURCE_OF: dict[Material, Resource] = {
+    CRYSTAL: CRYSTAL_SHARDS,
+    BLOOM: BLOOM_SHARDS,
+}
+Cost = dict[Resource, int]
+"""Shards of each resource (any left out: none)."""
 
-BUILD_COST = 24
-"""Crystal shards a drone spends to build another."""
+MAX_DRONES = 4
+"""The most drones a colony has."""
+DRONE_COST: Cost = {CRYSTAL_SHARDS: 48}
+"""What a tower spends on a drone."""
 REACH = 2.0
 """How far from a drone's centre it can strike a piece's centre."""
 DRONE_MOVE = 0.8
@@ -67,13 +90,24 @@ BLAST_RADIUS = 2.6
 BLAST_REACH = 24.0
 """How far from its ship a blast can land."""
 BLAST_YIELD = 50
-"""Shards a blast gathers per cube of crystal it takes (striking gets ~100)."""
+"""Shards a blast gathers per cube of ore it takes (striking crystal
+gets ~100, bloom ~10)."""
 BLASTS_KEPT = 8
 CEILING = 12
 """How far above the world ships may fly."""
-TOWER_GOAL = 20
-TOWER_BASE_COST = 24
-TOWER_COST_STEP = 16
+TOWER_GOAL = 12
+TOWER_BASE_COST: Cost = {CRYSTAL_SHARDS: 24, BLOOM_SHARDS: 10}
+TOWER_COST_STEP: Cost = {CRYSTAL_SHARDS: 12, BLOOM_SHARDS: 4}
+"""How much more each level costs than the one below it."""
+BUILD_SPOTS: tuple[Position, ...] = (
+    (1.0, 0.0, 0.0),
+    (-1.0, 0.0, 0.0),
+    (0.0, 0.0, 1.0),
+    (0.0, 0.0, -1.0),
+    (0.0, 1.0, 0.0),
+)
+"""Where a new drone appears, from the middle of its tower's top
+level: the first spot that's free."""
 DRONE_DEPOSIT_REACH = 2.0
 SHIP_DEPOSIT_REACH = 5.0
 """How near (across) a carrier must be to its tower to deposit."""
@@ -112,8 +146,8 @@ def strike_effect(drone: DroneId, key: str, task: Task) -> Effect:
     return ["strike", drone, key, task]
 
 
-def build_effect(drone: DroneId, new_drone: DroneId, point: Position) -> Effect:
-    return ["build", drone, new_drone, *quantize(point)]
+def build_effect(owner: Owner, new_drone: DroneId) -> Effect:
+    return ["build", owner, new_drone]
 
 
 def deposit_effect(carrier: DroneId | ShipName) -> Effect:
@@ -153,9 +187,45 @@ def is_drone_free(world: World, state: GameState, point: Position) -> bool:
     return is_free(world, state, point, DRONE_RADIUS, drone_top(world))
 
 
-def tower_cost(levels: int) -> int:
-    """Shards the next level costs, on a tower `levels` high."""
-    return TOWER_BASE_COST + TOWER_COST_STEP * levels
+def tower_cost(levels: int) -> Cost:
+    """What the next level costs, on a tower `levels` high."""
+    return {
+        r: TOWER_BASE_COST.get(r, 0) + TOWER_COST_STEP.get(r, 0) * levels
+        for r in RESOURCES
+    }
+
+
+def is_covered(bank: dict, cost: Cost) -> bool:
+    """Whether a bank (or a carrier) holds at least `cost`."""
+    return all(bank[r] >= cost.get(r, 0) for r in RESOURCES)
+
+
+def spend(bank: dict, cost: Cost) -> None:
+    for r in RESOURCES:
+        bank[r] -= cost.get(r, 0)
+
+
+def cargo_of(carrier: dict) -> int:
+    """All the shards a carrier holds."""
+    return sum(carrier[r] for r in RESOURCES)
+
+
+def is_growing(state: GameState, owner: Owner) -> bool:
+    """Whether an owner's colony is still growing: its tower builds
+    drones, and doesn't rise. A ship's owner has no colony."""
+    return 0 < len(drones_of(state, owner)) < MAX_DRONES
+
+
+def build_spot(world: World, state: GameState, tower: dict) -> Position | None:
+    """Where a tower's new drone would appear (see BUILD_SPOTS), if any
+    spot is free."""
+    x, _, z = tower_centre(tower)
+    top = tower_top(tower) - 0.5
+    for dx, dy, dz in BUILD_SPOTS:
+        spot = quantize((x + dx, top + dy, z + dz))
+        if is_drone_free(world, state, spot):
+            return spot
+    return None
 
 
 def tower_centre(tower: dict) -> Position:
@@ -184,9 +254,16 @@ def carrier_of(state: GameState, name: str) -> tuple[dict, Owner, float] | None:
     return None
 
 
-def gather(state: GameState, carrier: dict, owner: Owner, shards: int) -> None:
-    carrier["shards"] += shards
-    state["gathered"][owner] = state["gathered"].get(owner, 0) + shards
+def empty_cargo() -> dict[Resource, int]:
+    return {r: 0 for r in RESOURCES}
+
+
+def gather(
+    state: GameState, carrier: dict, owner: Owner, resource: Resource, shards: int
+) -> None:
+    carrier[resource] += shards
+    totals = state["gathered"].setdefault(owner, empty_cargo())
+    totals[resource] += shards
 
 
 # ===================================================================
@@ -197,19 +274,21 @@ def gather(state: GameState, carrier: dict, owner: Owner, shards: int) -> None:
 def apply_found(world, state, owner, x, y, z) -> None:
     """A tower's base, once per owner."""
     if owner not in state["towers"]:
-        state["towers"][owner] = {"x": x, "y": y, "z": z, "levels": 0, "bank": 0}
+        state["towers"][owner] = {"x": x, "y": y, "z": z, "levels": 0}
+        state["towers"][owner].update(empty_cargo())
+
+
+def new_drone(owner: Owner, point: Position) -> dict:
+    x, y, z = point
+    return {"x": x, "y": y, "z": z, "owner": owner, **empty_cargo(), "task": "roam"}
 
 
 def apply_spawn(world, state, drone, owner, x, y, z) -> None:
-    if drone not in state["drones"] and is_drone_free(world, state, (x, y, z)):
-        state["drones"][drone] = {
-            "x": x,
-            "y": y,
-            "z": z,
-            "owner": owner,
-            "shards": 0,
-            "task": "roam",
-        }
+    """A colony's first drone, once."""
+    if drones_of(state, owner) or drone in state["drones"]:
+        return
+    if is_drone_free(world, state, (x, y, z)):
+        state["drones"][drone] = new_drone(owner, (x, y, z))
 
 
 def apply_move(world, state, drone, x, y, z, task) -> None:
@@ -232,28 +311,38 @@ def apply_strike(world, state, drone, key, task) -> None:
     if math.dist(position_of(found), centre_of(cell)) > REACH:
         return
     found["task"] = str(task)
-    if strike_leaf(world, state["cells"], cell) == CRYSTAL:
-        gather(state, found, found["owner"], 1)
+    resource = RESOURCE_OF.get(strike_leaf(world, state["cells"], cell))
+    if resource is not None:
+        gather(state, found, found["owner"], resource, 1)
 
 
-def apply_build(world, state, drone, new_drone, x, y, z) -> None:
-    found = state["drones"].get(drone)
-    if not found or found["shards"] < BUILD_COST or new_drone in state["drones"]:
+def apply_build(world, state, owner, drone) -> None:
+    """A tower builds a drone beside its top, from its bank."""
+    tower = state["towers"].get(owner)
+    if tower is None or drone in state["drones"] or not is_growing(state, owner):
         return
-    point = (x, y, z)
-    if math.dist(position_of(found), point) <= 1.5 and is_drone_free(
-        world, state, point
+    if not is_covered(tower, DRONE_COST):
+        return
+    spot = build_spot(world, state, tower)
+    if spot is not None:
+        spend(tower, DRONE_COST)
+        state["drones"][drone] = new_drone(owner, spot)
+        raise_tower(state, owner)
+
+
+def raise_tower(state: GameState, owner: Owner) -> None:
+    """Levels as the bank covers them, unless the colony grows; the
+    first tower to TOWER_GOAL wins."""
+    tower = state["towers"][owner]
+    if is_growing(state, owner):
+        return
+    while tower["levels"] < TOWER_GOAL and is_covered(
+        tower, tower_cost(tower["levels"])
     ):
-        found["shards"] -= BUILD_COST
-        found["task"] = "build"
-        state["drones"][new_drone] = {
-            "x": x,
-            "y": y,
-            "z": z,
-            "owner": found["owner"],
-            "shards": 0,
-            "task": "roam",
-        }
+        spend(tower, tower_cost(tower["levels"]))
+        tower["levels"] += 1
+    if tower["levels"] >= TOWER_GOAL and state["winner"] is None:
+        state["winner"] = owner
 
 
 def apply_deposit(world, state, carrier_name) -> None:
@@ -263,24 +352,22 @@ def apply_deposit(world, state, carrier_name) -> None:
         return
     carrier, owner, reach = found
     tower = state["towers"].get(owner)
-    if tower is None or not carrier["shards"]:
+    if tower is None or not cargo_of(carrier):
         return
     if not is_near_tower(tower, position_of(carrier), reach):
         return
-    tower["bank"] += carrier["shards"]
-    carrier["shards"] = 0
-    while tower["levels"] < TOWER_GOAL and tower["bank"] >= tower_cost(tower["levels"]):
-        tower["bank"] -= tower_cost(tower["levels"])
-        tower["levels"] += 1
-    if tower["levels"] >= TOWER_GOAL and state["winner"] is None:
-        state["winner"] = owner
+    for r in RESOURCES:
+        tower[r] += carrier[r]
+        carrier[r] = 0
+    raise_tower(state, owner)
 
 
 def apply_launch(world, state, ship, x, y, z, yaw) -> None:
     if ship not in state["ships"] and is_free(
         world, state, (x, y, z), SHIP_RADIUS, ship_top(world)
     ):
-        state["ships"][ship] = {"x": x, "y": y, "z": z, "yaw": yaw % 360, "shards": 0}
+        state["ships"][ship] = {"x": x, "y": y, "z": z, "yaw": yaw % 360}
+        state["ships"][ship].update(empty_cargo())
 
 
 def apply_fly(world, state, ship, x, y, z, yaw) -> None:
@@ -295,16 +382,17 @@ def apply_fly(world, state, ship, x, y, z, yaw) -> None:
 
 
 def apply_blast(world, state, ship, x, y, z, tick) -> None:
-    """Breaks the land in a sphere; the crystal it takes is gathered."""
+    """Breaks the land in a sphere; the ore it takes is gathered."""
     found = state["ships"].get(ship)
     if not found:
         return
     if math.dist(position_of(found), (x, y, z)) > BLAST_REACH:
         return
     taken = blast_sphere(world, state["cells"], (x, y, z), BLAST_RADIUS)
-    shards = int(taken.get(CRYSTAL, 0.0) * BLAST_YIELD)
-    if shards:
-        gather(state, found, ship, shards)
+    for material, resource in RESOURCE_OF.items():
+        shards = int(taken.get(material, 0.0) * BLAST_YIELD)
+        if shards:
+            gather(state, found, ship, resource, shards)
     state["blasts"] = [*state["blasts"], [x, y, z, tick]][-BLASTS_KEPT:]
 
 

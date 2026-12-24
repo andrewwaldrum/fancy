@@ -22,7 +22,11 @@
     letter-spacing: 1px; color: var(--c); text-shadow: 0 0 6px var(--c); padding: 1px 4px;
     background: rgba(7,3,26,.55); border: 1px solid var(--c); border-radius: 2px; }
   .tag i { display: block; height: 3px; margin-top: 2px; background: rgba(255,255,255,.15); }
+  .tag i { display: flex; }
   .tag i u { display: block; height: 100%; background: #ff2bd6; box-shadow: 0 0 6px #ff2bd6; }
+  .tag i u.bloom { background: #ffd23d; box-shadow: 0 0 6px #ffd23d; }
+  .tag em { font-style: normal; color: #fff; opacity: .8; }
+  .crystal { color: #ff6be3; } .bloom { color: #ffd23d; }
   .tag.tower { font-size: 11px; padding: 2px 6px; }
   #title { position: fixed; left: 16px; top: 8px; font-size: 28px; font-weight: bold; letter-spacing: 6px;
     background: linear-gradient(#ffe66d, #ff8a3d 45%, #ff2fa0); -webkit-background-clip: text; color: transparent;
@@ -58,7 +62,7 @@
 <div id="options"><h3>GRAPHICS</h3></div>
 <div id="help"><b>W/S</b> FLY &nbsp; <b>A/D</b> TURN &nbsp; <b>R/F</b> UP/DOWN &nbsp; <b>SPACE</b> BLAST
   &nbsp; <b>CLICK</b> BLAST THERE &nbsp; <b>B</b> DEPOSIT AT YOUR TOWER &nbsp; <b>T</b> TAGS
-  &nbsp; <b>G</b> GRAPHICS &nbsp; <b>P</b> CUT LINK</div>
+  &nbsp; <b>X</b> UNDERGROUND &nbsp; <b>CLICK A COLONY</b> NEXT DRONE &nbsp; <b>G</b> GRAPHICS &nbsp; <b>P</b> CUT LINK</div>
 <script>
 "use strict";
 
@@ -66,19 +70,25 @@
 const TEAM_COLORS = { you: "#00f0ff", "bot-1": "#ff8a3d", "bot-2": "#b4ff3a" };
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
 const teamColor = (owner) => hex(TEAM_COLORS[owner] || "#ffffff");
-// By material: [face color, edge color]. 1 stone, 2 soil, 3 crystal, 4 light, 5 bedrock.
+// By material: [face color, edge color]. 1 stone, 2 soil, 3 crystal, 4 light, 5 bedrock, 6 bloom.
 const MATERIALS = {
   1: [hex("#1a1160"), hex("#2fd8ff")],
   2: [hex("#14246e"), hex("#3a8cff")],
   3: [hex("#5a0e64"), hex("#ff2bd6")],
   4: [hex("#7ff6ff"), hex("#e8ffff")],
   5: [hex("#1f0a42"), hex("#8a46ff")],
+  6: [hex("#6a4a08"), hex("#ffd23d")],
 };
+// The two resources, as the frame lists them: [crystal, bloom].
 const CRYSTAL_GLOW = [1.4, 0.25, 1.2];
+const BLOOM_GLOW = [1.5, 1.05, 0.2];
+const RESOURCE_GLYPHS = ["◆", "✿"];
 const BLAST_COLOR = [1.0, 0.55, 0.18];
 const EDGE_BY_LEVEL = [1.0, 0.7, 0.45];   // finer pieces, quieter edges
-const TASKS = { seek: "◎ SEEK", mine: "✦ MINE", dig: "▼ DIG", home: "⌂ HOME", build: "+ BUILD", roam: "~ ROAM" };
-const CARRY = 24;
+const TASKS = { seek: "◎ SEEK ◆", mine: "✦ MINE ◆", forage: "◎ FORAGE ✿", pick: "✦ PICK ✿",
+  dig: "▼ DIG", home: "⌂ HOME", roam: "~ ROAM" };
+const GOALS = { grow: "GROWING", rise: "RISING" };
+const CUT_RADIUS = 4.5;   // how much ground the cutaway opens around what a pane follows
 const CHUNK = 16;
 const TICK_MS = 100;
 const LIGHT = normalize([0.4, 0.8, -0.45]);
@@ -92,6 +102,7 @@ const OPTIONS = [
   { key: "crt", label: "SCANLINES", hotkey: "5", values: ["on", "off"] },
   { key: "resolution", label: "RESOLUTION", hotkey: "6", values: ["100%", "75%", "50%"] },
   { key: "tags", label: "STATUS TAGS", hotkey: "T", values: ["on", "off"] },
+  { key: "underground", label: "UNDERGROUND", hotkey: "X", values: ["cutaway", "x-ray", "off"] },
 ];
 const options = Object.assign(Object.fromEntries(OPTIONS.map((o) => [o.key, o.values[0]])),
   JSON.parse(localStorage.getItem("star_seed.options") || "{}"));
@@ -420,14 +431,46 @@ uniform mat4 viewProj; uniform mat4 model;
 out vec3 vColor; out vec3 vNormal; out vec3 vWorld;
 void main() { vec4 w = model * vec4(position, 1.0); vWorld = w.xyz; vNormal = mat3(model) * normal;
   vColor = color; gl_Position = viewProj * w; }`;
+// The cutaway: the ground between the eye and the focus (a cone, widening toward it), and above
+// the focus (a column), is cut away, so what's underground there shows. cutAt returns how near
+// the cut's edge a point is (1 on it), or -1 to discard it. Shared by the ground and the sea.
+const CUT_GLSL = `
+uniform vec3 focus; uniform float cut;
+const vec3 CUT_RIM = vec3(1.0, 0.17, 0.84);
+float cutAt(vec3 p, vec3 eye) {
+  vec3 toFocus = focus - eye; float span = length(toFocus); vec3 axis = toFocus / span;
+  vec3 v = p - eye; float along = dot(v, axis);
+  float off = length(v - axis * along), radius = cut * clamp(along / span, 0.3, 1.0);
+  float across = length(p.xz - focus.xz);
+  bool nearer = along > 0.0 && along < span - 0.8, above = p.y > focus.y + 1.4;
+  if ((nearer && off < radius) || (above && across < cut)) return -1.0;
+  float rim = 0.0;
+  if (nearer) rim = max(rim, smoothstep(0.25, 0.0, off - radius));
+  if (above) rim = max(rim, smoothstep(0.25, 0.0, across - cut));
+  return rim;
+}`;
 const MESH_FS = `#version 300 es
 precision highp float; in vec3 vColor; in vec3 vNormal; in vec3 vWorld;
 uniform vec3 eye; uniform vec3 fogColor; uniform vec3 tint; uniform vec3 light;
 uniform float lit; uniform float fog; uniform float glow; uniform float shell;
+uniform float terrain; uniform float xray;
 out vec4 outColor;
+${CUT_GLSL}
 void main() {
   vec3 c = vColor * tint;
   vec3 view = normalize(eye - vWorld);
+  float rim = 0.0;
+  if (terrain > 0.5 && cut > 0.0) { rim = cutAt(vWorld, eye); if (rim < 0.0) discard; }
+  if (terrain > 0.5 && !gl_FrontFacing) {   // inside the solid: a hatched cross-section
+    float hatch = step(0.5, fract((vWorld.x + vWorld.y - vWorld.z) * 2.5));
+    outColor = vec4(mix(vec3(0.05, 0.02, 0.12), vec3(0.11, 0.035, 0.2), hatch) + CUT_RIM * rim, 1.0);
+    return;
+  }
+  if (xray > 0.0) {   // x-ray edges: brightest near the focus, faint far off
+    float near = mix(0.2, 1.0, smoothstep(18.0, 4.0, distance(vWorld, focus)));
+    outColor = vec4(c * xray * near, 1.0);
+    return;
+  }
   if (shell > 0.0) {   // a glowing shell: bright at its rim, clear in its middle
     float rim = pow(1.0 - abs(dot(normalize(vNormal), view)), 2.0);
     c = tint * (0.08 + rim) * shell;
@@ -437,7 +480,7 @@ void main() {
     c += tint * pow(1.0 - abs(dot(n, view)), 3.0) * 0.12;
   }
   float d = distance(vWorld, eye);
-  outColor = vec4(mix(c * glow, fogColor, fog * smoothstep(30.0, 150.0, d) * 0.85), 1.0);
+  outColor = vec4(mix(c * glow + CUT_RIM * rim * 1.4, fogColor, fog * smoothstep(30.0, 150.0, d) * 0.85), 1.0);
 }`;
 /** Where the sun is: fixed in the world, low in the sky, so turning shows the whole horizon. */
 const SUN = normalize([0.55, 0.09, -0.83]);
@@ -495,7 +538,9 @@ void main() { world = position; gl_Position = viewProj * vec4(position, 1.0); }`
 const SEA_FS = `#version 300 es
 precision highp float; in vec3 world; uniform vec3 eye; uniform vec3 sun; uniform vec3 fogColor; uniform float fog;
 out vec4 outColor;
+${CUT_GLSL}
 void main() {
+  if (cut > 0.0 && cutAt(world, eye) < 0.0) discard;
   vec2 p = world.xz / 2.0;
   vec2 g = abs(fract(p - 0.5) - 0.5) / fwidth(p);
   float line = 1.0 - min(min(g.x, g.y), 1.0);
@@ -605,6 +650,8 @@ class Pane {
     this.shown = new Map();   // entity -> where it's drawn, easing toward where it is
     this.tags = new Map();
     this.frame = null; this.seaPlane = null; this.size = [0, 0];
+    this.follow = 0;   // which of its colony's drones a colony pane follows
+    this.canvas.addEventListener("click", () => { if (this.view.name !== "you") this.follow += 1; });
     this.lastTime = performance.now(); this.frameAt = this.lastTime; this.frameNumber = 0;
     this.events = new EventSource(view.url + "/frames");
     this.events.onmessage = (message) => this.take(JSON.parse(message.data));
@@ -676,29 +723,37 @@ class Pane {
   updateShown(dt) {
     const f = this.frame;
     this.frameNumber += 1;
-    this.drones = f.drones.map((d) => ({ id: d[0], owner: d[4], shards: d[5], task: d[6],
+    this.drones = f.drones.map((d) => ({ id: d[0], owner: d[4], cargo: d[5], task: d[6],
       s: this.ease("d:" + d[0], [d[1], d[2], d[3]], null, dt, 7) }));
-    this.ships = f.ships.map((s) => ({ name: s[0], shards: s[5], s: this.ease("s:" + s[0], [s[1], s[2], s[3]], s[4], dt, 10) }));
+    this.ships = f.ships.map((s) => ({ name: s[0], cargo: s[5], s: this.ease("s:" + s[0], [s[1], s[2], s[3]], s[4], dt, 10) }));
     for (const [key, s] of this.shown) if (s.seen !== this.frameNumber) this.shown.delete(key);
   }
 
+  // The drone a colony pane follows (clicking the pane moves on to the next).
+  followed() {
+    const own = this.drones.filter((d) => d.owner === this.frame.name);
+    return own.length ? own[this.follow % own.length] : null;
+  }
+
+  // The camera, and its focus: what it follows, which the cutaway opens the ground around.
   camera() {
     const f = this.frame, [w, h] = this.size;
-    let eye, look;
+    let eye, look, focus;
     const ship = this.ships.find((s) => s.name === f.name);
     if (ship) {
       const p = ship.s.p, a = (ship.s.yaw * Math.PI) / 180, forward = [Math.sin(a), 0, -Math.cos(a)];
       eye = [p[0] - forward[0] * 7, p[1] + 3, p[2] - forward[2] * 7];
       look = [p[0] + forward[0] * 5, p[1] - 1.2, p[2] + forward[2] * 5];
+      focus = p;
     } else {
-      const drone = this.drones.find((d) => d.owner === f.name);
+      const drone = this.followed();
       const p = drone ? drone.s.p : f.camera.slice(0, 3);
       const angle = performance.now() / 9000 + this.index * 2;
       eye = [p[0] + Math.cos(angle) * 11, p[1] + 8, p[2] + Math.sin(angle) * 11];
-      look = p;
+      look = focus = p;
     }
     const viewProj = multiply(perspective(Math.PI / 3, w / h, 0.1, 500), lookAt(eye, look, [0, 1, 0]));
-    return { eye, viewProj, sun: SUN };
+    return { eye, viewProj, sun: SUN, focus };
   }
 
   drawModel(model, matrix, tint, glow = 1) {
@@ -721,10 +776,7 @@ class Pane {
       this.drawModel(m.drone, body, tint);
       for (const [x, z] of [[0.23, 0.23], [-0.23, 0.23], [0.23, -0.23], [-0.23, -0.23]])
         this.drawModel(m.rotor, compose(body, translate([x, 0.06, z]), rotateY(time * 14 + x * 3)), tint);
-      if (d.shards > 0) {
-        const fill = Math.min(1, d.shards / CARRY);
-        this.drawModel(m.cargo, compose(body, translate([0, -0.13 - 0.06 * fill, 0]), scale([1, 0.2 + fill, 1])), CRYSTAL_GLOW);
-      }
+      this.drawCargo(body, d.cargo);
     }
     for (const s of this.ships) {
       const p = s.s.p, tint = teamColor(s.name);
@@ -740,6 +792,35 @@ class Pane {
       this.drawModel(m.beacon, compose(translate([cx, y + 1.6 + levels + Math.sin(time * 2) * 0.1, cz]),
                                        rotateY(time * 1.5), scale([pulse, pulse, pulse])), tint, won ? 1.6 : 1);
     }
+  }
+
+  // A drone's load under it: a box per resource, as high as its share of a full load.
+  drawCargo(body, cargo) {
+    const carry = this.frame.carry;
+    [CRYSTAL_GLOW, BLOOM_GLOW].forEach((glow, i) => {
+      if (!cargo[i]) return;
+      const fill = Math.min(1, cargo[i] / carry), x = cargo[0] && cargo[1] ? (i ? 0.06 : -0.06) : 0;
+      const width = cargo[0] && cargo[1] ? 0.55 : 1;
+      this.drawModel(this.models.cargo, compose(body, translate([x, -0.13 - 0.06 * fill, 0]), scale([width, 0.2 + fill, 1])), glow);
+    });
+  }
+
+  // Ghosts: the drones and ships the ground hides, drawn only where it hides them, as glowing
+  // outlines, so what's underground can be followed from anywhere.
+  drawGhosts(time) {
+    const gl = this.gl, u = this.mesh.uniforms, m = this.models;
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false); gl.depthFunc(gl.GREATER);
+    gl.uniform1f(u.shell, 2.2); gl.uniform1f(u.glow, 1);
+    const ghost = (model, matrix, tint) => {
+      gl.uniformMatrix4fv(u.model, false, matrix); gl.uniform3fv(u.tint, tint);
+      gl.bindVertexArray(model.faces.vao); gl.drawArrays(gl.TRIANGLES, 0, model.faces.count);
+    };
+    for (const d of this.drones)
+      ghost(m.drone, compose(translate(d.s.p), rotateY((-d.s.yaw * Math.PI) / 180), scale([1.3, 1.3, 1.3])), teamColor(d.owner));
+    for (const s of this.ships)
+      ghost(m.ship, compose(translate(s.s.p), rotateY((-s.s.yaw * Math.PI) / 180)), teamColor(s.name));
+    gl.uniform1f(u.shell, 0);
+    gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND);
   }
 
   drawBlasts(now) {
@@ -765,7 +846,7 @@ class Pane {
     this.rebuildDirty();
     this.updateShown(dt);
     const gl = this.gl, [w, h] = this.size, time = now / 1000;
-    const { eye, viewProj, sun } = this.camera();
+    const { eye, viewProj, sun, focus } = this.camera();
     this.lastCamera = { eye, viewProj };
     const fog = options.fog === "on" ? 1 : 0;
 
@@ -781,24 +862,24 @@ class Pane {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     gl.enable(gl.DEPTH_TEST);
-    gl.useProgram(this.sea.program);
-    const su = this.sea.uniforms;
-    gl.uniformMatrix4fv(su.viewProj, false, viewProj);
-    gl.uniform3fv(su.eye, eye); gl.uniform3fv(su.sun, sun); gl.uniform3fv(su.fogColor, FOG_COLOR); gl.uniform1f(su.fog, fog);
-    gl.bindVertexArray(this.seaPlane.vao); gl.drawArrays(gl.TRIANGLES, 0, this.seaPlane.count);
+    const underground = options.underground, cut = underground === "cutaway" ? CUT_RADIUS : 0;
+    if (underground !== "x-ray") {   // x-ray sees through the sea too
+      gl.useProgram(this.sea.program);
+      const su = this.sea.uniforms;
+      gl.uniformMatrix4fv(su.viewProj, false, viewProj);
+      gl.uniform3fv(su.eye, eye); gl.uniform3fv(su.sun, sun); gl.uniform3fv(su.fogColor, FOG_COLOR); gl.uniform1f(su.fog, fog);
+      gl.uniform1f(su.cut, cut); gl.uniform3fv(su.focus, focus);
+      gl.bindVertexArray(this.seaPlane.vao); gl.drawArrays(gl.TRIANGLES, 0, this.seaPlane.count);
+    }
 
     gl.useProgram(this.mesh.program);
     const u = this.mesh.uniforms;
     gl.uniformMatrix4fv(u.viewProj, false, viewProj); gl.uniformMatrix4fv(u.model, false, IDENTITY);
     gl.uniform3fv(u.eye, eye); gl.uniform3fv(u.fogColor, FOG_COLOR); gl.uniform3fv(u.light, LIGHT);
     gl.uniform3fv(u.tint, [1, 1, 1]); gl.uniform1f(u.fog, fog); gl.uniform1f(u.shell, 0);
-    gl.polygonOffset(1, 1);
-    gl.enable(gl.POLYGON_OFFSET_FILL);
-    gl.uniform1f(u.lit, 1); gl.uniform1f(u.glow, 1.0);
-    for (const chunk of this.chunkMeshes.values()) { gl.bindVertexArray(chunk.faces.vao); gl.drawArrays(gl.TRIANGLES, 0, chunk.faces.count); }
-    gl.disable(gl.POLYGON_OFFSET_FILL);
-    gl.uniform1f(u.lit, 0); gl.uniform1f(u.glow, 1.15);
-    for (const chunk of this.chunkMeshes.values()) { gl.bindVertexArray(chunk.lines.vao); gl.drawArrays(gl.LINES, 0, chunk.lines.count); }
+    if (underground === "x-ray") this.drawTerrainXray(focus);
+    else this.drawTerrain(cut, focus);
+    if (underground !== "off") this.drawGhosts(time);
 
     this.drawEntities(time);
     this.drawBlasts(now);
@@ -806,6 +887,31 @@ class Pane {
     this.postProcess();
     this.drawTags(viewProj, eye);
     this.drawLabel();
+  }
+
+  // The ground, solid: cut away around the focus if `cut` (a radius) isn't 0.
+  drawTerrain(cut, focus) {
+    const gl = this.gl, u = this.mesh.uniforms;
+    gl.uniform1f(u.terrain, 1); gl.uniform1f(u.cut, cut); gl.uniform3fv(u.focus, focus);
+    gl.polygonOffset(1, 1);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.uniform1f(u.lit, 1); gl.uniform1f(u.glow, 1.0);
+    for (const chunk of this.chunkMeshes.values()) { gl.bindVertexArray(chunk.faces.vao); gl.drawArrays(gl.TRIANGLES, 0, chunk.faces.count); }
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.uniform1f(u.lit, 0); gl.uniform1f(u.glow, 1.15);
+    for (const chunk of this.chunkMeshes.values()) { gl.bindVertexArray(chunk.lines.vao); gl.drawArrays(gl.LINES, 0, chunk.lines.count); }
+    gl.uniform1f(u.terrain, 0); gl.uniform1f(u.cut, 0);
+  }
+
+  // The ground as a hologram: its edges added up, nothing hidden, so every tunnel shows; brightest
+  // near the focus. Writes no depth, so whatever's inside it is drawn too.
+  drawTerrainXray(focus) {
+    const gl = this.gl, u = this.mesh.uniforms;
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false);
+    gl.uniform1f(u.lit, 0); gl.uniform1f(u.xray, 0.3); gl.uniform3fv(u.focus, focus);
+    for (const chunk of this.chunkMeshes.values()) { gl.bindVertexArray(chunk.lines.vao); gl.drawArrays(gl.LINES, 0, chunk.lines.count); }
+    gl.uniform1f(u.xray, 0);
+    gl.depthMask(true); gl.disable(gl.BLEND);
   }
 
   postProcess() {
@@ -862,18 +968,25 @@ class Pane {
         used.add(key);
       };
       const placed = [];
+      const f = this.frame, followed = this.followed();
+      const bars = (amounts, totals) => `<i>${amounts.map((a, i) =>
+        `<u class="${i ? "bloom" : ""}" style="width:${Math.round(Math.min(1, a / (totals[i] || 1)) * 100 / amounts.length)}%"></u>`).join("")}</i>`;
       for (const d of this.drones) {
-        const number = d.id.split(".").pop();
-        const fill = Math.round(Math.min(1, d.shards / CARRY) * 100);
+        const number = d.id.split(".").pop(), mark = d === followed ? "▸" : "";
         place("d:" + d.id, [d.s.p[0], d.s.p[1] + 0.45, d.s.p[2]],
-          `<b>${number}</b> ${TASKS[d.task] || d.task}<i><u style="width:${fill}%"></u></i>`,
+          `<b>${mark}${number}</b> ${TASKS[d.task] || d.task}${bars([d.cargo[0] + d.cargo[1]], [f.carry])}`,
           TEAM_COLORS[d.owner] || "#fff", "");
       }
-      for (const [owner, x, y, z, levels, bank, cost] of this.frame.towers) {
-        const fill = levels >= this.frame.goal ? 100 : Math.round((bank / cost) * 100);
-        place("t:" + owner, [x + 0.5, y + 2.4 + levels, z + 0.5],
-          `TOWER ${levels}/${this.frame.goal}<i><u style="width:${fill}%"></u></i>`,
-          TEAM_COLORS[owner] || "#fff", "tower");
+      for (const [owner, x, y, z, levels, bank, cost] of f.towers) {
+        const colony = f.colonies[owner];
+        let html;
+        if (colony && colony.goal === "grow")
+          html = `GROWING ${colony.drones}/${f.max_drones} DRONES<br><em>NEXT DRONE <span class="crystal">◆${bank[0]}/${f.drone_cost[0]}</span></em>` +
+            bars([bank[0]], [f.drone_cost[0]]);
+        else if (levels >= f.goal) html = `TOWER ${levels}/${f.goal}`;
+        else html = `TOWER ${levels}/${f.goal}<br><em>NEXT <span class="crystal">◆${bank[0]}/${cost[0]}</span> ` +
+          `<span class="bloom">✿${bank[1]}/${cost[1]}</span></em>` + bars(bank, cost);
+        place("t:" + owner, [x + 0.5, y + 2.4 + levels, z + 0.5], html, TEAM_COLORS[owner] || "#fff", "tower");
       }
       // Stack tags that would overlap: nearest the bottom stays, the rest rise above it.
       placed.sort((a, b) => b.y - a.y);
@@ -897,7 +1010,9 @@ class Pane {
       .every((p) => p.frame.certified[1] === f.certified[1]);
     const mark = agreed ? `<span class="ok">✓</span>` : `<span class="apart">≠</span>`;
     const title = f.name === "you" ? "YOUR REPLICA" : `${f.name.toUpperCase()} REPLICA`;
-    const html = `<b>${title}${f.isolated ? " · CUT OFF" : ""}</b>` +
+    const followed = this.followed();
+    const following = followed ? ` · FOLLOWING ${followed.id.split(".").pop()} ${TASKS[followed.task] || followed.task}` : "";
+    const html = `<b>${title}${f.isolated ? " · CUT OFF" : ""}${following}</b>` +
       `<span>CERTIFIED @${f.certified[0]} ${f.certified[1]} ${mark} · KEYFRAME @${f.keyframe} · ${f.changes} CHANGES · ${f.rollbacks} ROLLBACKS` +
       `${f.diverged.length ? ` · <b style="color:#ff3b3b">DIVERGED @${f.diverged.join(",")}</b>` : ""}</span>`;
     if (this.label.dataset.html !== html) { this.label.innerHTML = html; this.label.dataset.html = html; }
@@ -923,8 +1038,10 @@ function drawHud() {
   if (!f) return;
   const ship = f.ships.find((s) => s[0] === f.name);
   const teams = f.towers.map(([owner, , , , levels]) => {
-    const drones = f.colonies[owner] ? ` · ${f.colonies[owner]} DRONES` : "";
-    const carrying = owner === f.name && ship ? ` · CARRYING ${ship[5]}` : "";
+    const colony = f.colonies[owner];
+    const drones = colony ? ` · ${colony.drones}/${f.max_drones} DRONES · ${GOALS[colony.goal]}` : "";
+    const carrying = owner === f.name && ship
+      ? ` · CARRYING <span class="crystal">◆${ship[5][0]}</span> <span class="bloom">✿${ship[5][1]}</span>` : "";
     return `<span class="team" style="--c:${TEAM_COLORS[owner] || "#fff"}">${owner.toUpperCase()}` +
       `<s><u style="width:${(levels / f.goal) * 100}%"></u></s>${levels}/${f.goal}${drones}${carrying}</span>`;
   }).join("");

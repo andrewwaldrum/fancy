@@ -23,7 +23,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .effects import TOWER_GOAL, drones_of, tower_cost
+from .bots import CARRY, colony_goal
+from .effects import (
+    DRONE_COST,
+    MAX_DRONES,
+    RESOURCES,
+    TOWER_GOAL,
+    drones_of,
+    tower_cost,
+)
 from .fractal import Marks, surface_of_root
 from .honeycomb import Cell, cell_of_key, face_neighbours_of, root_of
 from .peer import Peer
@@ -131,6 +139,7 @@ def entity_frame(
     state = peer.ledger.state
     spec = peer.world.spec
     owners = sorted({d["owner"] for d in state["drones"].values()})
+    shards = lambda thing: [thing[r] for r in RESOURCES]  # noqa: E731
     return {
         "name": peer.name,
         "tick": peer.tick,
@@ -138,22 +147,29 @@ def entity_frame(
         "sea": spec.sea_level,
         "camera": camera_of(peer),
         "drones": [
-            [d, v["x"], v["y"], v["z"], v["owner"], v["shards"], v["task"]]
+            [d, v["x"], v["y"], v["z"], v["owner"], shards(v), v["task"]]
             for d, v in sorted(state["drones"].items())
         ],
         "ships": [
-            [s, v["x"], v["y"], v["z"], v["yaw"], v["shards"]]
+            [s, v["x"], v["y"], v["z"], v["yaw"], shards(v)]
             for s, v in sorted(state["ships"].items())
         ],
         "towers": [
-            [o, t["x"], t["y"], t["z"], t["levels"], t["bank"], tower_cost(t["levels"])]
+            [o, t["x"], t["y"], t["z"], t["levels"], shards(t)]
+            + [shards(tower_cost(t["levels"]))]
             for o, t in sorted(state["towers"].items())
         ],
         "goal": TOWER_GOAL,
+        "carry": CARRY,
+        "drone_cost": shards({r: DRONE_COST.get(r, 0) for r in RESOURCES}),
+        "max_drones": MAX_DRONES,
         "winner": state["winner"],
         "blasts": state["blasts"],
         "gathered": state["gathered"],
-        "colonies": {o: len(drones_of(state, o)) for o in owners},
+        "colonies": {
+            o: {"drones": len(drones_of(state, o)), "goal": colony_goal(state, o)}
+            for o in owners
+        },
         "pieces": len(state["cells"]),
         "changes": peer.ledger.change_count(),
         "rollbacks": peer.ledger.rollbacks,

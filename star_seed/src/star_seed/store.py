@@ -1,7 +1,8 @@
 """Store: one peer's game on disk, as its recipe, a keyframe, and the changes.
 
 Each peer has its own store, named by the hash of its recipe: what is
-always true about it (its name, its world, whether it flies a ship).
+always true about it (its name, its world, whether it flies a ship, and
+the rules its log was played under).
 
     <runs>/<recipe id>/recipe.json    the Recipe the id is the hash of
     <runs>/<recipe id>/keyframe.json  the state at the latest clock every
@@ -41,7 +42,7 @@ from conflux.hashing import json_hash
 from conflux.squash import Keyframe
 
 from .codec import change_line, change_of_line
-from .effects import apply_effect, empty_state
+from .effects import RULES_VERSION, apply_effect, empty_state
 from .ledger import Journal, Ledger
 from .world import World, WorldSpec, generate_world
 
@@ -65,11 +66,15 @@ class Recipe:
         name: The peer's name (its replica name, and its colony's).
         spec: Its world: the seed and size.
         flies_ship: It is a player with a ship; otherwise a drone colony.
+        rules: The rules' version (effects.RULES_VERSION): a log made
+            under other rules replays to another game, so it has its own
+            store.
     """
 
     name: str
     spec: WorldSpec
     flies_ship: bool
+    rules: int = RULES_VERSION
 
 
 def recipe_json(recipe: Recipe) -> dict:
@@ -77,7 +82,12 @@ def recipe_json(recipe: Recipe) -> dict:
 
 
 def recipe_of_json(data: dict) -> Recipe:
-    return Recipe(data["name"], WorldSpec(**data["spec"]), bool(data["flies_ship"]))
+    return Recipe(
+        data["name"],
+        WorldSpec(**data["spec"]),
+        bool(data["flies_ship"]),
+        int(data.get("rules", 1)),  # from before rules had versions
+    )
 
 
 def recipe_id(recipe: Recipe) -> str:

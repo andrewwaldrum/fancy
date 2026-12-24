@@ -15,7 +15,13 @@ import random
 from dataclasses import dataclass, field
 from typing import Any
 
-from .bots import Heading, choose_heading, decide_drone_effect, find_start_cube
+from .bots import (
+    Heading,
+    choose_heading,
+    decide_colony_effect,
+    decide_drone_effect,
+    find_start_cube,
+)
 from .controls import ship_effects
 from .effects import (
     drones_of,
@@ -99,7 +105,7 @@ def queue_input(peer: Peer, message: Message) -> None:
 
 def step_peer(peer: Peer) -> None:
     """One tick: the queued inputs as effects (read against the state as
-    it is now), then this peer's drones act."""
+    it is now), then this peer's drones act, then its tower."""
     peer.tick += 1
     for message in peer.inputs:
         state = peer.ledger.state
@@ -110,11 +116,15 @@ def step_peer(peer: Peer) -> None:
         return
     for drone in drones_of(peer.ledger.state, peer.name):
         heading = choose_heading(peer.rng, peer.headings.get(drone))
-        effect = decide_drone_effect(
-            peer.world, peer.ledger.state, drone, next_drone_name(peer), heading
-        )
+        effect = decide_drone_effect(peer.world, peer.ledger.state, drone, heading)
         if effect is None:
             heading = choose_heading(peer.rng, None)  # blocked: turn
         peer.headings[drone] = heading
         if effect is not None:
             peer.ledger.write(effect)
+    if not peer.flies_ship:
+        built = decide_colony_effect(
+            peer.ledger.state, peer.name, next_drone_name(peer)
+        )
+        if built is not None:
+            peer.ledger.write(built)

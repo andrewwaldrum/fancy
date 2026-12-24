@@ -38,7 +38,7 @@ ONE_OF_EACH = [
     spawn_effect("bot-1.0", "bot-1", (3.5, 4.5, 5.5)),
     move_effect("bot-1.0", (38.875, 8.078125, 39.65625), "home"),
     strike_effect("bot-1.0", "O2:153,31,135", "mine"),
-    build_effect("bot-1.0", "bot-1.1", (1.0, 2.0, 3.0)),
+    build_effect("bot-1", "bot-1.1"),
     deposit_effect("you"),
     launch_effect("you", (10.5, 20.5, 30.5), 225),
     fly_effect("you", (-0.015625, 0.0, 63.984375), 0),

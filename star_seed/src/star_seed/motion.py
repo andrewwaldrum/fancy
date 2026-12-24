@@ -9,7 +9,8 @@ they're broken to), inside the world, and out of every tower.
 
 A step slides: it's taken an axis at a time, the horizontal ones first,
 and an axis that's blocked is dropped, so a body glides along walls. A
-blocked horizontal step tries a STEP_UP first, so bodies climb ledges.
+blocked horizontal step tries a STEP_UP first, so bodies climb ledges:
+once a step, so a step is never longer than its delta and one STEP_UP.
 
 Positions are rounded to 1/QUANTUM of a cube (an exact binary fraction),
 so the effects that carry them are short and replay exactly.
@@ -98,6 +99,7 @@ def slide(
     """Where a step of `delta` from `here` ends (see above). If sliding
     gets nowhere but the whole step is free, the whole step."""
     point = quantize(here)
+    climbed = False
     for axis in (0, 2, 1):
         if not delta[axis]:
             continue
@@ -106,13 +108,13 @@ def slide(
         moved = quantize(tuple(trial))  # type: ignore[arg-type]
         if is_free(world, state, moved, radius, top):
             point = moved
-        elif axis != 1:
+        elif axis != 1 and not climbed:
             raised = quantize((point[0], point[1] + STEP_UP, point[2]))
             lifted = quantize((moved[0], moved[1] + STEP_UP, moved[2]))
             if is_free(world, state, raised, radius, top) and is_free(
                 world, state, lifted, radius, top
             ):
-                point = lifted
+                point, climbed = lifted, True
     if point == quantize(here):
         direct = quantize(tuple(h + d for h, d in zip(here, delta)))  # type: ignore[arg-type]
         if is_free(world, state, direct, radius, top):
