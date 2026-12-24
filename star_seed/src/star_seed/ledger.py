@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import bisect
 import copy
-import json
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -34,6 +33,8 @@ from conflux.change import Change, Hash
 from conflux.hashing import json_hash
 from conflux.squash import Keyframe
 from conflux.versioned import Versioned
+
+from .codec import decode_effect, encode_effect
 
 State = Any
 Effect = Any
@@ -50,14 +51,6 @@ CHECKPOINT_EVERY = 256
 """Applied changes between kept copies of the state."""
 MARKS_KEPT = 4
 """Keyframes kept (with their states) until one is agreed."""
-
-
-def encode_effect(effect: Effect) -> bytes:
-    return json.dumps(effect, separators=(",", ":")).encode()
-
-
-def decode_effect(payload: bytes) -> Effect:
-    return json.loads(payload)
 
 
 class Ledger:

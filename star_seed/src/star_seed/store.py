@@ -1,10 +1,19 @@
-"""Store: a peer's game on disk, as the seed, a keyframe, and the changes.
+"""Store: one peer's game on disk, as its recipe, a keyframe, and the changes.
 
-    <store>/world.json      the WorldSpec: the seed and the world's size
-    <store>/keyframe.json   the state at the agreed keyframe, if the peers
-                            have agreed on one: {"clock", "state"}
-    <store>/changes.jsonl   every change this peer holds after it, one per
-                            line, in the order it arrived (conflux's JSON)
+Each peer has its own store, named by the hash of its recipe: what is
+always true about it (its name, its world, whether it flies a ship).
+
+    <runs>/<recipe id>/recipe.json    the Recipe the id is the hash of
+    <runs>/<recipe id>/keyframe.json  the state at the latest clock every
+                                      peer agreed on: {"clock", "state"}
+    <runs>/<recipe id>/changes.txt    the changes after it, one line each
+                                      (codec.py), in the order they arrived
+    <runs>/<recipe id>/lock           held while a process runs the peer
+
+The same peer always finds the same store, and two different peers never
+share one. A second process for the same peer finds the store locked and
+stops before touching it (`lock_store`); the lock goes when its process
+does, even if it crashes.
 
 The world is generated from the spec, and the state is the keyframe (or
 the empty state) with the changes replayed. The same spec, keyframe and
@@ -20,48 +29,110 @@ keyframe and changes it already holds, which are ignored.
 
 from __future__ import annotations
 
+import fcntl
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
+from typing import IO
 
-from conflux.change import Change, change_from_json, change_to_json
+from conflux.change import Change
+from conflux.hashing import json_hash
 from conflux.squash import Keyframe
 
+from .codec import change_line, change_of_line
 from .effects import apply_effect, empty_state
 from .ledger import Journal, Ledger
 from .world import World, WorldSpec, generate_world
 
-SPEC_FILE = "world.json"
-CHANGES_FILE = "changes.jsonl"
+RECIPE_FILE = "recipe.json"
+CHANGES_FILE = "changes.txt"
 KEYFRAME_FILE = "keyframe.json"
+LOCK_FILE = "lock"
+RECIPE_ID_LENGTH = 16
+"""Hex digits of the recipe's hash in its store's name."""
 
 
 class StoreError(ValueError):
-    """A store is missing, malformed, or for another world."""
+    """A store is missing, malformed, in use, or for another peer."""
 
 
-def read_spec(store: Path) -> WorldSpec | None:
-    path = store / SPEC_FILE
-    if not path.is_file():
-        return None
-    return WorldSpec(**json.loads(path.read_text()))
+@dataclass(frozen=True)
+class Recipe:
+    """What is always true about a peer. Its hash names the peer's store.
+
+    Attributes:
+        name: The peer's name (its replica name, and its colony's).
+        spec: Its world: the seed and size.
+        flies_ship: It is a player with a ship; otherwise a drone colony.
+    """
+
+    name: str
+    spec: WorldSpec
+    flies_ship: bool
 
 
-def open_store(store: Path, spec: WorldSpec) -> WorldSpec:
-    """Makes a store for `spec`, or checks an existing one is for it.
+def recipe_json(recipe: Recipe) -> dict:
+    return asdict(recipe)
+
+
+def recipe_of_json(data: dict) -> Recipe:
+    return Recipe(data["name"], WorldSpec(**data["spec"]), bool(data["flies_ship"]))
+
+
+def recipe_id(recipe: Recipe) -> str:
+    return json_hash(recipe_json(recipe))[:RECIPE_ID_LENGTH]
+
+
+def store_of(runs: Path, recipe: Recipe) -> Path:
+    """Where a peer's store is: the same path for the same recipe, always."""
+    return runs / recipe_id(recipe)
+
+
+def read_recipe(store: Path) -> Recipe | None:
+    """The store's recipe, or None if it isn't a store.
 
     Raises:
-        StoreError: If the store holds another world.
+        StoreError: If the recipe is malformed.
     """
-    found = read_spec(store)
+    path = store / RECIPE_FILE
+    if not path.is_file():
+        return None
+    try:
+        return recipe_of_json(json.loads(path.read_text()))
+    except (ValueError, KeyError, TypeError) as error:
+        raise StoreError(f"{path}: {error}") from None
+
+
+def open_store(store: Path, recipe: Recipe) -> None:
+    """Makes a store for `recipe`, or checks an existing one is its own.
+
+    Raises:
+        StoreError: If the store holds another peer.
+    """
+    found = read_recipe(store)
     if found is None:
         store.mkdir(parents=True, exist_ok=True)
-        (store / SPEC_FILE).write_text(json.dumps(asdict(spec), indent=2) + "\n")
-        return spec
-    if found != spec:
-        raise StoreError(f"{store} holds another world: {found}")
-    return found
+        text = json.dumps(recipe_json(recipe), indent=2) + "\n"
+        (store / RECIPE_FILE).write_text(text)
+    elif found != recipe:
+        raise StoreError(f"{store} holds another peer: {found}")
+
+
+def lock_store(store: Path) -> IO:
+    """Takes the store for this process. Keep the returned file open while
+    the peer runs; closing it (or exiting) lets the store go.
+
+    Raises:
+        StoreError: If another process holds it.
+    """
+    handle = (store / LOCK_FILE).open("a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        raise StoreError(f"{store} is in use by another process") from None
+    return handle
 
 
 def read_changes(store: Path) -> list[Change]:
@@ -69,17 +140,9 @@ def read_changes(store: Path) -> list[Change]:
     if not path.is_file():
         return []
     try:
-        return [
-            change_from_json(json.loads(line))
-            for line in path.read_text().splitlines()
-            if line.strip()
-        ]
-    except (ValueError, KeyError) as error:
+        return [change_of_line(line) for line in path.read_text().splitlines() if line]
+    except ValueError as error:
         raise StoreError(f"{path}: {error}") from None
-
-
-def change_line(change: Change) -> str:
-    return json.dumps(change_to_json(change), separators=(",", ":")) + "\n"
 
 
 def journal_to(store: Path) -> Journal:
@@ -88,7 +151,7 @@ def journal_to(store: Path) -> Journal:
 
     def write_change(change: Change) -> None:
         with (store / CHANGES_FILE).open("a") as out:
-            out.write(change_line(change))
+            out.write(change_line(change) + "\n")
 
     return write_change
 
@@ -123,7 +186,8 @@ def compact_store(store: Path, ledger: Ledger) -> None:
         return
     base = {"clock": ledger.base.clock, "state": ledger.base.state}
     replace_file(store / KEYFRAME_FILE, json.dumps(base, separators=(",", ":")))
-    replace_file(store / CHANGES_FILE, "".join(map(change_line, ledger.arrivals)))
+    lines = "".join(change_line(change) + "\n" for change in ledger.arrivals)
+    replace_file(store / CHANGES_FILE, lines)
 
 
 def load_store(store: Path, ledger: Ledger) -> None:
@@ -147,16 +211,33 @@ def make_ledger(world: World, replica: str, journal: Journal | None = None) -> L
     )
 
 
+def stores_by_world(stores: list[Path]) -> dict[WorldSpec, list[Path]]:
+    """Stores grouped by the world they're for, so `replay runs/*` replays
+    each world on its own.
+
+    Raises:
+        StoreError: If a path isn't a store.
+    """
+    groups: dict[WorldSpec, list[Path]] = {}
+    for store in stores:
+        recipe = read_recipe(store)
+        if recipe is None:
+            raise StoreError(f"not a store: {store}")
+        groups.setdefault(recipe.spec, []).append(store)
+    return groups
+
+
 def replay_stores(stores: list[Path]) -> tuple[World, Ledger]:
     """The world and every change in the stores, replayed.
 
     Raises:
-        StoreError: If a store is missing, or they're for different worlds.
+        StoreError: If a path isn't a store, or they're for different worlds.
     """
-    specs = {read_spec(s) for s in stores}
-    if None in specs or len(specs) != 1:
+    groups = stores_by_world(stores)
+    if len(groups) != 1:
         raise StoreError(f"not stores of one world: {[str(s) for s in stores]}")
-    world = generate_world(specs.pop())
+    [spec] = groups
+    world = generate_world(spec)
     ledger = make_ledger(world, "replay")
     keyframes = [k for k in map(read_keyframe, stores) if k is not None]
     if keyframes:

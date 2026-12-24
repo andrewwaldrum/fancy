@@ -129,7 +129,7 @@ def fly_effect(ship: ShipName, point: Position, yaw: int) -> Effect:
 
 
 def blast_effect(ship: ShipName, point: Position, tick: int) -> Effect:
-    return ["blast", ship, *(round(c, 2) for c in point), tick]
+    return ["blast", ship, *quantize(point), tick]
 
 
 # ===================================================================

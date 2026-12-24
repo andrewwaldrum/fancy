@@ -39,8 +39,16 @@ from .net import (
 )
 from .peer import Peer, make_peer, queue_input, start_peer, step_peer
 from .render import Surfaces, chunks_json, entity_frame, refresh_surfaces
-from .store import compact_store, journal_to, load_store, open_store
-from .world import WorldSpec, generate_world
+from .store import (
+    Recipe,
+    compact_store,
+    journal_to,
+    load_store,
+    lock_store,
+    open_store,
+    store_of,
+)
+from .world import generate_world
 
 PAGE = Path(__file__).parent / "web" / "index.html"
 TICKS_PER_SECOND = 10
@@ -240,18 +248,19 @@ def catch_up(peer: Peer, remotes: list[Remote]) -> None:
 
 
 def run_peer(
-    name: str,
-    port: int,
-    others: list[tuple[str, str]],
-    spec: WorldSpec,
-    store: Path,
-    flies_ship: bool,
+    recipe: Recipe, port: int, others: list[tuple[str, str]], runs: Path
 ) -> None:
     """Runs one peer until interrupted. `others` are (name, url) pairs.
-    Resumes from the store if it holds this world."""
-    spec = open_store(store, spec)
-    world = generate_world(spec)
-    peer = make_peer(name, world, flies_ship)
+    Resumes from its store under `runs`, which it holds while it runs.
+
+    Raises:
+        StoreError: If another process is running this peer.
+    """
+    name, store = recipe.name, store_of(runs, recipe)
+    open_store(store, recipe)
+    held = lock_store(store)  # noqa: F841 - held until this process ends
+    world = generate_world(recipe.spec)
+    peer = make_peer(name, world, recipe.flies_ship)
     load_store(store, peer.ledger)  # already in the store: not journaled again
     peer.ledger.journal = journal_to(store)
     remotes = [Remote(other, fetch_over_http(url)) for other, url in others]
@@ -267,7 +276,8 @@ def run_peer(
     for loop in (game.tick_forever, game.sync_forever):
         threading.Thread(target=loop, daemon=True).start()
     server = PeerServer(("127.0.0.1", port), game)
-    print(f"{name}: http://127.0.0.1:{port}  ({peer.ledger.change_count()} changes)")
+    held_changes = peer.ledger.change_count()
+    print(f"{name}: http://127.0.0.1:{port}  store {store}  ({held_changes} changes)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

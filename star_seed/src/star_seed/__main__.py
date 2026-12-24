@@ -4,7 +4,7 @@ python -m star_seed play                 three peer processes; open the page
 python -m star_seed play --seed 3        another world (its own store)
 python -m star_seed peer NAME --port P --peer NAME=URL ...   one peer
 python -m star_seed headless --ticks 600 the peers in one process, no view
-python -m star_seed replay runs/seed-7/* a stored game's final state
+python -m star_seed replay runs/*        each stored world's final state
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .effects import TOWER_GOAL, drones_of
 from .session import COLONIES, YOU, certified_digest, start_session, step_session
-from .store import StoreError, replay_stores
+from .store import Recipe, StoreError, replay_stores, store_of, stores_by_world
 from .world import WorldSpec
 
 FIRST_PORT = 8090
@@ -26,8 +26,8 @@ RUNS = Path("runs")
 REPORT_EVERY = 100
 
 
-def store_of(seed: int, name: str) -> Path:
-    return RUNS / f"seed-{seed}" / name
+def recipe_of(seed: int, name: str) -> Recipe:
+    return Recipe(name, WorldSpec(seed), flies_ship=name == YOU)
 
 
 def play(seed: int) -> None:
@@ -38,12 +38,13 @@ def play(seed: int) -> None:
     for i, name in enumerate(names):
         argv = [sys.executable, "-m", "star_seed", "peer", name]
         argv += ["--port", str(FIRST_PORT + i), "--seed", str(seed)]
-        argv += ["--store", str(store_of(seed, name))]
         for other in names:
             if other != name:
                 argv += ["--peer", f"{other}={urls[other]}"]
         children.append(subprocess.Popen(argv))
     print(f"star_seed: open {urls[YOU]}  (seed {seed}; Ctrl-C stops all three)")
+    for name in names:
+        print(f"  {name}: {store_of(RUNS, recipe_of(seed, name))}")
     try:
         while all(c.poll() is None for c in children):
             time.sleep(0.5)
@@ -60,10 +61,11 @@ def run_one_peer(args) -> None:
     from .process import run_peer
 
     others = [tuple(p.split("=", 1)) for p in args.peer]
-    store = args.store or store_of(args.seed, args.name)
-    run_peer(
-        args.name, args.port, others, WorldSpec(args.seed), store, args.name == YOU
-    )
+    try:
+        run_peer(recipe_of(args.seed, args.name), args.port, others, RUNS)
+    except StoreError as error:
+        print(f"star_seed: {error}", file=sys.stderr)
+        sys.exit(1)
 
 
 def report_line(session) -> str:
@@ -98,11 +100,18 @@ def run_headless(seed: int, ticks: int) -> None:
 
 
 def run_replay(stores: list[Path]) -> int:
+    """Each world's final state, from the stores given (any worlds)."""
     try:
-        world, ledger = replay_stores(stores)
+        groups = stores_by_world(stores)
+        for group in groups.values():
+            print_replay(*replay_stores(group))
     except StoreError as error:
         print(f"star_seed: {error}", file=sys.stderr)
         return 1
+    return 0
+
+
+def print_replay(world, ledger) -> None:
     state = ledger.state
     print(
         f"seed {world.spec.seed}: keyframe @{ledger.base_clock}, "
@@ -111,7 +120,6 @@ def run_replay(stores: list[Path]) -> int:
     print(f"pieces marked: {len(state['cells'])}  drones: {len(state['drones'])}")
     print(f"gathered: {state['gathered']}")
     print(f"final state: {ledger.digest()}")
-    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -125,7 +133,6 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("name")
     sub.add_argument("--port", type=int, required=True)
     sub.add_argument("--seed", type=int, default=7)
-    sub.add_argument("--store", type=Path, help="default: runs/seed-N/NAME")
     sub.add_argument("--peer", action="append", default=[], help="NAME=URL")
     sub = actions.add_parser("headless", help="all peers in one process, no view")
     sub.add_argument("--ticks", type=int, default=600)

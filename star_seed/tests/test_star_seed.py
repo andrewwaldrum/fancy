@@ -67,11 +67,16 @@ from star_seed.session import (
     step_session,
 )
 from star_seed.store import (
+    Recipe,
     StoreError,
     journal_to,
+    lock_store,
     open_store,
     read_changes,
+    read_recipe,
     replay_stores,
+    store_of,
+    stores_by_world,
 )
 from star_seed.world import (
     AIR,
@@ -382,7 +387,7 @@ def test_stores_replay_to_one_state_in_any_order(tmp_path, world):
     you, bot = make_two_peers(world)
     stores = [tmp_path / "you", tmp_path / "bot-1"]
     for store, peer in zip(stores, (you, bot)):
-        open_store(store, SMALL)
+        open_store(store, Recipe(peer.name, SMALL, peer.flies_ship))
         journal = journal_to(store)
         for change in peer.ledger.arrivals:
             journal(change)
@@ -397,11 +402,48 @@ def test_stores_replay_to_one_state_in_any_order(tmp_path, world):
     assert forward.digest() == backward.digest() == you.ledger.digest()
 
 
-def test_a_store_keeps_to_its_world(tmp_path):
-    open_store(tmp_path, SMALL)
-    assert open_store(tmp_path, SMALL) == SMALL
+def test_a_store_keeps_to_its_peer(tmp_path):
+    recipe = Recipe("bot-1", SMALL, False)
+    open_store(tmp_path, recipe)
+    open_store(tmp_path, recipe)
+    assert read_recipe(tmp_path) == recipe
+    for other in [
+        Recipe("bot-2", SMALL, False),
+        Recipe("bot-1", WorldSpec(8), False),
+        Recipe("bot-1", SMALL, True),
+    ]:
+        with pytest.raises(StoreError):
+            open_store(tmp_path, other)
+
+
+def test_each_recipe_has_its_own_store_path(tmp_path):
+    recipes = [
+        Recipe(name, WorldSpec(seed), ship)
+        for name in ["you", "bot-1"]
+        for seed in [7, 8]
+        for ship in [False, True]
+    ]
+    paths = {store_of(tmp_path, r) for r in recipes}
+    assert len(paths) == len(recipes)
+    assert store_of(tmp_path, recipes[0]) == store_of(tmp_path, recipes[0])
+    assert all(p.parent == tmp_path for p in paths)
+
+
+def test_a_store_is_held_by_one_process_at_a_time(tmp_path):
+    held = lock_store(tmp_path)
     with pytest.raises(StoreError):
-        open_store(tmp_path, WorldSpec(8))
+        lock_store(tmp_path)
+    held.close()
+    lock_store(tmp_path).close()
+
+
+def test_replay_groups_stores_by_world(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    open_store(a, Recipe("you", SMALL, True))
+    open_store(b, Recipe("you", WorldSpec(8), True))
+    assert stores_by_world([a, b]) == {SMALL: [a], WorldSpec(8): [b]}
+    with pytest.raises(StoreError):
+        stores_by_world([tmp_path / "nothing"])
 
 
 # ===================================================================

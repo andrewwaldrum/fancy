@@ -7,8 +7,9 @@ between peer processes as a conflux Versioned log of effects.
     fractal    marks on cells ("split", "gone"): breaking, and surfaces
     motion     bodies moving freely between the cells, and what they bump
     effects    the log's entries, and the rules (towers, the goal)
+    codec      each effect kind as an opcode: compact payloads, one line a change
     ledger     a Versioned of effects, read incrementally, with rollback
-    store      a peer's seed, keyframe and changes on disk; replaying them
+    store      a peer's store, named by its recipe's hash: keyframe and changes
     bots       what a drone does next (mine, dig, build, carry home)
     peer       one headless game instance: a replica, its drones, inputs
     net        cursor sync between replicas, certified digests, and the

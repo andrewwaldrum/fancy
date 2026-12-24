@@ -4,7 +4,7 @@ Each peer keeps its changes in the order they arrived (`Ledger.arrivals`).
 Another peer asks for everything after a cursor and gets a batch:
 
     {"epoch": "<id of this run>", "clock": <latest clock held>,
-     "changes": [<conflux change JSON>, ...], "next": <the new cursor>,
+     "changes": [<a change as a line (codec.py)>, ...], "next": <the new cursor>,
      "more": <whether there are more>, "marks": [[clock, digest], ...],
      "base": {"clock": ..., "state": ...}   (only for a cursor before
                                              what's still held)}
@@ -44,11 +44,11 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
-from conflux.change import change_from_json, change_to_json
 from conflux.hashing import Hash
 from conflux.horizon import agreed_clock, diverged_clocks, horizon_of, snap_to
 from conflux.squash import Keyframe
 
+from .codec import change_line, change_of_line
 from .ledger import Ledger
 
 Batch = dict[str, Any]
@@ -95,7 +95,7 @@ def batch_since(ledger: Ledger, epoch: str, cursor: int) -> Batch:
     batch = {
         "epoch": epoch,
         "clock": ledger.latest_clock(),
-        "changes": [change_to_json(c) for c in changes],
+        "changes": [change_line(c) for c in changes],
         "next": start + len(changes),
         "more": start + len(changes) < ledger.arrival_count(),
         "marks": sorted([clock, digest] for clock, digest in ledger.marks.items()),
@@ -112,7 +112,7 @@ def take_batch(ledger: Ledger, remote: Remote, batch: Batch) -> int:
     if base is not None and base["clock"] > ledger.base_clock:
         ledger.rebase(Keyframe(base["clock"], base["state"]))
     remote.marks = {clock: digest for clock, digest in batch.get("marks", [])}
-    new = ledger.merge(change_from_json(c) for c in batch["changes"])
+    new = ledger.merge(change_of_line(line) for line in batch["changes"])
     remote.cursor = batch["next"]
     if not batch["more"]:
         remote.clock = batch["clock"]

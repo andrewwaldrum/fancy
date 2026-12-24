@@ -30,6 +30,7 @@ from star_seed.session import (
     sync_session,
 )
 from star_seed.store import (
+    Recipe,
     CHANGES_FILE,
     compact_store,
     journal_to,
@@ -263,7 +264,7 @@ def test_a_peer_cut_off_holds_everyone_back():
 def test_a_compacted_store_loads_the_same_game(played, tmp_path):
     session, _ = played
     ledger = session.peers["bot-2"].ledger
-    open_store(tmp_path, SMALL)
+    open_store(tmp_path, Recipe("x", SMALL, False))
     compact_store(tmp_path, ledger)
     assert read_keyframe(tmp_path).clock == ledger.base_clock
     assert len(read_changes(tmp_path)) == len(ledger.arrivals)
@@ -277,7 +278,7 @@ def test_replay_starts_from_the_newest_keyframe(played, tmp_path):
     stores = []
     for name, peer in session.peers.items():
         store = tmp_path / name
-        open_store(store, SMALL)
+        open_store(store, Recipe(name, SMALL, name == YOU))
         compact_store(store, peer.ledger)
         stores.append(store)
     world, ledger = replay_stores(stores)
@@ -288,7 +289,7 @@ def test_replay_starts_from_the_newest_keyframe(played, tmp_path):
 def test_the_journal_follows_a_compacted_file(played, tmp_path):
     session, _ = played
     ledger = session.peers[YOU].ledger
-    open_store(tmp_path, SMALL)
+    open_store(tmp_path, Recipe("x", SMALL, False))
     journal = journal_to(tmp_path)
     journal(ledger.arrivals[0])
     compact_store(tmp_path, ledger)
@@ -298,7 +299,7 @@ def test_the_journal_follows_a_compacted_file(played, tmp_path):
 
 
 def test_a_store_without_a_keyframe_loads_as_before(tmp_path):
-    open_store(tmp_path, SMALL)
+    open_store(tmp_path, Recipe("x", SMALL, False))
     assert read_keyframe(tmp_path) is None
     ledger = make_ledger(start_session(SMALL).world, "x")
     load_store(tmp_path, ledger)

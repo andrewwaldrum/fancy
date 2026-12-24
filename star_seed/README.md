@@ -12,7 +12,7 @@ the sky over a far ridge: warm toward it, starry and cool away from it.
 scripts/star_seed play                 # three peer processes; open http://127.0.0.1:8090
 scripts/star_seed play --seed 3        # another world
 scripts/star_seed headless --ticks 600 # the same peers in one process, no view
-scripts/star_seed replay runs/seed-7/* # a stored game's final state
+scripts/star_seed replay runs/*        # each stored world's final state
 pytest tests                           # (conftest finds conflux beside it)
 ```
 
@@ -36,7 +36,7 @@ scanlines, resolution. They're kept in the browser's local storage.
   │ peer you :8090 │  │ peer bot-1     │  │ peer bot-2     │
   │ ship inputs    │  │ its drones     │  │ its drones     │  process.py
   │ Ledger         │◄─►  Ledger        │◄─►  Ledger        │  net.py
-  │ runs/.../you   │  │ runs/.../bot-1 │  │ runs/.../bot-2 │  store.py
+  │ runs/<recipe>  │  │ runs/<recipe>  │  │ runs/<recipe>  │  store.py
   └────────────────┘  └────────────────┘  └────────────────┘
         GET /sync?since=N  (each pulls from the others)
 ```
@@ -69,13 +69,27 @@ scanlines, resolution. They're kept in the browser's local storage.
   each dearer than the last. Your blasts gather crystal too, half as
   well as striking it piece by piece. Rock crumbles after one split, so
   drones tunnel at a fair pace.
-- **A keyframe and the changes after it are stored.** A peer's store is
-  its `world.json` (the seed and size), `keyframe.json` (the state at the
-  latest clock every peer agreed on), and `changes.jsonl` (the changes
-  after it). The terrain is regenerated; the marks (`"split"`/`"gone"`
-  per cell) come from the keyframe and the changes replayed. `replay`
-  merges stores in any order, from the newest keyframe among them, and
-  gets the same final state hash.
+- **Each peer has its own store, named by its recipe.** A `Recipe` is
+  what's always true about a peer: its name, its world (seed and size),
+  and whether it flies a ship. Its hash is the store's path, `runs/<id>`,
+  so the same peer always finds its store and no two peers share one. A
+  running peer holds its store's lock, so a second copy of the same peer
+  stops before touching it; the lock goes when the process does, even
+  in a crash.
+- **A keyframe and the changes after it are stored.** A store holds
+  `recipe.json`, `keyframe.json` (the state at the latest clock every
+  peer agreed on), and `changes.txt` (the changes after it). The terrain
+  is regenerated; the marks (`"split"`/`"gone"` per cell) come from the
+  keyframe and the changes replayed. `replay runs/*` groups stores by
+  world and replays each, from the newest keyframe among them, to the
+  same final state hash whatever the order.
+- **Changes are compact lines** (`codec.py`). The effect kinds are known,
+  so each has an opcode: a letter and a type per field. Positions are
+  whole sixty-fourths (they're on that grid), tasks one letter. A change
+  is `<clock> <replica> <payload>`, in stores and sync batches alike:
+  `8401 bot-1 m bot-1.5 2488 517 2538 h` is a drone heading home. About
+  35 bytes a change, a third of the JSON it replaced; older JSON stores
+  still load.
 
 ### Drawing it
 
