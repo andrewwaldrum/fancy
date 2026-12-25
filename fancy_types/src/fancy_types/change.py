@@ -13,7 +13,7 @@ from functools import reduce
 from hashlib import sha256
 from typing import Any, TypeVar
 
-from conflux.hashing import Hash
+from fancy_types.hashing import Hash
 
 State = TypeVar("State")
 Edit = TypeVar("Edit")

@@ -3,7 +3,7 @@
     .pp/pedigree.jsonl            one line per definition: its name,
                                   pedigree, content hash, and pins
     .pp/domains.jsonl             every thing's own version, one domain
-                                  per line (as conflux.domains writes them);
+                                  per line (as fancy_types.domains writes them);
                                   files are relative to the folder holding
                                   .pp, so it reads the same from anywhere
     .pp/events/<ab>/<hash>.jsonl  what happened to a pedigree: one event
@@ -34,10 +34,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from conflux import domains as dom
-from conflux.dependent import Dependent, Spec
-from conflux.hashing import Hash
-from conflux.lists import as_list
+from fancy_types import domains as dom
+from fancy_types.dependent import Dependent, Spec
+from fancy_types.hashing import Hash
+from fancy_types.lists import as_list
 from conflux.source_control import SourceControlError, find_source_control
 
 from .state import Pedigree, empty

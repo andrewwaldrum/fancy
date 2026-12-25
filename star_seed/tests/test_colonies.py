@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from conflux.change import Change
+from fancy_types.change import Change
 from star_seed.bots import (
     CARRY,
     GROW,

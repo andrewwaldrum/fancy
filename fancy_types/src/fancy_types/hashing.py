@@ -1,5 +1,5 @@
 """Hashing: the one byte encoding of a JSON value, and the hashes taken of
-content. Every id in conflux is a hashed hex digest."""
+content. Every id is a hashed hex digest."""
 
 from __future__ import annotations
 

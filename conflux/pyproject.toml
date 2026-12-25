@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "conflux"
-description = "Conflict-free data types: values that replicas edit apart and merge."
+description = "cit, a version control system whose merges never conflict, and pedigree; built on fancy_types."
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["fancy-types"]
 dynamic = ["version"]
 
 [project.scripts]
@@ -25,7 +25,7 @@ version = { attr = "conflux.__version__" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "../fancy_types/src"]
 
 [tool.black]
 line-length = 88

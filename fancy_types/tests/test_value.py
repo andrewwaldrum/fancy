@@ -4,8 +4,8 @@ it holds."""
 import random
 import unittest
 
-from conflux import Value
-from conflux.value import apply_edit
+from fancy_types import Value
+from fancy_types.value import apply_edit
 from helpers import pull, replicas, sync, sync_all
 
 

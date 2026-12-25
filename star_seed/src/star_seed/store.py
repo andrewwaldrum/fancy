@@ -37,9 +37,9 @@ from functools import partial
 from pathlib import Path
 from typing import IO
 
-from conflux.change import Change
-from conflux.hashing import json_hash
-from conflux.squash import Keyframe
+from fancy_types.change import Change
+from fancy_types.hashing import json_hash
+from fancy_types.squash import Keyframe
 
 from .codec import change_line, change_of_line
 from .effects import RULES_VERSION, apply_effect, empty_state

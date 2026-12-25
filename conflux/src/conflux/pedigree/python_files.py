@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath
 
-from conflux.lists import as_list
+from fancy_types.lists import as_list
 from conflux.source_control import SourceControlError, find_source_control, is_under
 
 SKIPPED_DIRS = frozenset({"__pycache__", "build", "dist", "node_modules"})

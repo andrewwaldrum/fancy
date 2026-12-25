@@ -7,18 +7,18 @@ import time
 import unittest
 from hashlib import sha256
 
-from conflux import Value, Versioned
-from conflux.change import Change, change_from_json, change_to_json
-from conflux.hashing import json_hash
-from conflux.horizon import agreed_clock, diverged_clocks, horizon_of, snap_to
-from conflux.squash import (
+from fancy_types import Value, Versioned
+from fancy_types.change import Change, change_from_json, change_to_json
+from fancy_types.hashing import json_hash
+from fancy_types.horizon import agreed_clock, diverged_clocks, horizon_of, snap_to
+from fancy_types.squash import (
     SQUASH_REPLICA,
     Keyframe,
     combine_with,
     covered_by,
     drop_redundant,
 )
-from conflux.value import replace_whole
+from fancy_types.value import replace_whole
 from helpers import merge_dict, sync
 
 combine = combine_with(replace_whole)

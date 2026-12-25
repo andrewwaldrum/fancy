@@ -7,7 +7,7 @@ every 48 shards, up to 4. Then it rises: the drones gather crystal and
 bloom, which grows only in the land's top layer, and every level of the
 tower takes both. You fly a ship, blast the land for both, and raise
 yours. The first tower to 12 levels wins. Each player is its own process; their replicas sync over HTTP as a
-conflux `Versioned` log, and the browser draws each one in synthwave
+fancy_types `Versioned` log, and the browser draws each one in synthwave
 neon: dark faces, glowing edges, a grid sea and a striped sun, fixed in
 the sky over a far ridge: warm toward it, starry and cool away from it.
 
@@ -16,7 +16,7 @@ scripts/star_seed play                 # three peer processes; open http://127.0
 scripts/star_seed play --seed 3        # another world
 scripts/star_seed headless --ticks 600 # the same peers in one process, no view
 scripts/star_seed replay runs/*        # each stored world's final state
-pytest tests                           # (conftest finds conflux beside it)
+pytest tests                           # (conftest finds fancy_types beside it)
 ```
 
 Controls: **W/S** fly, **A/D** turn, **R/F** up and down, **space** blasts
@@ -147,7 +147,7 @@ follows, so every tunnel shows.
   digest at the latest multiple of 40 below that, and all panes at the
   same point match (✓). Press P and yours stalls; restore it and it
   catches up.
-- **Peers forget the history they all agree on** (conflux's `horizon.py`
+- **Peers forget the history they all agree on** (fancy_types' `horizon.py`
   explains why it's safe). Every 400 clocks below its certified clock, a
   peer marks a keyframe: the state there and its digest. Marks ride on
   every `/sync` batch. The latest clock every peer has marked with the same
@@ -159,7 +159,7 @@ follows, so every tunnel shows.
   it's never agreed, and the frame reports it (`diverged`). Peers hold a
   few hundred changes instead of the whole game.
 
-The game composes conflux's `Versioned`, `Change`, `Keyframe` and horizon
+The game composes fancy_types' `Versioned`, `Change`, `Keyframe` and horizon
 functions, and supplies its own `apply`.
 
 ## Next steps

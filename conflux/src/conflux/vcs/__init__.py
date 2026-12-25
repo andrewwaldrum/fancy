@@ -3,7 +3,7 @@
 The repository stores three things and the relationship between them:
 
     instance  A snapshot of files, named by the hash of its content alone.
-    change    One edit to the files: a `conflux.change.Change` whose payload
+    change    One edit to the files: a `fancy_types.change.Change` whose payload
               edits lines (see files.py), so concurrent edits merge.
     commit    An instance and the history that makes it: parents plus the
               changes the commit adds. Replaying the history, in the

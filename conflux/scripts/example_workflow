@@ -26,7 +26,7 @@ function pedigree()
 function unit_tests()
 {
     # The plugin and the tests both import the code being tested.
-    PYTHONPATH=conflux/src "$EZ_PYTHON" -m pytest -q -p conflux.pedigree.pytest_plugin --pedigree conflux/tests
+    PYTHONPATH=conflux/src:fancy_types/src "$EZ_PYTHON" -m pytest -q -p conflux.pedigree.pytest_plugin --pedigree fancy_types/tests
 }
 
 function pause_until_keypress_or_timeout()
@@ -56,7 +56,7 @@ function example_workflow_pedigree()
     pedigree init &&
         cit add domains.jsonl &&
         cit commit -m "declare the pedigree store" &&
-        pedigree record conflux &&
+        pedigree record conflux fancy_types &&
         pedigree tag Dev.Good
 }
 
@@ -70,14 +70,14 @@ function example_workflow_test()
 function example_workflow_change()
 {
     echo_notice "change" "edit hashing.content_hash, which many things depend on"
-    replace_once conflux/src/conflux/hashing.py \
+    replace_once fancy_types/src/fancy_types/hashing.py \
         'data = content.encode() if' 'data = content.encode("utf-8") if'
 }
 
 function example_workflow_impact()
 {
     echo_notice "impact" "what moved, and why; tags stay with the old code"
-    pedigree record conflux &&
+    pedigree record conflux fancy_types &&
         pedigree status
 }
 
@@ -85,7 +85,7 @@ function example_workflow_commit()
 {
     echo_notice "commit" "the change, tested again"
     unit_tests &&
-        cit add conflux &&
+        cit add fancy_types &&
         cit commit -m "content_hash: say utf-8"
 }
 
@@ -95,15 +95,15 @@ function example_workflow_branch()
     echo_notice "branch" "two commits on a branch, and one (docs only) on $_main"
     cit branch feature &&
         cit checkout feature &&
-        replace_once conflux/src/conflux/value.py 'f"Unknown edit: {kind!r}"' 'f"unknown edit: {kind!r}"' &&
-        cit add conflux &&
+        replace_once fancy_types/src/fancy_types/value.py 'f"Unknown edit: {kind!r}"' 'f"unknown edit: {kind!r}"' &&
+        cit add fancy_types &&
         cit commit -m "value: lower-case error" &&
-        replace_once conflux/src/conflux/dependent.py 'return len(members) > 1 or' 'return 1 < len(members) or' &&
-        cit add conflux &&
+        replace_once fancy_types/src/fancy_types/dependent.py 'return len(members) > 1 or' 'return 1 < len(members) or' &&
+        cit add fancy_types &&
         cit commit -m "dependent: reorder a test" &&
         cit checkout "$_main" &&
-        replace_once conflux/src/conflux/change.py '"""Returns `value` unchanged."""' '"""`value`, unchanged."""' &&
-        cit add conflux &&
+        replace_once fancy_types/src/fancy_types/change.py '"""Returns `value` unchanged."""' '"""`value`, unchanged."""' &&
+        cit add fancy_types &&
         cit commit -m "change: docs only"
 }
 
@@ -117,11 +117,11 @@ function example_workflow_merge()
 function example_workflow_final()
 {
     echo_notice "final" "what the merge moved, the tests, the tags, and a quality workbook"
-    pedigree diff HEAD~1 HEAD conflux &&
+    pedigree diff HEAD~1 HEAD conflux fancy_types &&
         unit_tests &&
         pedigree status &&
         cit -C .pp log &&
-        pedigree workbook conflux.hashing conflux.value.apply_edit
+        pedigree workbook fancy_types.hashing fancy_types.value.apply_edit
 }
 
 function example_workflow()

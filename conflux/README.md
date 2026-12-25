@@ -1,20 +1,13 @@
 # conflux
 
-Conflict-free data types: values that replicas edit apart and merge, and
-`cit`, a git-style version control system built on them whose merges never
-conflict. Standalone: it does not depend on fancy.
+`cit`, a git-style version control system whose merges never conflict, and
+`pedigree`, a hash for every definition in some Python code. Both are built
+on the conflict-free data types in [fancy_types](../fancy_types/README.md)
+(`Change`, `Versioned`, `Value`, `Domains`, ...), its one dependency.
+Standalone otherwise: it does not depend on fancy.
 
 ```
 conflux/
-  src/conflux/hashing.py      canonical JSON, content hashes
-  src/conflux/change.py       Change: one edit, by hash; ordering, replay, undo
-  src/conflux/versioned.py    Versioned: a replica's log of changes over a state
-  src/conflux/squash.py       squash methods, Keyframe: making history smaller
-  src/conflux/horizon.py      when history is final, and when all agree to forget it
-  src/conflux/value.py        Value: edits like an int, dict, list, or set
-  src/conflux/dependent.py    Dependent: a Value pinning what a thing depends on
-  src/conflux/domains.py      Domain, Domains: named parts and their versions
-  src/conflux/lists.py        as_list: one value or many, as a list
   src/conflux/source_control/ git and cit behind one interface (SourceControl)
   src/conflux/pedigree/       pedigree: a hash per definition in Python code
   src/conflux/vcs/            cit: objects, files CRDT, history, repo, commands, cli
@@ -22,53 +15,17 @@ conflux/
   tests/                   unittest suite
 ```
 
-Run from this directory:
+Run from this directory (fancy_types is beside it):
 
 ```sh
-PYTHONPATH=src python3.12 examples/cftd_example.py
-PYTHONPATH=src python3.12 examples/cc_example.py
-PYTHONPATH=src python3.12 -m unittest discover -s tests
-pip install -e .           # or install it instead of setting PYTHONPATH
+PYTHONPATH=src:../fancy_types/src python3.12 examples/cc_example.py
+PYTHONPATH=src:../fancy_types/src python3.12 -m unittest discover -s tests
+pytest                     # pyproject puts both on the path
+pip install -e ../fancy_types -e .   # or install them instead
 ```
 
-## Making history smaller
-
-A `Versioned` grows with every change. Two operations shrink it:
-
-```python
-log.squash(through=clock)                              # drop_redundant (default)
-log.squash(through=clock, method=combine_with(diff))   # one change for the run
-log.rebase(log.keyframe(through=clock))                # forget it: start from the state
-```
-
-- `drop_redundant` keeps only the changes the state needs. It makes no new
-  change, so each replica drops its own, and it never takes them back.
-- `combine_with(diff)` writes one change that does the run's work and
-  *covers* it (`Change.covers`). Wherever that change arrives, the
-  originals are dropped, so the squash spreads by ordinary sync.
-  `value.replace_whole` is the diff for a `Value`.
-- `keyframe` is the state at a clock. `rebase` starts from one and forgets
-  every change at or before it, ignoring any that arrive later.
-
-All three are safe only below a horizon, a clock no change can still
-arrive at or before. Below it every replica holds the same changes, so
-each makes the same squash and the same keyframe *on its own*. Replicas
-need to agree only on when, never on what. `horizon.py` covers the when:
-
-1. **Final.** A clock only grows, so once a replica has taken everything
-   another held, nothing that one writes later can sort earlier. The lowest
-   such clock across every replica is final (`horizon_of`).
-2. **Marked.** Each replica keyframes at the same snapped clocks below its
-   horizon (`snap_to`), and advertises *marks* (clock → state digest) with
-   the sync it already does.
-3. **Agreed.** The latest clock every replica has marked with the same
-   digest (`agreed_clock`) is held in full by all of them. Each one rebases
-   there whenever it learns of the agreement. A digest that differs is
-   divergence, and that clock is never agreed (`diverged_clocks`).
-
-No extra round of messages and no coordinator. A replica that is down holds
-every horizon back, so nothing is forgotten without it. A new replica can
-start from a peer's keyframe and pull the rest.
+Squashing and keyframes (making a history smaller) are fancy_types'; see
+its README.
 
 ## pedigree
 
@@ -82,7 +39,7 @@ pedigree list                          # every definition here: hash, file:line,
 pedigree diff main                     # what moved from main to the work tree, and why
 pedigree diff HEAD~3 HEAD src          # between revisions (git or cit), under src
 pedigree record src tests              # save into .pp; show what moved
-pedigree show conflux.change.Change    # its pedigree, tags, and pins
+pedigree show conflux.vcs.repo.Repo   # its pedigree, tags, and pins
 pedigree tag Dev.Good --at v1.0        # everything as it was at a revision
 pedigree find Dev.Good                 # what has a tag now
 pedigree workbook --out quality.csv    # tags as CSV: edit it in a spreadsheet ...
@@ -148,7 +105,7 @@ pedigree, `cc_snapshot.py`, and the benchmarks never call git themselves.
 `cit` stores three kinds of things and the relationship between them:
 
 - **instance**: a snapshot of files, named by the hash of its content alone.
-- **change**: one edit to the files, a `conflux.change.Change` whose payload edits
+- **change**: one edit to the files, a `fancy_types.change.Change` whose payload edits
   lines, so concurrent edits combine.
 - **commit**: an instance plus the history that makes it (parents and the
   changes it adds). Replaying the history in the repository's order rebuilds

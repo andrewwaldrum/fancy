@@ -2,7 +2,7 @@
 the dotted names it uses.
 
 Every module, class, function, method, and module-level value is a
-definition, named by its dotted path ("conflux.change.Change.digest").
+definition, named by its dotted path ("fancy_types.change.Change.digest").
 A container (module, class, function) holds its members: its content is
 its own code with each member replaced by a marker, and it uses each
 member, so a change to a method moves its class's pedigree too.
@@ -27,12 +27,12 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
-from conflux.hashing import Hash, content_hash
+from fancy_types.hashing import Hash, content_hash
 
 from .python_files import PythonFiles, read_python_files
 
 Qualname = str
-"""A definition's dotted name: "conflux.change.Change.digest"."""
+"""A definition's dotted name: "fancy_types.change.Change.digest"."""
 
 Kind = str
 """module, class, function, method, or value."""

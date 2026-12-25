@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from functools import cache
 from importlib import metadata
 
-from conflux.domains import Domain
+from fancy_types.domains import Domain
 
 from .scan import Definition, ModuleScan, Qualname
 

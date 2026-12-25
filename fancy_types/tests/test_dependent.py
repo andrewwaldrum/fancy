@@ -3,9 +3,9 @@ nested edits in Value, which it is built on."""
 
 import unittest
 
-from conflux import Dependent, Value
-from conflux.value import apply_edit, assoc_in, dissoc_in
-from conflux.dependent import (
+from fancy_types import Dependent, Value
+from fancy_types.value import apply_edit, assoc_in, dissoc_in
+from fancy_types.dependent import (
     Drift,
     Spec,
     components,
@@ -16,7 +16,7 @@ from conflux.dependent import (
     source_hash,
     stale,
 )
-from conflux.hashing import content_hash
+from fancy_types.hashing import content_hash
 
 
 class NestedEditTests(unittest.TestCase):

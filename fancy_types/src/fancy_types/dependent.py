@@ -41,10 +41,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from conflux.change import OrderKey, clock_order
-from conflux.hashing import Hash, content_hash, json_hash
-from conflux.lists import as_list
-from conflux.value import Value
+from fancy_types.change import OrderKey, clock_order
+from fancy_types.hashing import Hash, content_hash, json_hash
+from fancy_types.lists import as_list
+from fancy_types.value import Value
 
 Name = str
 """What a dependent calls something it uses: "g", "numpy"."""

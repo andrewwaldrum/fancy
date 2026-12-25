@@ -20,7 +20,7 @@ clock of all our peers (and our own) is a point in history nothing can
 be added before: the state there is final, and peers that agree on
 history have the same digest there. See `certified_clock`.
 
-Keyframes (conflux's horizon.py has the reasoning). Below its certified
+Keyframes (fancy_types' horizon.py has the reasoning). Below its certified
 clock a peer marks a keyframe every KEYFRAME_EVERY clocks: the state
 there, and its digest. Marks ride on every batch. The latest clock that
 every peer has marked with the same digest is agreed: each peer holds all
@@ -44,9 +44,9 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
-from conflux.hashing import Hash
-from conflux.horizon import agreed_clock, diverged_clocks, horizon_of, snap_to
-from conflux.squash import Keyframe
+from fancy_types.hashing import Hash
+from fancy_types.horizon import agreed_clock, diverged_clocks, horizon_of, snap_to
+from fancy_types.squash import Keyframe
 
 from .codec import change_line, change_of_line
 from .ledger import Ledger

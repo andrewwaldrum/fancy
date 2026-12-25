@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ez_python - run python with this project's src on PYTHONPATH.
+# ez_python - run python with this project's src, and fancy_types' beside it, on PYTHONPATH.
 #
 #   ez_python -m conflux.vcs status
 #   EZ_PYTHON=python3.14 ez_python -c 'import conflux'
@@ -7,8 +7,11 @@
 function ez_python()
 {
     local _src
+    local _types
     _src="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src" && pwd)" || return 1
-    PYTHONPATH="$_src${PYTHONPATH:+:$PYTHONPATH}" "${EZ_PYTHON:-python3.12}" "$@"
+    # TODO:  don't love this!  Hardcoding the path to fancy_types/src relative to this script feels brittle.
+    _types="$(cd "$_src/../../fancy_types/src" && pwd)" || return 1
+    PYTHONPATH="$_src:$_types${PYTHONPATH:+:$PYTHONPATH}" "${EZ_PYTHON:-python3.12}" "$@"
 }
 
 ez_python "$@"

@@ -14,7 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Literal
 
-from conflux.change import Change
+from fancy_types.change import Change
 
 from . import domains as dom
 from . import history as hist

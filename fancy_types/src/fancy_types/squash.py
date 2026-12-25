@@ -31,7 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Generic
 
-from conflux.change import (
+from fancy_types.change import (
     Change,
     Edit,
     OrderKey,

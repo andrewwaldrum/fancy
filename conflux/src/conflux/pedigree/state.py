@@ -3,7 +3,7 @@
 Two values, each a conflux Value, so they're versioned and sync:
 
     domains   Domains: every thing's own version. A definition's value is
-              its content hash ("conflux.change.cancelled" =
+              its content hash ("fancy_types.change.cancelled" =
               <hash of its code>); an external package's is its release
               ("numpy" = "1.26.4", "python" = "3.12.4").
     nodes     A Dependent for each definition: its content hash, and a pin
@@ -22,9 +22,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from conflux.dependent import Dependent, Drift, Spec, plan
-from conflux.domains import Domain, Domains
-from conflux.hashing import Hash
+from fancy_types.dependent import Dependent, Drift, Spec, plan
+from fancy_types.domains import Domain, Domains
+from fancy_types.hashing import Hash
 
 from .link import Index, externals, index, needs
 from .scan import Definition, ModuleScan, Qualname

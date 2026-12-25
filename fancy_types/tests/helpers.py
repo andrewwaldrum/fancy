@@ -1,9 +1,9 @@
-"""Shared helpers for the conflux tests."""
+"""Shared helpers for the fancy_types tests."""
 
 import itertools
 import json
 
-from conflux import Value, Versioned
+from fancy_types import Value, Versioned
 
 
 def replicas(initial, *names):

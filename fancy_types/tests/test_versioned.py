@@ -3,7 +3,7 @@
 import random
 import unittest
 
-from conflux.change import Change
+from fancy_types.change import Change
 from helpers import merge_dict
 
 

@@ -38,7 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, get_args
 
-from conflux.lists import as_list  # noqa: F401 (plugins import it from here)
+from fancy_types.lists import as_list  # noqa: F401 (plugins import it from here)
 
 from .repo import Repo
 

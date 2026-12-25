@@ -1,4 +1,4 @@
-"""Ledger: a conflux Versioned of effects, read incrementally.
+"""Ledger: a fancy_types Versioned of effects, read incrementally.
 
 `Versioned.value` replays every change from the start on each read, which
 is right for a small value and too slow for a game reading its state ten
@@ -29,10 +29,10 @@ import copy
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from conflux.change import Change, Hash
-from conflux.hashing import json_hash
-from conflux.squash import Keyframe
-from conflux.versioned import Versioned
+from fancy_types.change import Change, Hash
+from fancy_types.hashing import json_hash
+from fancy_types.squash import Keyframe
+from fancy_types.versioned import Versioned
 
 from .codec import decode_effect, encode_effect
 

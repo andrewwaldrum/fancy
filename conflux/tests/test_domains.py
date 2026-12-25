@@ -283,7 +283,7 @@ if __name__ == "__main__":
 
 class DomainsValueTests(unittest.TestCase):
     def test_declare_sync_assign_remove(self):
-        from conflux.domains import Domains, as_dict
+        from fancy_types.domains import Domains, as_dict
 
         a, b = Domains(replica="a"), Domains(replica="b")
         a.declare(dom.Domain("numpy", "external", value="1.26"))

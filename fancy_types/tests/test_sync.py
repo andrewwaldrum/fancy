@@ -4,8 +4,8 @@ import json
 import random
 import unittest
 
-from conflux import Value, Versioned
-from conflux.change import Change, ordered, replay, required
+from fancy_types import Value, Versioned
+from fancy_types.change import Change, ordered, replay, required
 from helpers import merge_dict, replicas
 
 

@@ -8,8 +8,8 @@ import time
 
 import pytest
 
-from conflux.change import Change
-from conflux.squash import Keyframe
+from fancy_types.change import Change
+from fancy_types.squash import Keyframe
 from star_seed.effects import found_effect
 from star_seed.ledger import MARKS_KEPT, Ledger
 from star_seed.net import (

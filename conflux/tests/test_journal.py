@@ -3,8 +3,8 @@
 import shutil
 import unittest
 
-from conflux.change import Change, active, cancelled
-from conflux.versioned import Versioned
+from fancy_types.change import Change, active, cancelled
+from fancy_types.versioned import Versioned
 from test_vcs_cli import Sandbox
 
 

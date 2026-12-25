@@ -1,4 +1,4 @@
-from conflux import Value
+from fancy_types import Value
 
 alice = Value(1, replica="alice")
 bob = Value(1, replica="bob")

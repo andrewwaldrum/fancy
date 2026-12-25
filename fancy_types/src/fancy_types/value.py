@@ -19,8 +19,8 @@ from collections.abc import Iterable
 from operator import index
 from typing import Any
 
-from conflux.change import OrderKey, clock_order
-from conflux.versioned import Versioned
+from fancy_types.change import OrderKey, clock_order
+from fancy_types.versioned import Versioned
 
 Path = list
 """Keys from the outside in: ["depends", "numpy"] is state["depends"]["numpy"]."""

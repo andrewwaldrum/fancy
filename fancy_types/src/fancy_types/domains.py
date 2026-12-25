@@ -32,10 +32,10 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import PurePosixPath
 from typing import Any
 
-from conflux.change import OrderKey, clock_order
-from conflux.hashing import Hash, canonical, object_id
-from conflux.lists import as_list
-from conflux.value import Value
+from fancy_types.change import OrderKey, clock_order
+from fancy_types.hashing import Hash, canonical, object_id
+from fancy_types.lists import as_list
+from fancy_types.value import Value
 
 Kind = str
 """What a domain is. Any word: the ones in KIND_RULES have rules, and any

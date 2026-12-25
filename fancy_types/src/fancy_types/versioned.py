@@ -13,7 +13,7 @@ import copy
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from typing import Any, Generic, Literal, get_args
 
-from conflux.change import (
+from fancy_types.change import (
     Change,
     Edit,
     Hash,
@@ -28,7 +28,7 @@ from conflux.change import (
     replay,
     required,
 )
-from conflux.squash import Keyframe, Run, SquashMethod, drop_redundant
+from fancy_types.squash import Keyframe, Run, SquashMethod, drop_redundant
 
 SyncMode = Literal["all", "required"]
 """Which changes a sync exchanges: every one, or only those the state needs."""

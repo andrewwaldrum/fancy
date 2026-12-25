@@ -3,7 +3,7 @@
 import random
 import unittest
 
-from conflux.change import Change, ordered
+from fancy_types.change import Change, ordered
 from conflux.vcs.files import (
     UnknownLine,
     apply_change,

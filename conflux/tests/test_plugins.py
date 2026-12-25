@@ -13,6 +13,7 @@ from conflux.vcs import cli
 from conflux.vcs import registry as reg
 from conflux.vcs.complete import complete
 from conflux.vcs.repo import open_repo, read_config, write_config
+from sources import python_path
 from test_vcs_cli import Sandbox
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "plugins"
@@ -162,7 +163,7 @@ COMMANDS = [Command("hello", HELP, lambda ctx: print("hi"), effect="reads")]
             [sys.executable, "-c", code],
             capture_output=True,
             text=True,
-            env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[2])},
+            env={**os.environ, "PYTHONPATH": python_path()},
         )
         self.assertEqual(done.returncode == 0, ok, done.stderr)
         return done.stdout + done.stderr
@@ -333,7 +334,7 @@ class CompletionTests(Sandbox):
             cwd=self.cwd,
             capture_output=True,
             text=True,
-            env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[2])},
+            env={**os.environ, "PYTHONPATH": python_path()},
         )
         self.assertEqual(done.stdout, "feature\n")
         done = subprocess.run(
@@ -341,6 +342,6 @@ class CompletionTests(Sandbox):
             cwd=self.cwd,
             capture_output=True,
             text=True,
-            env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[2])},
+            env={**os.environ, "PYTHONPATH": python_path()},
         )
         self.assertEqual(done.stdout, "src/\n")

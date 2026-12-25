@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-from conflux.hashing import Hash
+from fancy_types.hashing import Hash
 
 Marks = Mapping[int, Hash]
 """A replica's keyframes: clock -> digest of the state there."""

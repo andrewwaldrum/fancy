@@ -16,7 +16,7 @@
 - Favor dataclasses and type hints where appropriate. 
 - In function(where appropriate) have an option to give a list or a single value and creating a list from the value.  
 - Favor named types for clarity over primitives.  
-
+- Use region, endregion to delineate logical code groups.   
 ## Bash style
 - Avoid options where possible. 
 - The perfect script takes one or many inputs via arguments or piped input.  

@@ -1,4 +1,4 @@
-"""star_seed - drones mine a fractal world; peers sync it through conflux.
+"""star_seed - drones mine a fractal world; peers sync it through fancy_types.
 
 python -m star_seed play                 three peer processes; open the page
 python -m star_seed play --seed 3        another world (its own store)

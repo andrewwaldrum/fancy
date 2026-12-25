@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
-from conflux.lists import as_list
+from fancy_types.lists import as_list
 
 Node = str
 Rel = str

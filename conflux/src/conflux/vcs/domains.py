@@ -1,6 +1,6 @@
 """Domains in a repository: the declarations a revision tracks.
 
-The types and pure functions are `conflux.domains`; this adds what a
+The types and pure functions are `fancy_types.domains`; this adds what a
 repository needs. Declarations live in a tracked file, `domains.jsonl`, one
 JSON object per line, so they are versioned and merged with the code.
 Merging works line by line: concurrent edits to different domains both
@@ -15,9 +15,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from conflux import domains as core
-from conflux.domains import *  # noqa: F401,F403 (this module extends it)
-from conflux.domains import JSON, Configuration, Domain, KindRule, register_kind
+from fancy_types import domains as core
+from fancy_types.domains import *  # noqa: F401,F403 (this module extends it)
+from fancy_types.domains import JSON, Configuration, Domain, KindRule, register_kind
 
 from .objects import Files, Id, instance_id
 

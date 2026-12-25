@@ -1,10 +1,10 @@
 
-export PYTHONPATH=$(pwd)/src:$PYTHONPATH
+export PYTHONPATH=$(pwd)/src:$(cd ../fancy_types/src && pwd):$PYTHONPATH
 export PATH=$(pwd)/scripts:$PATH
 
 alias python="python3.12"
 
-alias example="python examples/cftd_example.py"
+alias example="python ../fancy_types/examples/value_example.py"
 
 # Functions rather than aliases, so the shell can complete them.
 function cit() 

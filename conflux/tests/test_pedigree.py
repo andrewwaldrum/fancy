@@ -15,6 +15,7 @@ from conflux.pedigree import workbook as wb
 from conflux.pedigree.scan import scan_python_files
 from conflux.pedigree.cli import main
 from conflux.pedigree.link import UNKNOWN, index, match, needs
+from sources import python_path
 
 PKG = {
     "pkg/__init__.py": "from .core import helper\n",
@@ -554,10 +555,9 @@ class PytestPluginTests(Fixture):
         import subprocess
         import sys
 
-        src = str(Path(__file__).resolve().parents[1] / "src")
         env = {
             **os.environ,
-            "PYTHONPATH": src,
+            "PYTHONPATH": python_path(),
             "PEDIGREE_PP": str(self.root / ".pp"),
             "PYTHONDONTWRITEBYTECODE": "1",  # edits within a second must show
         }

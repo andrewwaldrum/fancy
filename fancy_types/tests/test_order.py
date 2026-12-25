@@ -3,8 +3,8 @@
 import random
 import unittest
 
-from conflux import Value, Versioned
-from conflux.change import Change, clock_order, ordered
+from fancy_types import Value, Versioned
+from fancy_types.change import Change, clock_order, ordered
 
 
 def by_hash(*changes):

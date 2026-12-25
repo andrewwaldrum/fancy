@@ -1,5 +1,5 @@
 """star_seed: drones mine a fractal 3D world, whose state is shared
-between peer processes as a conflux Versioned log of effects.
+between peer processes as a fancy_types Versioned log of effects.
 
     noise      integer hashing and value noise, the same on every machine
     honeycomb  the tetrahedral-octahedral honeycomb, and its fractal split

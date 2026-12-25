@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from conflux.change import OrderKey, clock_order
+from fancy_types.change import OrderKey, clock_order
 
 from .objects import (
     Files,

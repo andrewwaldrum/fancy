@@ -24,7 +24,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from conflux.hashing import Hash
+from fancy_types.hashing import Hash
 
 from . import store as st
 from .store import Tag

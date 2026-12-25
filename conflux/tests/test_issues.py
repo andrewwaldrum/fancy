@@ -15,6 +15,7 @@ from conflux.vcs import serve as srv
 from conflux.vcs import tracker as tr
 from conflux.vcs.complete import complete
 from conflux.vcs.repo import open_repo
+from sources import python_path
 from test_vcs_cli import Sandbox
 
 
@@ -278,7 +279,7 @@ class StandaloneTests(TrackerSandbox):
 
     def test_ii_runs_on_its_own(self):
         self.ii("init")
-        env = {**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[2])}
+        env = {**os.environ, "PYTHONPATH": python_path()}
 
         def run(*argv):
             done = subprocess.run(

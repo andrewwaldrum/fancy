@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "star-seed"
 version = "0.1.0"
-description = "Bots mine a procedural world; state synced between peers with conflux."
+description = "Bots mine a procedural world; state synced between peers with fancy_types."
 requires-python = ">=3.10"
-dependencies = ["conflux"]
+dependencies = ["fancy-types"]
 
 [project.scripts]
 star_seed = "star_seed.__main__:main"

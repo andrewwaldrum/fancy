@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from conflux.change import Change, change_to_json
+from fancy_types.change import Change, change_to_json
 from star_seed.codec import (
     OPCODES,
     UNREADABLE,

@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from conflux.change import Change, change_from_json
+from fancy_types.change import Change, change_from_json
 
 from .motion import QUANTUM
 
