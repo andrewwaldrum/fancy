@@ -27,7 +27,19 @@
   .tag i u.bloom { background: #ffd23d; box-shadow: 0 0 6px #ffd23d; }
   .tag em { font-style: normal; color: #fff; opacity: .8; }
   .crystal { color: #ff6be3; } .bloom { color: #ffd23d; }
+  .tag i u.power { background: #7dff6a; box-shadow: 0 0 6px #7dff6a; }
+  .tag i u.work { background: #ffffff; box-shadow: 0 0 6px #fff; }
   .tag.tower { font-size: 11px; padding: 2px 6px; }
+  .tag.building { font-size: 9px; opacity: .9; }
+  .power { color: #7dff6a; } .part { color: #ffffff; }
+  #crosshair { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px;
+    pointer-events: none; z-index: 3; display: none; }
+  #crosshair::before, #crosshair::after { content: ""; position: absolute; background: #ff2bd6;
+    box-shadow: 0 0 6px #ff2bd6; }
+  #crosshair::before { left: 10px; top: 0; width: 2px; height: 22px; }
+  #crosshair::after { top: 10px; left: 0; height: 2px; width: 22px; }
+  .pane.player #crosshair { display: block; }
+  .mode { color: #ffe66d; text-shadow: 0 0 8px #ff8a3d; }
   #title { position: fixed; left: 16px; top: 8px; font-size: 28px; font-weight: bold; letter-spacing: 6px;
     background: linear-gradient(#ffe66d, #ff8a3d 45%, #ff2fa0); -webkit-background-clip: text; color: transparent;
     filter: drop-shadow(0 0 8px #ff2fa0); }
@@ -60,9 +72,8 @@
 <div id="panes"></div>
 <div id="winner"></div>
 <div id="options"><h3>GRAPHICS</h3></div>
-<div id="help"><b>W/S</b> FLY &nbsp; <b>A/D</b> TURN &nbsp; <b>R/F</b> UP/DOWN &nbsp; <b>SPACE</b> BLAST
-  &nbsp; <b>CLICK</b> BLAST THERE &nbsp; <b>B</b> DEPOSIT AT YOUR TOWER &nbsp; <b>T</b> TAGS
-  &nbsp; <b>X</b> UNDERGROUND &nbsp; <b>CLICK A COLONY</b> NEXT DRONE &nbsp; <b>G</b> GRAPHICS &nbsp; <b>P</b> CUT LINK</div>
+<div id="help"><span id="keys"></span> &nbsp; <b>V</b> OBSERVE/PLAY &nbsp; <b>T</b> TAGS
+  &nbsp; <b>X</b> UNDERGROUND &nbsp; <b>CLICK A COLONY</b> NEXT WORKER &nbsp; <b>G</b> GRAPHICS &nbsp; <b>P</b> CUT LINK</div>
 <script>
 "use strict";
 
@@ -86,8 +97,12 @@ const RESOURCE_GLYPHS = ["◆", "✿"];
 const BLAST_COLOR = [1.0, 0.55, 0.18];
 const EDGE_BY_LEVEL = [1.0, 0.7, 0.45];   // finer pieces, quieter edges
 const TASKS = { seek: "◎ SEEK ◆", mine: "✦ MINE ◆", forage: "◎ FORAGE ✿", pick: "✦ PICK ✿",
-  dig: "▼ DIG", home: "⌂ HOME", roam: "~ ROAM" };
-const GOALS = { grow: "GROWING", rise: "RISING" };
+  dig: "▼ DIG", home: "⌂ HOME", roam: "~ ROAM", charge: "⚡ CHARGE", courier: "⇄ COURIER", build: "▲ BUILD" };
+// Every good, as the frame's `goods` lists them: [glyph, class].
+const GOOD_GLYPHS = { crystal: ["◆", "crystal"], bloom: ["✿", "bloom"], segment: ["▮", "part"],
+  cell: ["☀", "part"], battery: ["▣", "part"], drill: ["⚒", "part"] };
+const POWER_GLOW = [0.55, 1.6, 0.45];
+const SOLAR_GLOW = [0.35, 0.75, 1.7];
 const CUT_RADIUS = 4.5;   // how much ground the cutaway opens around what a pane follows
 const CHUNK = 16;
 const TICK_MS = 100;
@@ -421,6 +436,19 @@ function makeModels(gl) {
     ]),
     beacon: makeModel(gl, [{ solid: tetraSolid(0.32), shade: 1.6, edge: 2.0 }]),
     shell: makeModel(gl, [{ solid: sphereSolid(1, 10, 16), shade: 1.0, edge: 0 }]),
+    solar: makeModel(gl, [
+      { solid: cylinderSolid(0.05, 0.5, 8), at: translate([0, -0.25, 0]), shade: 0.3, edge: 0.8 },
+      { solid: boxSolid(0.5, 0.06, 0.5), at: translate([0, -0.47, 0]), shade: 0.25, edge: 0.8 },
+      { solid: boxSolid(0.9, 0.04, 0.7), at: compose(translate([0, 0.05, 0]), rotateX(0.45)), shade: 0.9, edge: 1.8 },
+    ]),
+    factory: makeModel(gl, [
+      { solid: boxSolid(0.92, 0.62, 0.92), at: translate([0, -0.19, 0]), shade: 0.28, edge: 1.3 },
+      { solid: octaSolid(0.5, 0.14, 0.5), at: translate([0, 0.14, 0]), shade: 0.6, edge: 1.3 },
+      { solid: cylinderSolid(0.09, 0.5, 8), at: translate([0.28, 0.2, 0.28]), shade: 0.5, edge: 1.2 },
+    ]),
+    gear: makeModel(gl, [{ solid: cylinderSolid(0.2, 0.05, 6), shade: 1.6, edge: 1.8 }]),
+    beam: makeModel(gl, [{ solid: boxSolid(0.09, 0.09, 1), shade: 1.4, edge: 0 }]),
+    spark: makeModel(gl, [{ solid: octaSolid(0.08, 0.08, 0.08), shade: 2.0, edge: 2.0 }]),
   };
 }
 
@@ -636,7 +664,8 @@ class Pane {
     this.canvas = document.createElement("canvas");
     this.label = document.createElement("div"); this.label.className = "label";
     this.tagLayer = document.createElement("div"); this.tagLayer.className = "tags";
-    this.element.append(this.canvas, this.tagLayer, this.label);
+    const crosshair = document.createElement("div"); crosshair.id = index === 0 ? "crosshair" : "";
+    this.element.append(this.canvas, this.tagLayer, this.label, crosshair);
     document.getElementById("panes").append(this.element);
     const gl = this.gl = this.canvas.getContext("webgl2", { antialias: false });
     this.mesh = compile(gl, MESH_VS, MESH_FS);
@@ -651,7 +680,7 @@ class Pane {
     this.tags = new Map();
     this.frame = null; this.seaPlane = null; this.size = [0, 0];
     this.follow = 0;   // which of its colony's drones a colony pane follows
-    this.canvas.addEventListener("click", () => { if (this.view.name !== "you") this.follow += 1; });
+    if (index > 0) this.canvas.addEventListener("click", () => { this.follow += 1; });
     this.lastTime = performance.now(); this.frameAt = this.lastTime; this.frameNumber = 0;
     this.events = new EventSource(view.url + "/frames");
     this.events.onmessage = (message) => this.take(JSON.parse(message.data));
@@ -724,8 +753,11 @@ class Pane {
     const f = this.frame;
     this.frameNumber += 1;
     this.drones = f.drones.map((d) => ({ id: d[0], owner: d[4], cargo: d[5], task: d[6],
-      s: this.ease("d:" + d[0], [d[1], d[2], d[3]], null, dt, 7) }));
-    this.ships = f.ships.map((s) => ({ name: s[0], cargo: s[5], s: this.ease("s:" + s[0], [s[1], s[2], s[3]], s[4], dt, 10) }));
+      power: d[7], capacity: d[8], addons: d[9], s: this.ease("d:" + d[0], [d[1], d[2], d[3]], null, dt, 7) }));
+    this.ships = f.ships.map((s) => ({ name: s[0], cargo: s[5], power: s[6],
+      s: this.ease("s:" + s[0], [s[1], s[2], s[3]], s[4], dt, 10) }));
+    this.buildings = f.buildings.map((b) => ({ id: b[0], kind: b[1], owner: b[2], at: [b[3] + 0.5, b[4] + 0.5, b[5] + 0.5],
+      power: b[6], capacity: b[7], making: b[8], progress: b[9], total: b[10] }));
     for (const [key, s] of this.shown) if (s.seen !== this.frameNumber) this.shown.delete(key);
   }
 
@@ -736,11 +768,13 @@ class Pane {
   }
 
   // The camera, and its focus: what it follows, which the cutaway opens the ground around.
-  camera() {
+  camera(dt) {
     const f = this.frame, [w, h] = this.size;
     let eye, look, focus;
     const ship = this.ships.find((s) => s.name === f.name);
-    if (ship) {
+    if (this.index === 0) {
+      ({ eye, look, focus } = pilotCamera(f, ship, dt));
+    } else if (ship) {
       const p = ship.s.p, a = (ship.s.yaw * Math.PI) / 180, forward = [Math.sin(a), 0, -Math.cos(a)];
       eye = [p[0] - forward[0] * 7, p[1] + 3, p[2] - forward[2] * 7];
       look = [p[0] + forward[0] * 5, p[1] - 1.2, p[2] + forward[2] * 5];
@@ -752,7 +786,7 @@ class Pane {
       eye = [p[0] + Math.cos(angle) * 11, p[1] + 8, p[2] + Math.sin(angle) * 11];
       look = focus = p;
     }
-    const viewProj = multiply(perspective(Math.PI / 3, w / h, 0.1, 500), lookAt(eye, look, [0, 1, 0]));
+    const viewProj = multiply(perspective(Math.PI / 3, w / h, 0.1, 900), lookAt(eye, look, [0, 1, 0]));
     return { eye, viewProj, sun: SUN, focus };
   }
 
@@ -784,6 +818,15 @@ class Pane {
       this.drawModel(m.ship, compose(translate([p[0], p[1] + Math.sin(time * 2) * 0.05, p[2]]),
                                      rotateY((-s.s.yaw * Math.PI) / 180), rotateX(roll)), tint);
     }
+    for (const b of this.buildings) {
+      const tint = teamColor(b.owner), at = translate(b.at), lit = 0.6 + 0.8 * (b.power / b.capacity);
+      if (b.kind === "solar") this.drawModel(m.solar, at, tint.map((c, i) => c * 0.5 + SOLAR_GLOW[i] * 0.5), lit);
+      else {
+        this.drawModel(m.factory, at, tint, lit);
+        if (b.making) this.drawModel(m.gear, compose(at, translate([0, 0.26, 0]), rotateY(time * 3)), POWER_GLOW);
+      }
+    }
+    for (const [ax, ay, az, bx, by, bz, owner] of f.lines) this.drawLine([ax, ay, az], [bx, by, bz], owner, time);
     for (const [owner, x, y, z, levels] of f.towers) {
       const tint = teamColor(owner), cx = x + 0.5, cz = z + 0.5;
       this.drawModel(m.base, translate([cx, y + 0.5, cz]), tint);
@@ -791,6 +834,20 @@ class Pane {
       const won = f.winner === owner, pulse = won ? 1.3 + 0.5 * Math.sin(time * 5) : 1;
       this.drawModel(m.beacon, compose(translate([cx, y + 1.6 + levels + Math.sin(time * 2) * 0.1, cz]),
                                        rotateY(time * 1.5), scale([pulse, pulse, pulse])), tint, won ? 1.6 : 1);
+    }
+  }
+
+  // A power line: a glowing beam in its colony's colour, with sparks running along it.
+  drawLine(a, b, owner, time) {
+    const d = sub(b, a), length = Math.hypot(...d);
+    if (length < 0.01) return;
+    const yaw = Math.atan2(d[0], d[2]), pitch = -Math.asin(d[1] / length);
+    const middle = a.map((c, i) => c + d[i] / 2), tint = teamColor(owner);
+    this.drawModel(this.models.beam, compose(translate(middle), rotateY(yaw), rotateX(pitch), scale([1, 1, length])),
+      tint.map((c, i) => c * 0.6 + POWER_GLOW[i] * 0.4), 1.3);
+    for (let k = 0; k < Math.max(1, Math.round(length / 3)); k++) {
+      const t = (time * 0.5 + k / Math.max(1, Math.round(length / 3)) + (a[0] * 0.13)) % 1;
+      this.drawModel(this.models.spark, translate(a.map((c, i) => c + d[i] * t)), POWER_GLOW, 1.6);
     }
   }
 
@@ -846,9 +903,11 @@ class Pane {
     this.rebuildDirty();
     this.updateShown(dt);
     const gl = this.gl, [w, h] = this.size, time = now / 1000;
-    const { eye, viewProj, sun, focus } = this.camera();
+    const { eye, viewProj, sun, focus } = this.camera(dt);
     this.lastCamera = { eye, viewProj };
-    const fog = options.fog === "on" ? 1 : 0;
+    const observing = this.index === 0 && pilot.mode === "observer";   // sees everything, fog or not
+    const fog = options.fog === "on" && !observing ? 1 : 0;
+    this.element.classList.toggle("player", this.index === 0 && pilot.mode === "player");
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.framebuffer);
     gl.viewport(0, 0, w, h);
@@ -953,7 +1012,7 @@ class Pane {
       const box = [this.canvas.clientWidth, this.canvas.clientHeight];
       const place = (key, point, html, color, className) => {
         const clip = project(viewProj, point);
-        if (clip[3] <= 0.1 || Math.hypot(...sub(point, eye)) > 40) return;
+        if (clip[3] <= 0.1 || Math.hypot(...sub(point, eye)) > (observing ? 120 : 40)) return;
         const x = (clip[0] / clip[3] * 0.5 + 0.5) * box[0], y = (0.5 - clip[1] / clip[3] * 0.5) * box[1];
         if (x < -50 || y < -20 || x > box[0] + 50 || y > box[1] + 40) return;
         let tag = this.tags.get(key);
@@ -967,25 +1026,38 @@ class Pane {
         placed.push({ tag, x, y, w: +tag.dataset.w, h: +tag.dataset.h });
         used.add(key);
       };
-      const placed = [];
+      const placed = [], observing = this.index === 0 && pilot.mode === "observer";
       const f = this.frame, followed = this.followed();
-      const bars = (amounts, totals) => `<i>${amounts.map((a, i) =>
-        `<u class="${i ? "bloom" : ""}" style="width:${Math.round(Math.min(1, a / (totals[i] || 1)) * 100 / amounts.length)}%"></u>`).join("")}</i>`;
+      // A bar: a part per [amount, total, class], side by side.
+      const bars = (...parts) => `<i>${parts.map(([a, total, kind]) =>
+        `<u class="${kind}" style="width:${Math.round(Math.min(1, a / (total || 1)) * 100 / parts.length)}%"></u>`).join("")}</i>`;
+      const glyph = (good, text) => `<span class="${GOOD_GLYPHS[good][1]}">${GOOD_GLYPHS[good][0]}${text}</span>`;
       for (const d of this.drones) {
         const number = d.id.split(".").pop(), mark = d === followed ? "▸" : "";
+        const addons = d.addons.map((a) => GOOD_GLYPHS[a][0]).join("");
         place("d:" + d.id, [d.s.p[0], d.s.p[1] + 0.45, d.s.p[2]],
-          `<b>${mark}${number}</b> ${TASKS[d.task] || d.task}${bars([d.cargo[0] + d.cargo[1]], [f.carry])}`,
+          `<b>${mark}${number}</b> ${TASKS[d.task] || d.task}${addons ? " " + addons : ""}` +
+          bars([d.power, d.capacity, "power"], [d.cargo[0] + d.cargo[1], f.carry, ""]),
           TEAM_COLORS[d.owner] || "#fff", "");
       }
-      for (const [owner, x, y, z, levels, bank, cost] of f.towers) {
-        const colony = f.colonies[owner];
-        let html;
-        if (colony && colony.goal === "grow")
-          html = `GROWING ${colony.drones}/${f.max_drones} DRONES<br><em>NEXT DRONE <span class="crystal">◆${bank[0]}/${f.drone_cost[0]}</span></em>` +
-            bars([bank[0]], [f.drone_cost[0]]);
-        else if (levels >= f.goal) html = `TOWER ${levels}/${f.goal}`;
-        else html = `TOWER ${levels}/${f.goal}<br><em>NEXT <span class="crystal">◆${bank[0]}/${cost[0]}</span> ` +
-          `<span class="bloom">✿${bank[1]}/${cost[1]}</span></em>` + bars(bank, cost);
+      for (const b of this.buildings) {
+        const making = b.making ? ` ${GOOD_GLYPHS[b.making][0]}${b.progress}/${b.total}` : "";
+        place("b:" + b.id, [b.at[0], b.at[1] + 0.7, b.at[2]],
+          `${b.kind === "solar" ? "☀ SOLAR" : "⚙ FACTORY"}${making}` +
+          bars([b.power, b.capacity, "power"], ...(b.making ? [[b.progress, b.total, "work"]] : [])),
+          TEAM_COLORS[b.owner] || "#fff", "building");
+      }
+      for (const [owner, x, y, z, levels, bank, cost, power, capacity] of f.towers) {
+        const colony = f.colonies[owner] || {}, have = Object.fromEntries(f.goods.map((g, i) => [g, bank[i]]));
+        const parts = f.goods.filter((g) => GOOD_GLYPHS[g][1] === "part" && have[g])
+          .map((g) => glyph(g, have[g])).join(" ");
+        let html = `TOWER ${levels}/${f.goal} <span class="power">⚡${power}</span>` +
+          `<br><em>${glyph("crystal", have.crystal)} ${glyph("bloom", have.bloom)} ${parts}</em>`;
+        if (colony.step) html += `<br><em>${colony.strategy.toUpperCase()} · ${colony.step.toUpperCase()}</em>`;
+        if (levels < f.goal) html += `<br><em>NEXT ${glyph("segment", `${have.segment}/${cost[0]}`)} ` +
+          `${glyph("crystal", `${have.crystal}/${cost[1]}`)} <span class="power">⚡${power}/${cost[2]}</span></em>` +
+          bars([have.segment, cost[0], "work"], [have.crystal, cost[1], ""], [power, cost[2], "power"]);
+        html += `<br><em>${colony.drones} WORKERS · NEXT IN ${colony.next_worker}s</em>`;
         place("t:" + owner, [x + 0.5, y + 2.4 + levels, z + 0.5], html, TEAM_COLORS[owner] || "#fff", "tower");
       }
       // Stack tags that would overlap: nearest the bottom stays, the rest rise above it.
@@ -1012,7 +1084,8 @@ class Pane {
     const title = f.name === "you" ? "YOUR REPLICA" : `${f.name.toUpperCase()} REPLICA`;
     const followed = this.followed();
     const following = followed ? ` · FOLLOWING ${followed.id.split(".").pop()} ${TASKS[followed.task] || followed.task}` : "";
-    const html = `<b>${title}${f.isolated ? " · CUT OFF" : ""}${following}</b>` +
+    const mode = this.index === 0 ? ` · <span class="mode">${pilot.mode === "observer" ? "OBSERVING" : "PLAYING"}</span>` : "";
+    const html = `<b>${title}${f.isolated ? " · CUT OFF" : ""}${this.index === 0 ? "" : following}</b>${mode}` +
       `<span>CERTIFIED @${f.certified[0]} ${f.certified[1]} ${mark} · KEYFRAME @${f.keyframe} · ${f.changes} CHANGES · ${f.rollbacks} ROLLBACKS` +
       `${f.diverged.length ? ` · <b style="color:#ff3b3b">DIVERGED @${f.diverged.join(",")}</b>` : ""}</span>`;
     if (this.label.dataset.html !== html) { this.label.innerHTML = html; this.label.dataset.html = html; }
@@ -1029,6 +1102,83 @@ class Pane {
   }
 }
 
+// =================================================================== observer and player
+// Pane 0 has a pilot: an observer, a free camera that sees the whole world (no fog, tags from far
+// off), or the player, flying your ship. Both look with the mouse once the pointer is locked
+// (click the pane), or with the arrow keys.
+const LOOK_SPEED = 0.0025;      // radians a pixel of mouse
+const ARROW_TURN = 1.8;         // radians a second
+const PITCH_LIMIT = 1.5;
+const OBSERVER_SPEED = 16;      // world units a second
+const CUT_AHEAD = 14;           // how far ahead of the observer the cutaway opens
+const pilot = { mode: "observer", eye: null, yaw: 0, pitch: -0.6, shipYaw: 0, shipPitch: -0.3, sentYaw: null };
+const MOVE_KEYS = {
+  KeyW: ["move", 1], KeyS: ["move", -1], KeyA: ["strafe", -1], KeyD: ["strafe", 1],
+  Space: ["climb", 1], ShiftLeft: ["climb", -1], ShiftRight: ["climb", -1],
+};
+const LOOK_KEYS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+const held = new Set();
+
+const facing = (yaw, pitch) => [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
+const rightOf = (yaw) => [Math.cos(yaw), 0, Math.sin(yaw)];
+
+// What the held keys ask: {move, strafe, climb}, each -1, 0 or 1.
+function heldMotion() {
+  const motion = { move: 0, strafe: 0, climb: 0 };
+  for (const code of held) if (MOVE_KEYS[code]) motion[MOVE_KEYS[code][0]] += MOVE_KEYS[code][1];
+  for (const k in motion) motion[k] = Math.sign(motion[k]);
+  return motion;
+}
+
+function turnPilot(dx, dy) {   // radians right and up
+  if (pilot.mode === "observer") {
+    pilot.yaw += dx; pilot.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, pilot.pitch + dy));
+  } else {
+    pilot.shipYaw += dx; pilot.shipPitch = Math.max(-1.2, Math.min(0.9, pilot.shipPitch + dy));
+  }
+}
+
+// The pilot's camera this frame: the observer's eye, moved by the held keys; or the chase camera
+// behind your ship, turned as the mouse turns it (the ship follows as the server agrees).
+function pilotCamera(f, ship, dt) {
+  const arrows = [...held].filter((c) => LOOK_KEYS[c]);
+  for (const c of arrows) turnPilot(LOOK_KEYS[c][0] * ARROW_TURN * dt, LOOK_KEYS[c][1] * ARROW_TURN * dt);
+  if (!pilot.eye) {   // start above your tower, looking down at it
+    const tower = f.towers.find((t) => t[0] === f.name) || [f.name, f.size[0] / 2, f.size[1] / 2, f.size[2] / 2];
+    pilot.eye = [tower[1] + 0.5, tower[2] + 18, tower[3] + 26];
+  }
+  if (pilot.mode === "player" && !ship) setMode("observer");
+  if (pilot.mode === "observer") {
+    const { move, strafe, climb } = heldMotion(), forward = facing(pilot.yaw, pilot.pitch), right = rightOf(pilot.yaw);
+    const step = OBSERVER_SPEED * dt;
+    pilot.eye = pilot.eye.map((c, i) => c + (forward[i] * move + right[i] * strafe + (i === 1 ? climb : 0)) * step);
+    const look = pilot.eye.map((c, i) => c + forward[i]);
+    return { eye: pilot.eye, look, focus: pilot.eye.map((c, i) => c + forward[i] * CUT_AHEAD) };
+  }
+  const p = ship.s.p, forward = facing(pilot.shipYaw, pilot.shipPitch);
+  const eye = [p[0] - forward[0] * 8, p[1] - forward[1] * 8 + 1.6, p[2] - forward[2] * 8];
+  return { eye, look: p.map((c, i) => c + forward[i] * 6 + (i === 1 ? 0.6 : 0)), focus: p };
+}
+
+function setMode(mode) {
+  const f = panes[0] && panes[0].frame, ship = f && panes[0].ships && panes[0].ships.find((s) => s.name === f.name);
+  if (mode === "player" && !ship) return;
+  if (mode === "player") { pilot.shipYaw = (ship.s.yaw * Math.PI) / 180; pilot.shipPitch = -0.3; pilot.sentYaw = null; }
+  else if (panes[0].lastCamera && pilot.mode === "player") {   // the observer takes over where the chase camera was
+    const { eye } = panes[0].lastCamera, forward = facing(pilot.shipYaw, pilot.shipPitch);
+    pilot.eye = [...eye]; pilot.yaw = pilot.shipYaw; pilot.pitch = Math.asin(forward[1]);
+  }
+  pilot.mode = mode;
+  drawKeys();
+}
+
+function drawKeys() {
+  document.getElementById("keys").innerHTML = pilot.mode === "observer"
+    ? `<span class="mode">OBSERVER</span> &nbsp; <b>CLICK</b> MOUSE LOOK &nbsp; <b>WASD</b> FLY &nbsp; <b>SPACE/SHIFT</b> UP/DOWN &nbsp; <b>ARROWS</b> LOOK`
+    : `<span class="mode">PLAYER</span> &nbsp; <b>MOUSE</b> STEER &nbsp; <b>W/S</b> FLY &nbsp; <b>A/D</b> STRAFE &nbsp; <b>SPACE/SHIFT</b> UP/DOWN` +
+      ` &nbsp; <b>CLICK</b> BLAST &nbsp; <b>B</b> DOCK`;
+}
+
 // =================================================================== the page
 const panes = [];
 let you = null;
@@ -1037,13 +1187,15 @@ function drawHud() {
   const f = panes[0] && panes[0].frame;
   if (!f) return;
   const ship = f.ships.find((s) => s[0] === f.name);
-  const teams = f.towers.map(([owner, , , , levels]) => {
-    const colony = f.colonies[owner];
-    const drones = colony ? ` · ${colony.drones}/${f.max_drones} DRONES · ${GOALS[colony.goal]}` : "";
+  const own = Object.fromEntries(panes.filter((p) => p.frame).map((p) => [p.frame.name, p.frame.colonies[p.frame.name]]));
+  const teams = f.towers.map(([owner, , , , levels, , , power]) => {
+    const colony = own[owner] || f.colonies[owner] || {};
+    const plan = colony.strategy ? ` · ${colony.strategy.toUpperCase()}${colony.step ? ": " + colony.step.toUpperCase() : ""}` : "";
     const carrying = owner === f.name && ship
-      ? ` · CARRYING <span class="crystal">◆${ship[5][0]}</span> <span class="bloom">✿${ship[5][1]}</span>` : "";
+      ? ` · SHIP <span class="crystal">◆${ship[5][0]}</span> <span class="bloom">✿${ship[5][1]}</span> <span class="power">⚡${ship[6]}</span>` : "";
     return `<span class="team" style="--c:${TEAM_COLORS[owner] || "#fff"}">${owner.toUpperCase()}` +
-      `<s><u style="width:${(levels / f.goal) * 100}%"></u></s>${levels}/${f.goal}${drones}${carrying}</span>`;
+      `<s><u style="width:${(levels / f.goal) * 100}%"></u></s>${levels}/${f.goal} · ${colony.drones}⛭ ` +
+      `<span class="power">⚡${power}</span>${plan}${carrying}</span>`;
   }).join("");
   const teamsBox = document.getElementById("teams");
   if (teamsBox.dataset.html !== teams) { teamsBox.innerHTML = teams; teamsBox.dataset.html = teams; }
@@ -1066,17 +1218,12 @@ function send(message) {
   fetch(you.url + "/input", { method: "POST", body: JSON.stringify(message) });
 }
 
-const KEYS = {
-  KeyW: { move: 1 }, ArrowUp: { move: 1 }, KeyS: { move: -1 }, ArrowDown: { move: -1 },
-  KeyA: { turn: -1 }, ArrowLeft: { turn: -1 }, KeyD: { turn: 1 }, ArrowRight: { turn: 1 },
-  KeyR: { climb: 1 }, KeyF: { climb: -1 },
-};
-const held = new Set();
+const isLocked = () => panes[0] && document.pointerLockElement === panes[0].canvas;
 addEventListener("keydown", (e) => {
-  if (KEYS[e.code]) { held.add(e.code); e.preventDefault(); }
+  if (MOVE_KEYS[e.code] || LOOK_KEYS[e.code]) { held.add(e.code); e.preventDefault(); }
   if (e.repeat) return;
-  if (e.code === "Space") { send({ blast: "ahead" }); e.preventDefault(); }
-  if (e.code === "KeyB") send({ deposit: true });
+  if (e.code === "KeyV") setMode(pilot.mode === "observer" ? "player" : "observer");
+  if (e.code === "KeyB" && pilot.mode === "player") send({ dock: true });
   if (e.code === "KeyP") send({ isolate: true });
   if (e.code === "KeyG") document.getElementById("options").classList.toggle("open");
   const option = OPTIONS.find((o) => o.hotkey === e.key.toUpperCase());
@@ -1084,17 +1231,26 @@ addEventListener("keydown", (e) => {
 });
 addEventListener("keyup", (e) => held.delete(e.code));
 addEventListener("blur", () => held.clear());
+addEventListener("mousemove", (e) => { if (isLocked()) turnPilot(e.movementX * LOOK_SPEED, -e.movementY * LOOK_SPEED); });
+// The player's ship: what the keys ask, and the heading the mouse turned to, each tick.
 setInterval(() => {
-  const message = Object.assign({}, ...[...held].map((code) => KEYS[code]));
+  if (pilot.mode !== "player") return;
+  const message = Object.fromEntries(Object.entries(heldMotion()).filter(([, v]) => v));
+  const yaw = Math.round((((pilot.shipYaw * 180) / Math.PI) % 360 + 360) % 360);
+  if (yaw !== pilot.sentYaw) { message.yaw = yaw; pilot.sentYaw = yaw; }
   if (Object.keys(message).length) send(message);
 }, TICK_MS);
 
 drawOptions();
+drawKeys();
 fetch("/config").then((r) => r.json()).then((config) => {
   config.views.forEach((view, i) => panes.push(new Pane(view, i)));
   you = config.views[0];
   panes[0].canvas.addEventListener("click", (e) => {
-    const ray = panes[0].rayAt(e.clientX, e.clientY);
+    if (!isLocked()) { panes[0].canvas.requestPointerLock(); return; }
+    if (pilot.mode !== "player") return;
+    const box = panes[0].canvas.getBoundingClientRect();   // locked: at the crosshair
+    const ray = panes[0].rayAt(box.left + box.width / 2, box.top + box.height / 2);
     if (ray) send({ blast: ray });
   });
   requestAnimationFrame(drawAll);

@@ -4,8 +4,9 @@
     GET  /config    this peer's name, and every view's name and URL
     GET  /frames    server-sent events: a frame per tick, with the chunks
                     of world that changed since this stream last sent them
-    GET  /sync?since=N   changes after a cursor (see net.py); 503 when
-                    this peer is isolated
+    GET  /sync?since=N&marked=C,C   changes after a cursor, for a peer
+                    that marked keyframes at clocks C (see net.py); 503
+                    when this peer is isolated
     POST /input     a control message (see controls.py), or
                     {"isolate": true} to cut this peer off, or reconnect it
 
@@ -29,6 +30,7 @@ from urllib.parse import parse_qs, urlparse
 from .net import (
     Remote,
     SyncError,
+    Marked,
     batch_since,
     certified_clock,
     certified_point,
@@ -137,11 +139,11 @@ class PeerGame:
 
     # --- requests ---
 
-    def batch(self, cursor: int) -> dict:
+    def batch(self, cursor: int, marked: Marked = ()) -> dict:
         with self.lock:
             if self.isolated:
                 raise Isolated()
-            return batch_since(self.peer.ledger, self.epoch, cursor)
+            return batch_since(self.peer.ledger, self.epoch, cursor, marked)
 
     def take_input(self, message: dict) -> None:
         """A control message: "isolate" here, the rest at the next tick."""
@@ -183,9 +185,19 @@ class PeerHandler(BaseHTTPRequestHandler):
             config = {"name": game.peer.name, "views": game.views}
             self.send_json(config)
         elif url.path == "/sync":
-            since = int(parse_qs(url.query).get("since", ["0"])[0])
+            query = parse_qs(url.query)
             try:
-                self.send_json(self.server.game.batch(since))
+                since = int(query.get("since", ["0"])[0])
+                marked = tuple(
+                    int(c) for c in query.get("marked", [""])[0].split(",") if c
+                )
+            except ValueError:
+                self.send_error(
+                    HTTPStatus.BAD_REQUEST, "since and marked are whole numbers"
+                )
+                return
+            try:
+                self.send_json(self.server.game.batch(since, marked))
             except Isolated:
                 self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "isolated")
         elif url.path == "/frames":
@@ -260,7 +272,7 @@ def run_peer(
     open_store(store, recipe)
     held = lock_store(store)  # noqa: F841 - held until this process ends
     world = generate_world(recipe.spec)
-    peer = make_peer(name, world, recipe.flies_ship)
+    peer = make_peer(name, world, recipe.flies_ship, strategy=recipe.strategy)
     load_store(store, peer.ledger)  # already in the store: not journaled again
     peer.ledger.journal = journal_to(store)
     remotes = [Remote(other, fetch_over_http(url)) for other, url in others]

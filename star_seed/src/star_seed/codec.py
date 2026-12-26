@@ -80,6 +80,9 @@ TASK_LETTERS = {
     "dig": "d",
     "home": "h",
     "roam": "r",
+    "charge": "c",
+    "courier": "v",
+    "build": "b",
 }
 TASKS_BY_LETTER = {letter: task for task, letter in TASK_LETTERS.items()}
 
@@ -104,6 +107,14 @@ OPCODES = (
     Opcode("move", "m", (NAME, AT, AT, AT, TASK)),  # drone, point, task
     Opcode("strike", "k", (NAME, NAME, TASK)),  # drone, cell key, task
     Opcode("build", "b", (NAME, NAME)),  # owner, new drone
+    Opcode("pulse", "p", (NAME,)),  # owner
+    Opcode("erect", "e", (NAME, NAME, NAME, INT, INT, INT)),  # drone, kind, id, cube
+    Opcode("wire", "w", (NAME, NAME, NAME)),  # drone, one end, the other
+    Opcode("charge", "c", (NAME, NAME, INT)),  # carrier, source, power
+    Opcode("share", "h", (NAME, NAME, INT)),  # drone, target, power
+    Opcode("order", "o", (NAME, NAME, NAME)),  # owner, factory, part
+    Opcode("fit", "t", (NAME, NAME, NAME)),  # owner, drone, add-on
+    Opcode("raise", "r", (NAME,)),  # owner
     Opcode("deposit", "d", (NAME,)),  # carrier
     Opcode("launch", "l", (NAME, AT, AT, AT, INT)),  # ship, point, yaw
     Opcode("fly", "y", (NAME, AT, AT, AT, INT)),  # ship, point, yaw

@@ -82,6 +82,7 @@ class Ledger:
         """Every change held, in the order it came to this ledger, from
         position `arrivals_start` on (the ones before were forgotten)."""
         self.arrivals_start = 0
+        self._base_digest: Hash | None = None
         self.base: Keyframe | None = None
         """The keyframe this ledger starts from; None for the initial state."""
         self.marks: dict[int, Hash] = {}
@@ -157,6 +158,14 @@ class Ledger:
     def latest_clock(self) -> int:
         """The highest clock held: this replica's next write is past it."""
         return self._sorted[-1][0] if self._sorted else self.base_clock
+
+    def base_digest(self) -> Hash:
+        """The digest of the state it started from ("" with no base)."""
+        if self.base is None:
+            return ""
+        if self._base_digest is None:
+            self._base_digest = json_hash(self.base.state)
+        return self._base_digest
 
     @property
     def base_clock(self) -> int:
@@ -254,6 +263,7 @@ class Ledger:
             )
         self.log.rebase(keyframe)
         self.base = Keyframe(keyframe.clock, copy.deepcopy(keyframe.state))
+        self._base_digest: Hash | None = None
         removed = bisect.bisect_right(self._sorted, (keyframe.clock, "\U0010ffff"))
         self._sorted = self._sorted[removed:]
         first_kept = next(

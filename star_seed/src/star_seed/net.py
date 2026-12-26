@@ -27,7 +27,12 @@ every peer has marked with the same digest is agreed: each peer holds all
 of history up to it, so each forgets that history (`keep_keyframes`) and
 starts from the keyframe. A peer whose cursor is from before that (it
 restarted with nothing, or is new) gets the keyframe in the batch, and
-starts from it too. A peer that's down or cut off holds every horizon,
+starts from it too. A peer that has marked that keyframe itself (it
+says which clocks it has marked when it asks) gets only its clock and
+digest, {"clock": ..., "digest": ...}, and starts from its own mark: an
+idle peer's newest arrivals may all be from before an agreement, so a
+busy puller's cursor can be behind it though it holds all of it. A
+peer that's down or cut off holds every horizon,
 and so every agreement, back: nothing is forgotten without it.
 
 The fetch is a function, so peers link the same way in one process (the
@@ -52,8 +57,10 @@ from .codec import change_line, change_of_line
 from .ledger import Ledger
 
 Batch = dict[str, Any]
-Fetch = Callable[[int], Batch]
-"""Asks a peer for its changes after a cursor.
+Marked = tuple[int, ...]
+"""The clocks a puller has marked keyframes at."""
+Fetch = Callable[[int, Marked], Batch]
+"""Asks a peer for its changes after a cursor, saying what it marked.
 
 Raises:
     OSError: If it can't be reached.
@@ -87,9 +94,10 @@ class Remote:
     """Its keyframes, as it last advertised them."""
 
 
-def batch_since(ledger: Ledger, epoch: str, cursor: int) -> Batch:
+def batch_since(ledger: Ledger, epoch: str, cursor: int, marked: Marked = ()) -> Batch:
     """The changes after `cursor` in arrival order (at most BATCH_LIMIT),
-    with this ledger's marks, and its base if `cursor` is before it."""
+    with this ledger's marks, and its base if `cursor` is before it: as a
+    digest if the puller `marked` it too, else whole."""
     start = max(cursor, ledger.arrivals_start)
     changes = ledger.arrivals_from(start, BATCH_LIMIT)
     batch = {
@@ -100,9 +108,23 @@ def batch_since(ledger: Ledger, epoch: str, cursor: int) -> Batch:
         "more": start + len(changes) < ledger.arrival_count(),
         "marks": sorted([clock, digest] for clock, digest in ledger.marks.items()),
     }
-    if cursor < ledger.arrivals_start and ledger.base is not None:
-        batch["base"] = {"clock": ledger.base.clock, "state": ledger.base.state}
+    base = ledger.base
+    if cursor < ledger.arrivals_start and base is not None:
+        if base.clock in marked:
+            batch["base"] = {"clock": base.clock, "digest": ledger.base_digest()}
+        else:
+            batch["base"] = {"clock": base.clock, "state": base.state}
     return batch
+
+
+def marked_of(ledger: Ledger) -> Marked:
+    return tuple(sorted(ledger.marks))
+
+
+def is_base_usable(ledger: Ledger, base: dict) -> bool:
+    """Whether a batch's base can be started from: whole, or the digest
+    of a keyframe marked here."""
+    return "state" in base or ledger.marks.get(base["clock"]) == base.get("digest")
 
 
 def take_batch(ledger: Ledger, remote: Remote, batch: Batch) -> int:
@@ -110,7 +132,10 @@ def take_batch(ledger: Ledger, remote: Remote, batch: Batch) -> int:
     ours; returns how many changes were new."""
     base = batch.get("base")
     if base is not None and base["clock"] > ledger.base_clock:
-        ledger.rebase(Keyframe(base["clock"], base["state"]))
+        if "state" in base:
+            ledger.rebase(Keyframe(base["clock"], base["state"]))
+        else:
+            ledger.rebase_to_mark(base["clock"])
     remote.marks = {clock: digest for clock, digest in batch.get("marks", [])}
     new = ledger.merge(change_of_line(line) for line in batch["changes"])
     remote.cursor = batch["next"]
@@ -128,16 +153,20 @@ def pull_from(
     Raises:
         SyncError: If it can't be reached.
     """
-    taken = 0
+    taken, marked = 0, marked_of(ledger)
     while True:
         try:
-            batch = remote.fetch(remote.cursor)
+            batch = remote.fetch(remote.cursor, marked)
         except OSError as error:
             remote.reachable = False
             raise SyncError(f"{remote.name}: {error}") from None
         remote.reachable = True
         if batch["epoch"] != remote.epoch:  # it restarted: from the start
             remote.epoch, remote.cursor = batch["epoch"], 0
+            continue
+        base = batch.get("base")
+        if base is not None and not is_base_usable(ledger, base):
+            marked = ()  # our mark differs from theirs: ask for it whole
             continue
         with lock:
             taken += take_batch(ledger, remote, batch)
@@ -183,10 +212,11 @@ def diverged_from(ledger: Ledger, remotes: list[Remote]) -> list[int]:
 def fetch_over_http(url: str, timeout: float = 2.0) -> Fetch:
     """A fetch that asks `url`/sync?since=<cursor>."""
 
-    def fetch(cursor: int) -> Batch:
+    def fetch(cursor: int, marked: Marked) -> Batch:
+        query = f"since={cursor}&marked={','.join(map(str, marked))}"
         try:
             with urllib.request.urlopen(
-                f"{url}/sync?since={cursor}", timeout=timeout
+                f"{url}/sync?{query}", timeout=timeout
             ) as response:
                 return json.loads(response.read())
         except (urllib.error.URLError, ValueError) as error:

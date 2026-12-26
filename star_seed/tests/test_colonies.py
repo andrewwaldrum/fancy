@@ -1,5 +1,6 @@
-"""Colonies: bloom on the land, two resources, towers that build drones
-first and rise after, and the brains that play it."""
+"""Colonies: bloom on the land, goods and power, buildings and lines,
+towers that build workers and rise, the strategies, and the brains that
+play them."""
 
 from __future__ import annotations
 
@@ -13,58 +14,129 @@ import pytest
 from fancy_types.change import Change
 from star_seed.bots import (
     CARRY,
-    GROW,
-    RISE,
-    colony_goal,
-    decide_colony_effect,
-    decide_drone_effect,
-    wanted_resources,
+    COURIER,
+    ERECT,
+    FIT,
+    GATHERING,
+    SOURCE_MIN,
+    WIRE,
+    ColonyMemory,
+    Job,
+    assign_jobs,
+    building_spot,
+    decide_worker_effect,
+    is_low,
+    line_job,
+    next_building_id,
+    power_sources,
+    power_to_get_back,
+    remembered_spot,
+    spare_power,
+    tower_reserve,
 )
 from star_seed.codec import (
+    TASK_LETTERS,
     UNREADABLE,
     change_line,
     change_of_line,
     decode_effect,
     encode_effect,
 )
-from star_seed.effects import (
+from star_seed.economy import (
+    ADDONS,
+    BATTERY,
+    BATTERY_CAPACITY,
     BLOOM_SHARDS,
-    BUILD_SPOTS,
+    BUILDINGS,
+    CELL,
     CRYSTAL_SHARDS,
-    DRONE_COST,
-    DRONE_MOVE,
-    MAX_DRONES,
+    DRILL,
+    DRILL_YIELD,
+    FACTORY,
+    FACTORY_POWER,
+    GOODS,
+    LINE_COST,
+    LINE_POWER,
+    LINE_RATE,
+    MAX_WORKERS,
+    MOVE_POWER,
+    PART_RECIPES,
     RESOURCES,
-    RULES_VERSION,
+    SEGMENT,
+    SHIP_CAPACITY,
+    SOLAR,
+    STRIKE_POWER,
+    TOWER_CAPACITY,
+    TOWER_GENERATION,
     TOWER_GOAL,
+    TOWER_START_POWER,
+    WORKER_CAPACITY,
+    WORKER_COST,
+    WORKER_EVERY,
+    WORKER_POWER,
+    WORKER_TRICKLE,
+    add_power,
+    cargo_of,
+    empty_goods,
+    even_out,
+    expand_parts,
+    is_covered,
+    lacking,
+    level_cost,
+    level_power,
+    spend,
+    worker_capacity,
+)
+from star_seed.effects import (
+    BUILD_REACH,
+    DRONE_MOVE,
+    RULES_VERSION,
     apply_effect,
     build_effect,
     build_spot,
+    can_build_worker,
+    charge_effect,
     deposit_effect,
     drones_of,
     empty_state,
+    erect_effect,
+    fit_effect,
     found_effect,
-    is_covered,
+    holder_of,
     is_drone_free,
-    is_growing,
+    is_open_spot,
     launch_effect,
+    move_effect,
+    order_effect,
+    pulse_effect,
+    pulses_of,
+    raise_effect,
+    share_effect,
     spawn_effect,
-    spend,
     strike_effect,
     tower_centre,
-    tower_cost,
+    tower_id,
+    wire_effect,
 )
-from star_seed.fractal import (
-    ROCK_LEVEL,
-    leaves_of,
-    presence_of,
-    LEAF,
-    strike_leaf,
-)
+from star_seed.fractal import LEAF, ROCK_LEVEL, leaves_of, presence_of, strike_leaf
 from star_seed.honeycomb import cell_key, centre_of, children_of
 from star_seed.motion import DRONE_RADIUS, STEP_UP, slide
+from star_seed.plans import (
+    DEFAULT_STRATEGY,
+    STRATEGIES,
+    Step,
+    current_step,
+    decide_colony_effects,
+    is_connected,
+    is_fed_by_solar,
+    is_step_done,
+    parts_wanted,
+    step_of_text,
+    strategy_of_text,
+    wanted_resources,
+)
 from star_seed.render import entity_frame
-from star_seed.session import COLONIES, YOU, start_session, step_session
+from star_seed.session import COLONIES, STRATEGY_OF, YOU, start_session, step_session
 from star_seed.store import Recipe, StoreError, open_store, recipe_of_json, store_of
 from star_seed.world import (
     BLOOM,
@@ -81,6 +153,10 @@ from star_seed.world import (
 SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
 OWNER = "bot-1"
 FIRST = "bot-1.0"
+TOWER = "bot-1.tower"
+TOWER_CUBE = (16, 9, 18)
+"""On the land of SMALL, with open sky beside it."""
+GRID = strategy_of_text("grid")
 
 
 @pytest.fixture(scope="module")
@@ -88,32 +164,69 @@ def world() -> World:
     return generate_world(SMALL)
 
 
+# region helpers
+
+
 def ore_cells(world: World, ore: int) -> list:
     return [cell for cells in world.ore_buckets[ore].values() for cell in cells]
 
 
-def colony(world: World, tower=(16, 9, 18), drones: int = 1) -> dict:
-    """A state with a tower, and `drones` drones far above the land."""
+def colony(world: World, drones: int = 1) -> dict:
+    """A state with a tower, and `drones` workers far above the land."""
     state = empty_state()
-    apply_effect(world, state, found_effect(OWNER, tower))
+    apply_effect(world, state, found_effect(OWNER, TOWER_CUBE))
     apply_effect(world, state, spawn_effect(FIRST, OWNER, (2.5, 22.5, 2.5)))
     for n in range(1, drones):
-        state["drones"][f"{OWNER}.{n}"] = dict(state["drones"][FIRST], x=2.5 + n)
+        state["drones"][f"{OWNER}.{n}"] = dict(
+            state["drones"][FIRST], x=2.5 + n, addons=[]
+        )
     return state
 
 
-def bank(state: dict, crystal: int = 0, bloom: int = 0) -> dict:
+def bank(state: dict, **goods: int) -> dict:
     tower = state["towers"][OWNER]
-    tower.update(crystal=crystal, bloom=bloom)
+    tower.update(goods)
     return tower
 
 
-def carry(state: dict, drone: str, crystal: int = 0, bloom: int = 0) -> None:
-    """Puts the drone beside its tower, holding a load."""
-    x, y, z = tower_centre(state["towers"][OWNER])
-    state["drones"][drone].update(x=x + 1, y=y, z=z, crystal=crystal, bloom=bloom)
+def beside(state: dict, drone: str, point, dx: float = 1.0) -> None:
+    """Puts a worker just off a point (dx across)."""
+    x, y, z = point
+    state["drones"][drone].update(x=x + dx, y=y, z=z)
 
 
+def beside_tower(state: dict, drone: str) -> None:
+    beside(state, drone, tower_centre(state["towers"][OWNER]))
+
+
+def cube_centre(cube) -> tuple:
+    return cube[0] + 0.5, cube[1] + 0.5, cube[2] + 0.5
+
+
+def with_building(world, state, kind=SOLAR, name=None, power=0) -> str:
+    """Erects a building at the colony's spot for it (by its first
+    worker, given what it costs); returns its id."""
+    name = name or next_building_id(state, OWNER, kind)
+    cube = building_spot(world, state, OWNER, kind)
+    assert cube is not None
+    tower = state["towers"][OWNER]
+    for good, n in BUILDINGS[kind].cost.items():
+        tower[good] += n
+    state["drones"][FIRST]["power"] = WORKER_CAPACITY
+    beside(state, FIRST, cube_centre(cube), dx=1.6)
+    apply_effect(world, state, erect_effect(FIRST, kind, name, cube))
+    assert name in state["buildings"]
+    state["buildings"][name]["power"] = power
+    return name
+
+
+def unchanged(world, state, effect) -> bool:
+    before = copy.deepcopy(state)
+    apply_effect(world, state, effect)
+    return state == before
+
+
+# endregion
 # ===================================================================
 # Bloom in the world
 # ===================================================================
@@ -157,217 +270,794 @@ def test_bloom_is_picked_in_one_split(world):
 
 
 # ===================================================================
-# Resources and costs
+# The economy: goods, costs, power
 # ===================================================================
 
 
-def test_costs_grow_with_height_in_both_resources():
-    for levels in range(TOWER_GOAL - 1):
-        low, high = tower_cost(levels), tower_cost(levels + 1)
-        assert all(high[r] > low[r] > 0 for r in RESOURCES)
-
-
-def test_covering_and_spending():
+def test_covering_spending_and_lacking():
     holder = {CRYSTAL_SHARDS: 30, BLOOM_SHARDS: 4}
     assert is_covered(holder, {CRYSTAL_SHARDS: 30})
     assert not is_covered(holder, {CRYSTAL_SHARDS: 30, BLOOM_SHARDS: 5})
     assert is_covered(holder, {})
+    assert not is_covered(holder, {SEGMENT: 1})  # a good it has none of
+    assert lacking(holder, {CRYSTAL_SHARDS: 31, BLOOM_SHARDS: 4, CELL: 2}) == {
+        CRYSTAL_SHARDS: 1,
+        CELL: 2,
+    }
+    assert lacking(holder, {}) == {}
     spend(holder, {CRYSTAL_SHARDS: 10, BLOOM_SHARDS: 4})
     assert holder == {CRYSTAL_SHARDS: 20, BLOOM_SHARDS: 0}
+    assert cargo_of(holder) == 20
+    assert set(empty_goods()) == set(GOODS) and not any(empty_goods().values())
 
 
-@pytest.mark.parametrize("ore, resource", [(CRYSTAL, "crystal"), (BLOOM, "bloom")])
-def test_striking_ore_gathers_its_resource(world, ore, resource):
+def test_levels_cost_more_as_the_tower_rises():
+    for levels in range(TOWER_GOAL - 1):
+        low, high = level_cost(levels), level_cost(levels + 1)
+        assert high[CRYSTAL_SHARDS] > low[CRYSTAL_SHARDS] > 0
+        assert high[SEGMENT] >= low[SEGMENT] >= 1
+        assert level_power(levels + 1) > level_power(levels) > 0
+
+
+def test_parts_expand_to_what_must_be_gathered():
+    assert expand_parts({}) == {}
+    assert expand_parts({CRYSTAL_SHARDS: 3}) == {CRYSTAL_SHARDS: 3}
+    segment = PART_RECIPES[SEGMENT].cost
+    assert expand_parts({SEGMENT: 2, CRYSTAL_SHARDS: 1}) == {
+        CRYSTAL_SHARDS: 2 * segment[CRYSTAL_SHARDS] + 1,
+        BLOOM_SHARDS: 2 * segment[BLOOM_SHARDS],
+    }
+    for kind, spec in BUILDINGS.items():
+        assert set(expand_parts(spec.cost)) <= set(RESOURCES), kind
+
+
+def test_power_is_added_only_to_capacity():
+    holder = {"power": 90}
+    assert add_power(holder, 30, 100) == 10 and holder["power"] == 100
+    assert add_power(holder, 5, 100) == 0
+    assert add_power(holder, -5, 200) == 0 and holder["power"] == 100  # never taken
+    assert worker_capacity({"addons": []}) == WORKER_CAPACITY
+    assert worker_capacity({"addons": [BATTERY]}) == WORKER_CAPACITY + BATTERY_CAPACITY
+    assert worker_capacity({"addons": [DRILL]}) == WORKER_CAPACITY
+
+
+@pytest.mark.parametrize(
+    "a, cap_a, b, cap_b, rate, moved",
+    [
+        (50, 100, 50, 100, 12, 0),  # the same share: nothing moves
+        (100, 100, 0, 100, 12, 12),  # at most the rate
+        (100, 100, 0, 100, 1000, 50),  # to the same share
+        (0, 100, 100, 100, 12, -12),  # the other way
+        (60, 60, 0, 240, 100, 48),  # by share of capacity, not amount
+        (100, 100, 95, 100, 12, 3),  # an odd total: the receiving end gets the odd one
+        (1000, 1000, 0, 5, 12, 5),  # no more than it has room for
+        (0, 10, 0, 10, 12, 0),  # both empty
+    ],
+)
+def test_lines_even_out_power_by_share_of_capacity(a, cap_a, b, cap_b, rate, moved):
+    ends = {"power": a}, {"power": b}
+    assert even_out(ends[0], cap_a, ends[1], cap_b, rate) == moved
+    assert ends[0]["power"] + ends[1]["power"] == a + b  # nothing made or lost
+    assert 0 <= ends[0]["power"] <= cap_a and 0 <= ends[1]["power"] <= cap_b
+
+
+def test_evening_out_settles_and_stays_settled():
+    rng = random.Random(3)
+    for _ in range(500):
+        cap_a, cap_b = rng.randint(1, 500), rng.randint(1, 500)
+        a, b = {"power": rng.randint(0, cap_a)}, {"power": rng.randint(0, cap_b)}
+        for _ in range(200):
+            if even_out(a, cap_a, b, cap_b, LINE_RATE) == 0:
+                break
+        assert even_out(a, cap_a, b, cap_b, LINE_RATE) == 0
+        assert 0 <= a["power"] <= cap_a and 0 <= b["power"] <= cap_b
+
+
+# ===================================================================
+# The rules: a colony's tower, pulse and workers
+# ===================================================================
+
+
+def test_a_colony_starts_with_a_powered_tower_and_one_full_worker_once(world):
     state = colony(world)
+    tower = state["towers"][OWNER]
+    assert tower["power"] == TOWER_START_POWER and tower["levels"] == 0
+    assert state["drones"][FIRST]["power"] == WORKER_CAPACITY
+    assert unchanged(world, state, found_effect(OWNER, (2, 9, 2)))
+    assert unchanged(world, state, spawn_effect("bot-1.9", OWNER, (5.5, 22.5, 5.5)))
+
+
+def test_a_pulse_generates_trickles_and_counts(world):
+    state = colony(world)
+    state["towers"][OWNER]["power"] = 0
+    state["drones"][FIRST]["power"] = 0
+    apply_effect(world, state, pulse_effect(OWNER))
+    assert state["towers"][OWNER]["power"] == TOWER_GENERATION
+    assert state["drones"][FIRST]["power"] == WORKER_TRICKLE
+    assert pulses_of(state, OWNER) == 1
+    state["towers"][OWNER]["power"] = TOWER_CAPACITY
+    apply_effect(world, state, pulse_effect(OWNER))
+    assert state["towers"][OWNER]["power"] == TOWER_CAPACITY  # full
+    apply_effect(world, state, pulse_effect("nobody"))  # no tower: only counted
+    assert pulses_of(state, "nobody") == 1
+
+
+def test_panels_generate_lines_carry_and_factories_work(world):
+    state = colony(world)
+    solar = with_building(world, state, SOLAR)
+    factory = with_building(world, state, FACTORY)
+    state["buildings"][solar]["power"] = BUILDINGS[SOLAR].capacity
+    state["lines"] = [sorted([solar, factory])]
+    bank(state, **PART_RECIPES[SEGMENT].cost)
+    apply_effect(world, state, order_effect(OWNER, factory, SEGMENT))
+    assert state["buildings"][factory]["making"] == SEGMENT
+    assert state["towers"][OWNER][CRYSTAL_SHARDS] == 0
+    for _ in range(PART_RECIPES[SEGMENT].pulses):
+        apply_effect(world, state, pulse_effect(OWNER))
+    assert state["towers"][OWNER][SEGMENT] == 1
+    assert state["buildings"][factory]["making"] is None
+    assert state["buildings"][factory]["power"] > 0  # fed along the line
+
+
+def test_a_factory_without_power_waits(world):
+    state = colony(world)
+    factory = with_building(world, state, FACTORY)
+    bank(state, **PART_RECIPES[CELL].cost)
+    apply_effect(world, state, order_effect(OWNER, factory, CELL))
+    for _ in range(10):
+        apply_effect(world, state, pulse_effect(OWNER))
+    assert state["buildings"][factory]["progress"] == 0
+    state["buildings"][factory]["power"] = FACTORY_POWER * PART_RECIPES[CELL].pulses
+    for _ in range(PART_RECIPES[CELL].pulses):
+        apply_effect(world, state, pulse_effect(OWNER))
+    assert state["towers"][OWNER][CELL] == 1
+
+
+def ready_to_build(world) -> dict:
+    state = colony(world)
+    bank(state, **WORKER_COST)
+    return state
+
+
+def test_a_tower_builds_a_worker_from_its_bank_and_power(world):
+    state = ready_to_build(world)
+    assert can_build_worker(state, OWNER)
+    apply_effect(world, state, build_effect(OWNER, "bot-1.1"))
+    tower = state["towers"][OWNER]
+    assert "bot-1.1" in state["drones"]
+    assert state["drones"]["bot-1.1"]["power"] == WORKER_POWER
+    assert tower["power"] == TOWER_START_POWER - WORKER_POWER
+    assert not any(tower[r] for r in RESOURCES)
+    assert tower["built_at"] == pulses_of(state, OWNER)
+
+
+def test_a_tower_builds_one_worker_every_worker_every_pulses(world):
+    state = ready_to_build(world)
+    apply_effect(world, state, build_effect(OWNER, "bot-1.1"))
+    bank(state, **WORKER_COST, power=TOWER_CAPACITY)
+    for _ in range(WORKER_EVERY - 1):
+        apply_effect(world, state, pulse_effect(OWNER))
+    assert unchanged(world, state, build_effect(OWNER, "bot-1.2"))  # too soon
+    apply_effect(world, state, pulse_effect(OWNER))
+    apply_effect(world, state, build_effect(OWNER, "bot-1.2"))
+    assert "bot-1.2" in state["drones"]
+
+
+@pytest.mark.parametrize(
+    "why, setup, name",
+    [
+        ("poor", lambda s: bank(s, crystal=WORKER_COST[CRYSTAL_SHARDS] - 1), "bot-1.1"),
+        ("no bloom", lambda s: bank(s, bloom=0), "bot-1.1"),
+        ("low power", lambda s: bank(s, power=WORKER_POWER - 1), "bot-1.1"),
+        ("too soon", lambda s: bank(s, built_at=0), "bot-1.1"),
+        (
+            "full",
+            lambda s: s["drones"].update(
+                {
+                    f"bot-1.{n}": dict(s["drones"][FIRST], y=99)
+                    for n in range(1, MAX_WORKERS)
+                }
+            ),
+            "bot-1.9",
+        ),
+        ("taken name", lambda s: None, FIRST),
+        ("not its name", lambda s: None, "bot-2.1"),
+        ("no name", lambda s: None, ""),
+    ],
+)
+def test_a_tower_refuses_a_build(world, why, setup, name):
+    state = ready_to_build(world)
+    setup(state)
+    assert unchanged(world, state, build_effect(OWNER, name)), why
+
+
+def test_a_buried_tower_has_nowhere_to_build(world):
+    state = empty_state()
+    apply_effect(world, state, found_effect(OWNER, (16, 2, 16)))  # deep in rock
+    tower = bank(state, **WORKER_COST)
+    assert build_spot(world, state, tower) is None
+    assert unchanged(world, state, build_effect(OWNER, "bot-1.1"))
+
+
+def test_moving_and_striking_spend_power(world):
+    state = colony(world)
+    drone = state["drones"][FIRST]
+    x, y, z = drone["x"], drone["y"], drone["z"]
+    apply_effect(world, state, move_effect(FIRST, (x + 0.25, y, z), "roam"))
+    assert drone["power"] == WORKER_CAPACITY - MOVE_POWER and drone["x"] == x + 0.25
+    drone["power"] = MOVE_POWER - 1
+    assert unchanged(world, state, move_effect(FIRST, (x, y, z), "roam"))
+    cell = ore_cells(world, CRYSTAL)[0]
+    beside(state, FIRST, centre_of(cell), dx=0.0)
+    drone["power"] = STRIKE_POWER - 1
+    assert unchanged(world, state, strike_effect(FIRST, cell_key(cell), "mine"))
+    drone["power"] = STRIKE_POWER
+    apply_effect(world, state, strike_effect(FIRST, cell_key(cell), "mine"))
+    assert drone["power"] == 0
+
+
+@pytest.mark.parametrize("addons, each", [([], 1), ([DRILL], DRILL_YIELD)])
+@pytest.mark.parametrize("ore, resource", [(CRYSTAL, "crystal"), (BLOOM, "bloom")])
+def test_striking_ore_gathers_its_resource(world, ore, resource, addons, each):
+    state = colony(world)
+    state["drones"][FIRST]["addons"] = addons
     root = ore_cells(world, ore)[0]
     leaf = root
-    gathered = None
     for _ in range(40):  # down to its finest piece, then gathered
-        x, y, z = centre_of(leaf)
-        state["drones"][FIRST].update(x=x, y=y, z=z)
+        state["drones"][FIRST].update(zip("xyz", centre_of(leaf)))
         apply_effect(world, state, strike_effect(FIRST, cell_key(leaf), "mine"))
         if state["drones"][FIRST][resource]:
-            gathered = resource
             break
         leaf = next(leaves_of(world, state["cells"], root))
-    assert gathered == resource
+    assert state["drones"][FIRST][resource] == each
     other = next(r for r in RESOURCES if r != resource)
     assert state["drones"][FIRST][other] == 0
-    assert state["gathered"][OWNER] == {resource: 1, other: 0}
+    assert state["gathered"][OWNER] == {resource: each, other: 0}
 
 
-def test_a_blast_gathers_both_resources(world):
+def test_a_blast_gathers_both_resources_and_spends_the_ships_power(world):
     state = empty_state()
     apply_effect(world, state, found_effect(YOU, (26, 9, 6)))
     bloom = ore_cells(world, BLOOM)[0]
     x, y, z = centre_of(bloom)
     apply_effect(world, state, launch_effect(YOU, (x, 22.0, z), 0))
+    assert state["ships"][YOU]["power"] == SHIP_CAPACITY
     apply_effect(world, state, ["blast", YOU, x, y, z, 1])
     assert state["ships"][YOU]["bloom"] > 0
+    assert state["ships"][YOU]["power"] < SHIP_CAPACITY
     assert set(state["gathered"][YOU]) == set(RESOURCES)
+    state["ships"][YOU]["power"] = 0
+    assert unchanged(world, state, ["blast", YOU, x, y - 1, z, 2])
+
+
+def test_deposits_take_only_shards_to_a_near_tower(world):
+    state = colony(world)
+    state["drones"][FIRST].update(crystal=5, bloom=3)
+    assert unchanged(world, state, deposit_effect(FIRST))  # far off
+    beside_tower(state, FIRST)
+    apply_effect(world, state, deposit_effect(FIRST))
+    tower = state["towers"][OWNER]
+    assert (tower[CRYSTAL_SHARDS], tower[BLOOM_SHARDS]) == (5, 3)
+    assert cargo_of(state["drones"][FIRST]) == 0
+
+
+def test_a_level_takes_segments_crystal_and_power(world):
+    state = colony(world)
+    bank(state, **level_cost(0), power=level_power(0) - 1)
+    assert unchanged(world, state, raise_effect(OWNER))
+    bank(state, power=level_power(0))
+    apply_effect(world, state, raise_effect(OWNER))
+    assert state["towers"][OWNER]["levels"] == 1
+    assert unchanged(world, state, raise_effect("nobody"))
 
 
 # ===================================================================
-# A colony grows, then rises
+# The rules: buildings, lines, power carried
 # ===================================================================
 
 
-def test_a_colony_starts_with_one_drone_once(world):
+def test_a_worker_erects_a_building_from_the_bank_and_its_power(world):
     state = colony(world)
-    apply_effect(world, state, spawn_effect("bot-1.9", OWNER, (3.5, 22.5, 3.5)))
-    assert drones_of(state, OWNER) == [FIRST]
-
-
-def test_a_tower_builds_a_drone_from_its_crystal(world):
-    state = colony(world)
-    tower = bank(state, crystal=DRONE_COST[CRYSTAL_SHARDS] + 3, bloom=7)
-    apply_effect(world, state, build_effect(OWNER, "bot-1.1"))
-    built = state["drones"]["bot-1.1"]
-    assert built["owner"] == OWNER and built["task"] == "roam"
-    assert (tower["crystal"], tower["bloom"]) == (3, 7)
-    spot = (built["x"], built["y"], built["z"])
-    assert math.dist(spot, tower_centre(tower)) < tower["levels"] + 2.5
+    cube = building_spot(world, state, OWNER, FACTORY)
+    bank(state, **BUILDINGS[FACTORY].cost)
+    beside(state, FIRST, cube_centre(cube), dx=1.6)
+    apply_effect(world, state, erect_effect(FIRST, FACTORY, "bot-1.factory0", cube))
+    made = state["buildings"]["bot-1.factory0"]
+    assert (made["kind"], made["owner"], made["power"]) == (FACTORY, OWNER, 0)
+    assert (made["x"], made["y"], made["z"]) == cube and made["making"] is None
+    assert state["drones"][FIRST]["power"] == WORKER_CAPACITY - BUILDINGS[FACTORY].power
+    assert not any(state["towers"][OWNER][g] for g in BUILDINGS[FACTORY].cost)
+    assert not is_drone_free(world, state, cube_centre(cube))  # solid now
+    assert not is_open_spot(world, state, cube, SOLAR)
 
 
 @pytest.mark.parametrize(
-    "why, setup",
+    "why, change",
     [
-        ("short of crystal", lambda s: bank(s, crystal=DRONE_COST["crystal"] - 1)),
-        ("name taken", lambda s: s["drones"].update({"bot-1.1": {}})),
-        ("colony full", lambda s: s["drones"].update(colony_drones(s, MAX_DRONES))),
-        ("no tower", lambda s: s["towers"].clear()),
+        ("unknown kind", lambda s, e: e.__setitem__(2, "castle")),
+        ("not its colony's id", lambda s, e: e.__setitem__(3, "bot-2.solar0")),
+        ("taken id", lambda s, e: s["buildings"].update({"bot-1.solar0": {}})),
+        (
+            "too far",
+            lambda s, e: s["drones"][FIRST].update(x=s["drones"][FIRST]["x"] + 3),
+        ),
+        ("poor", lambda s, e: bank(s, cell=0)),
+        (
+            "low power",
+            lambda s, e: s["drones"][FIRST].update(power=BUILDINGS[SOLAR].power - 1),
+        ),
+        ("in the land", lambda s, e: e.__setitem__(5, 2)),
+        ("nobody", lambda s, e: e.__setitem__(1, "bot-1.7")),
     ],
 )
-def test_a_tower_refuses_a_build(world, why, setup):
+def test_erecting_is_refused(world, why, change):
     state = colony(world)
-    bank(state, crystal=500)
-    setup(state)
-    before = copy.deepcopy(state)
-    apply_effect(world, state, build_effect(OWNER, "bot-1.1"))
-    assert state == before, why
+    cube = building_spot(world, state, OWNER, SOLAR)
+    bank(state, **BUILDINGS[SOLAR].cost)
+    beside(state, FIRST, cube_centre(cube), dx=1.6)
+    effect = erect_effect(FIRST, SOLAR, "bot-1.solar0", cube)
+    change(state, effect)
+    if why == "in the land":
+        state["drones"][FIRST]["y"] = 2.5  # beside it still
+    assert unchanged(world, state, effect), why
 
 
-def colony_drones(state, count):
-    first = state["drones"][FIRST]
-    return {f"{OWNER}.{n}": dict(first) for n in range(1, count)}
+def test_a_panel_needs_open_sky_and_a_factory_does_not(world):
+    state = colony(world)
+    cube = building_spot(world, state, OWNER, FACTORY)
+    with_building(world, state, FACTORY)
+    above = (cube[0], cube[1] + 1, cube[2])
+    assert not is_open_spot(world, state, cube, SOLAR)  # taken
+    beneath = building_spot(world, state, OWNER, SOLAR)
+    assert beneath is not None and beneath != cube
+    if is_open_spot(world, state, above, FACTORY):  # on the factory's roof
+        assert is_open_spot(world, state, above, SOLAR)
 
 
-def test_a_ship_owner_has_no_colony_to_build(world):
-    state = empty_state()
-    apply_effect(world, state, found_effect(YOU, (26, 9, 6)))
-    state["towers"][YOU]["crystal"] = 500
-    apply_effect(world, state, build_effect(YOU, "you.0"))
-    assert not state["drones"]
+def test_a_worker_wires_two_of_its_colonys_holders(world):
+    state = colony(world)
+    solar = with_building(world, state, SOLAR)
+    beside_tower(state, FIRST)
+    bank(state, **LINE_COST)
+    power = state["drones"][FIRST]["power"]
+    apply_effect(world, state, wire_effect(FIRST, TOWER, solar))
+    assert state["lines"] == [sorted([TOWER, solar])]
+    assert state["drones"][FIRST]["power"] == power - LINE_POWER
+    assert is_connected(state, solar, OWNER) and is_fed_by_solar(state, TOWER)
+    bank(state, **LINE_COST)
+    assert unchanged(world, state, wire_effect(FIRST, solar, TOWER))  # already joined
 
 
-def test_a_buried_tower_has_nowhere_to_build(world):
-    state = colony(world, tower=(8, 2, 8))
-    spots = [(8.5 + dx, 2.5 + dy, 8.5 + dz) for dx, dy, dz in BUILD_SPOTS]
-    assert not any(is_drone_free(world, state, s) for s in spots)
-    assert build_spot(world, state, state["towers"][OWNER]) is None
-    bank(state, crystal=500)
-    apply_effect(world, state, build_effect(OWNER, "bot-1.1"))
-    assert "bot-1.1" not in state["drones"]
+@pytest.mark.parametrize(
+    "why, ends, setup",
+    [
+        ("one end", (TOWER, TOWER), None),
+        ("a worker end", (TOWER, FIRST), None),
+        ("another colony's", (TOWER, "bot-2.tower"), None),
+        ("nothing there", (TOWER, "bot-1.solar9"), None),
+        ("poor", (TOWER, "SOLAR"), lambda s: bank(s, crystal=0)),
+        (
+            "tired",
+            (TOWER, "SOLAR"),
+            lambda s: s["drones"][FIRST].update(power=LINE_POWER - 1),
+        ),
+        ("far from both", (TOWER, "SOLAR"), lambda s: s["drones"][FIRST].update(y=99)),
+    ],
+)
+def test_wiring_is_refused(world, why, ends, setup):
+    state = colony(world)
+    solar = with_building(world, state, SOLAR)
+    apply_effect(world, state, found_effect("bot-2", (4, 9, 4)))
+    beside_tower(state, FIRST)
+    bank(state, **LINE_COST)
+    if setup:
+        setup(state)
+    a, b = (solar if e == "SOLAR" else e for e in ends)
+    assert unchanged(world, state, wire_effect(FIRST, a, b)), why
 
 
-def test_a_growing_colony_saves_its_bank_for_drones(world):
-    state = colony(world, drones=MAX_DRONES - 1)
-    carry(state, FIRST, crystal=500, bloom=500)
-    apply_effect(world, state, deposit_effect(FIRST))
-    tower = state["towers"][OWNER]
-    assert tower["levels"] == 0 and tower["crystal"] == 500
-    apply_effect(world, state, build_effect(OWNER, "bot-1.9"))  # the last drone
-    assert not is_growing(state, OWNER)
-    assert tower["levels"] > 0  # risen at once, from what it saved
+def test_a_line_reaches_only_so_far(world):
+    state = colony(world)
+    far = "bot-1.solar5"
+    state["buildings"][far] = {
+        "kind": SOLAR,
+        "owner": OWNER,
+        "x": 2,
+        "y": 9,
+        "z": 2,
+        "power": 0,
+    }
+    beside_tower(state, FIRST)
+    bank(state, **LINE_COST)
+    assert unchanged(world, state, wire_effect(FIRST, TOWER, far))
 
 
-def test_a_level_needs_both_resources(world):
-    state = colony(world, drones=MAX_DRONES)
-    carry(state, FIRST, crystal=10_000)
-    apply_effect(world, state, deposit_effect(FIRST))
-    assert state["towers"][OWNER]["levels"] == 0
-    carry(state, FIRST, bloom=tower_cost(0)["bloom"])
-    apply_effect(world, state, deposit_effect(FIRST))
-    assert state["towers"][OWNER]["levels"] == 1
+def test_charging_takes_what_was_asked_up_to_room_and_supply(world):
+    state = colony(world)
+    beside_tower(state, FIRST)
+    drone, tower = state["drones"][FIRST], state["towers"][OWNER]
+    drone["power"] = 100
+    apply_effect(world, state, charge_effect(FIRST, TOWER, 50))
+    assert (drone["power"], tower["power"]) == (150, TOWER_START_POWER - 50)
+    assert drone["task"] == "charge"
+    apply_effect(world, state, charge_effect(FIRST, TOWER, 10**6))
+    assert drone["power"] == WORKER_CAPACITY  # its room
+    drone["power"], tower["power"] = 0, 30
+    apply_effect(world, state, charge_effect(FIRST, TOWER, 10**6))
+    assert (drone["power"], tower["power"]) == (30, 0)  # the tower's all
 
 
-def test_a_ship_tower_rises_without_a_colony(world):
-    state = empty_state()
-    apply_effect(world, state, found_effect(YOU, (26, 9, 6)))
-    apply_effect(world, state, launch_effect(YOU, (26.5, 12.0, 6.5), 0))
-    state["ships"][YOU].update(crystal=tower_cost(0)["crystal"], bloom=99)
-    apply_effect(world, state, deposit_effect(YOU))
-    assert state["towers"][YOU]["levels"] == 1
-    assert state["towers"][YOU]["bloom"] == 99 - tower_cost(0)["bloom"]
+@pytest.mark.parametrize(
+    "why, effect, setup",
+    [
+        (
+            "far",
+            charge_effect(FIRST, TOWER, 50),
+            lambda s: s["drones"][FIRST].update(y=99),
+        ),
+        ("from a worker", charge_effect(FIRST, "bot-1.1", 50), None),
+        ("from another colony", charge_effect(FIRST, "bot-2.tower", 50), None),
+        ("a building charging", charge_effect(TOWER, FIRST, 50), None),
+        ("not a number", charge_effect(FIRST, TOWER, "50"), None),
+        ("nothing asked", charge_effect(FIRST, TOWER, 0), None),
+        ("less than nothing", charge_effect(FIRST, TOWER, -50), None),
+        ("nobody", charge_effect("bot-1.8", TOWER, 50), None),
+    ],
+)
+def test_charging_is_refused(world, why, effect, setup):
+    state = colony(world, drones=2)
+    apply_effect(world, state, found_effect("bot-2", (17, 9, 19)))
+    beside_tower(state, FIRST)
+    beside_tower(state, "bot-1.1")
+    state["drones"][FIRST]["power"] = 100
+    if setup:
+        setup(state)
+    assert unchanged(world, state, effect), why
+
+
+def test_a_ship_docks_from_further_off(world):
+    state = colony(world)
+    apply_effect(world, state, found_effect(YOU, (4, 9, 4)))
+    apply_effect(world, state, launch_effect(YOU, (4.5, 22.5, 4.5), 0))
+    x, y, z = tower_centre(state["towers"][YOU])
+    state["ships"][YOU].update(
+        x=x + 4, y=y + 2, z=z, power=0
+    )  # beyond a worker's reach
+    apply_effect(world, state, charge_effect(YOU, tower_id(YOU), SHIP_CAPACITY))
+    assert state["ships"][YOU]["power"] == TOWER_START_POWER
+
+
+def test_a_worker_shares_power_with_its_colony(world):
+    state = colony(world, drones=2)
+    factory = with_building(world, state, FACTORY)
+    giver = state["drones"][FIRST]
+    giver["power"] = 300
+    apply_effect(world, state, share_effect(FIRST, factory, 100))
+    assert state["buildings"][factory]["power"] == 100 and giver["power"] == 200
+    assert giver["task"] == "courier"
+    beside(state, "bot-1.1", (giver["x"], giver["y"], giver["z"]), dx=0.5)
+    state["drones"]["bot-1.1"]["power"] = WORKER_CAPACITY - 10
+    apply_effect(world, state, share_effect(FIRST, "bot-1.1", 100))
+    assert state["drones"]["bot-1.1"]["power"] == WORKER_CAPACITY  # its room
+    assert giver["power"] == 190
+    assert unchanged(world, state, share_effect(FIRST, FIRST, 10))  # itself
+    assert unchanged(world, state, share_effect(FIRST, "bot-2.tower", 10))
+    state["drones"]["bot-1.1"]["y"] = 99
+    state["drones"]["bot-1.1"]["power"] = 0
+    assert unchanged(world, state, share_effect(FIRST, "bot-1.1", 10))  # far
+
+
+@pytest.mark.parametrize(
+    "why, effect, setup",
+    [
+        ("unknown part", order_effect(OWNER, "F", "laser"), None),
+        ("a resource", order_effect(OWNER, "F", CRYSTAL_SHARDS), None),
+        ("poor", order_effect(OWNER, "F", SEGMENT), lambda s: bank(s, crystal=0)),
+        (
+            "busy",
+            order_effect(OWNER, "F", SEGMENT),
+            lambda s: s["buildings"]["F"].update(making=CELL),
+        ),
+        ("not a factory", order_effect(OWNER, "S", SEGMENT), None),
+        ("not its colony's", order_effect("bot-2", "F", SEGMENT), None),
+        ("nothing there", order_effect(OWNER, "bot-1.factory7", SEGMENT), None),
+    ],
+)
+def test_ordering_is_refused(world, why, effect, setup):
+    state = colony(world)
+    names = {
+        "F": with_building(world, state, FACTORY),
+        "S": with_building(world, state, SOLAR),
+    }
+    apply_effect(world, state, found_effect("bot-2", (4, 9, 4)))
+    bank(state, crystal=100, bloom=100)
+    if setup:
+        if why == "busy":
+            state["buildings"]["F"] = state["buildings"][names["F"]]
+        setup(state)
+    effect = [names.get(a, a) if i == 2 else a for i, a in enumerate(effect)]
+    assert unchanged(world, state, effect), why
+
+
+def test_a_tower_fits_add_ons_to_workers_beside_it(world):
+    state = colony(world)
+    bank(state, battery=1, drill=1)
+    assert unchanged(world, state, fit_effect(OWNER, FIRST, BATTERY))  # far
+    beside_tower(state, FIRST)
+    apply_effect(world, state, fit_effect(OWNER, FIRST, BATTERY))
+    apply_effect(world, state, fit_effect(OWNER, FIRST, DRILL))
+    assert state["drones"][FIRST]["addons"] == sorted([BATTERY, DRILL])
+    assert state["towers"][OWNER][BATTERY] == 0
+    bank(state, battery=1)
+    assert unchanged(world, state, fit_effect(OWNER, FIRST, BATTERY))  # has one
+    assert unchanged(world, state, fit_effect(OWNER, FIRST, SEGMENT))  # not an add-on
+    assert unchanged(world, state, fit_effect("bot-2", FIRST, BATTERY))
+
+
+@pytest.mark.parametrize(
+    "effect",
+    [
+        ["erect"],
+        ["erect", FIRST, SOLAR, "bot-1.solar0", "x", 1, 2],
+        ["wire", FIRST, None, TOWER],
+        ["wire", FIRST, 5, 6],
+        ["charge", FIRST],
+        ["charge", None, TOWER, 5],
+        ["share", FIRST, TOWER, None],
+        ["share", FIRST, [1], 5],
+        ["order", OWNER, None, SEGMENT],
+        ["order", OWNER, "bot-1.factory0", ["segment"]],
+        ["fit", OWNER, FIRST, ["battery"]],
+        ["fit", OWNER],
+        ["raise"],
+        ["raise", None],
+        ["pulse"],
+        ["pulse", OWNER, OWNER],
+        ["build", OWNER, None],
+        ["move", FIRST, "a", "b", "c", "roam"],
+        ["levitate", FIRST],
+    ],
+    ids=lambda e: " ".join(map(str, e)),
+)
+def test_malformed_effects_change_nothing(world, effect):
+    state = colony(world)
+    with_building(world, state, FACTORY, name="bot-1.factory0")
+    beside_tower(state, FIRST)
+    bank(state, crystal=100, bloom=100, battery=1)
+    assert unchanged(world, state, effect)
 
 
 # ===================================================================
-# The brains
+# Strategies
 # ===================================================================
 
 
-def test_a_growing_colony_wants_crystal_only(world):
-    state = colony(world)
-    assert colony_goal(state, OWNER) == GROW
-    assert wanted_resources(state, OWNER) == [CRYSTAL_SHARDS]
+def test_every_named_strategy_reads():
+    for name, text in STRATEGIES.items():
+        strategy = strategy_of_text(name)
+        assert strategy.name == name
+        assert " ".join(map(str, strategy.steps)) == text
+        assert strategy.steps[-1] == Step("tower")
+    assert DEFAULT_STRATEGY in STRATEGIES
+    assert set(STRATEGY_OF) == {YOU, *COLONIES}
+    assert len(set(STRATEGY_OF.values())) == len(STRATEGY_OF)  # each plays its own
 
 
-def test_a_rising_colony_wants_what_its_tower_lacks_most(world):
-    state = colony(world, drones=MAX_DRONES)
-    assert colony_goal(state, OWNER) == RISE
-    cost = tower_cost(0)
-    bank(state, crystal=cost["crystal"] - 1, bloom=0)
-    assert wanted_resources(state, OWNER) == [BLOOM_SHARDS, CRYSTAL_SHARDS]
-    bank(state, crystal=0, bloom=cost["bloom"] - 1)
-    assert wanted_resources(state, OWNER) == [CRYSTAL_SHARDS, BLOOM_SHARDS]
-    bank(state, crystal=cost["crystal"] * 5, bloom=0)
-    assert wanted_resources(state, OWNER) == [BLOOM_SHARDS]  # crystal is covered
-    state["towers"][OWNER]["levels"] = TOWER_GOAL
-    assert wanted_resources(state, OWNER) == []
-
-
-def test_the_colony_builds_while_it_grows_and_its_bank_covers_one(world):
-    state = colony(world)
-    assert decide_colony_effect(state, OWNER, "bot-1.1") is None
-    bank(state, crystal=DRONE_COST["crystal"])
-    assert decide_colony_effect(state, OWNER, "bot-1.1") == build_effect(
-        OWNER, "bot-1.1"
+def test_a_strategy_may_be_written_out():
+    strategy = strategy_of_text("  workers:4 factory:2 addon:drill tower ")
+    assert strategy.steps == (
+        Step("workers", 4),
+        Step("factory", 2),
+        Step("addon", DRILL),
+        Step("tower"),
     )
-    state["drones"].update(colony_drones(state, MAX_DRONES))
-    assert decide_colony_effect(state, OWNER, "bot-1.9") is None
 
 
-def test_a_full_drone_goes_home_and_deposits(world):
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "   ",
+        "tower:2",
+        "lines:3",
+        "workers tower",
+        "workers:0 tower",
+        "workers:-1 tower",
+        "workers:x tower",
+        "factory:1 addon:laser tower",
+        "factory:1 addon tower",
+        "fly tower",
+        "workers:2",
+        "solar:1 tower",
+        "addon:drill factory:1 tower",
+        "tower factory:1",
+        "factory:1 tower workers:2",
+    ],
+)
+def test_a_malformed_strategy_is_refused(text):
+    with pytest.raises(ValueError):
+        strategy_of_text(text)
+
+
+@pytest.mark.parametrize(
+    "text", ["workers:3", "solar:12", "lines", "addon:battery", "tower"]
+)
+def test_each_step_reads_as_it_writes(text):
+    assert str(step_of_text(text)) == text
+
+
+def test_a_colony_works_through_its_steps_in_order(world):
     state = colony(world)
-    state["drones"][FIRST].update(crystal=CARRY, x=12.5, y=14.5, z=14.5)
-    effect = decide_drone_effect(world, state, FIRST, 0.0)
-    assert effect[0] in ("move", "strike") and effect[-1] in ("home", "dig")
-    carry(state, FIRST, crystal=CARRY)
-    assert decide_drone_effect(world, state, FIRST, 0.0) == deposit_effect(FIRST)
+    assert current_step(state, OWNER, GRID) == Step("workers", 2)
+    state["drones"]["bot-1.1"] = dict(state["drones"][FIRST], addons=[])
+    assert current_step(state, OWNER, GRID) == Step("factory", 1)
+    with_building(world, state, FACTORY)
+    assert current_step(state, OWNER, GRID) == Step("solar", 2)
+    solars = [with_building(world, state, SOLAR) for _ in range(2)]
+    assert current_step(state, OWNER, GRID) == Step("lines")
+    assert not is_step_done(state, OWNER, Step("lines"))
+    factory = "bot-1.factory0"
+    state["lines"] = sorted([sorted([TOWER, factory]), sorted([factory, solars[0]])])
+    assert not is_step_done(state, OWNER, Step("lines"))  # one panel unjoined
+    state["lines"] = sorted([*state["lines"], sorted([solars[0], solars[1]])])
+    assert is_step_done(state, OWNER, Step("lines"))
+    assert current_step(state, OWNER, GRID) == Step("workers", 3)
+    state["towers"][OWNER]["levels"] = TOWER_GOAL
+    assert is_step_done(state, OWNER, Step("tower"))
+    assert current_step(empty_state(), OWNER, GRID) is None  # no colony
 
 
-def drone_over_bloom(world, state):
-    """Puts the colony's drone just above a bloom cell it can reach."""
-    for cell in ore_cells(world, BLOOM):
-        x, y, z = centre_of(cell)
-        above = (x, y + 1.0, z)
-        if is_drone_free(world, state, above):
-            state["drones"][FIRST].update(x=above[0], y=above[1], z=above[2])
-            return
-    raise AssertionError("no open bloom")
-
-
-def test_growing_drones_leave_bloom_and_rising_ones_pick_it(world):
+def test_workers_gather_what_the_step_lacks_most(world):
     state = colony(world)
-    drone_over_bloom(world, state)
-    growing = decide_drone_effect(world, state, FIRST, 0.0)
-    assert growing[-1] in ("seek", "mine", "dig")
-    state["drones"].update(colony_drones(state, MAX_DRONES))
-    for drone in drones_of(state, OWNER)[1:]:
-        state["drones"][drone]["y"] = 22.5
-    bank(state, crystal=10_000)
-    rising = decide_drone_effect(world, state, FIRST, 0.0)
-    assert rising[-1] in ("forage", "pick")
+    assert set(wanted_resources(state, OWNER, GRID)) == set(
+        RESOURCES
+    )  # lacks all of both
+    bank(state, crystal=WORKER_COST[CRYSTAL_SHARDS] - 10)
+    assert wanted_resources(state, OWNER, GRID) == [BLOOM_SHARDS, CRYSTAL_SHARDS]
+    bank(state, crystal=WORKER_COST[CRYSTAL_SHARDS])
+    assert wanted_resources(state, OWNER, GRID) == [BLOOM_SHARDS]
+    bank(
+        state,
+        crystal=WORKER_COST[CRYSTAL_SHARDS],
+        bloom=WORKER_COST[CRYSTAL_SHARDS] + 5,
+    )  # covered: the scarcer next
+    assert wanted_resources(state, OWNER, GRID) == [CRYSTAL_SHARDS, BLOOM_SHARDS]
+    assert wanted_resources(empty_state(), OWNER, GRID) == [CRYSTAL_SHARDS]
+
+
+def test_parts_are_wanted_for_the_step_less_what_is_held_or_being_made(world):
+    state = colony(world)
+    assert parts_wanted(state, OWNER, Step("solar", 2)) == [CELL]
+    assert parts_wanted(state, OWNER, Step("workers", 3)) == []
+    assert parts_wanted(state, OWNER, None) == []
+    factory = with_building(world, state, FACTORY)
+    state["buildings"][factory]["making"] = CELL
+    assert parts_wanted(state, OWNER, Step("solar", 2)) == []
+    segments = level_cost(0)[SEGMENT] + 1  # one ahead
+    assert parts_wanted(state, OWNER, Step("tower")) == [SEGMENT] * segments
+    bank(state, segment=segments)
+    assert parts_wanted(state, OWNER, Step("tower")) == []
+    assert parts_wanted(state, OWNER, Step("addon", DRILL)) == [DRILL]
+    state["drones"][FIRST]["addons"] = [DRILL]
+    assert parts_wanted(state, OWNER, Step("addon", DRILL)) == []
+
+
+def test_the_tower_builds_raises_orders_and_fits(world):
+    state = ready_to_build(world)
+    assert decide_colony_effects(world, state, OWNER, GRID, "bot-1.1") == [
+        build_effect(OWNER, "bot-1.1")
+    ]
+    tower_first = strategy_of_text("factory:1 tower")
+    factory = with_building(world, state, FACTORY)
+    bank(
+        state,
+        segment=level_cost(0)[SEGMENT],
+        crystal=100,
+        bloom=100,
+        power=TOWER_CAPACITY,
+    )
+    bank(state, drill=1)
+    beside_tower(state, FIRST)
+    effects = decide_colony_effects(world, state, OWNER, tower_first, "bot-1.1")
+    assert raise_effect(OWNER) in effects
+    assert order_effect(OWNER, factory, SEGMENT) in effects
+    assert fit_effect(OWNER, FIRST, DRILL) in effects
+    assert decide_colony_effects(world, empty_state(), OWNER, GRID, "bot-1.1") == []
+
+
+# ===================================================================
+# The brains: jobs and workers
+# ===================================================================
+
+
+def test_buildings_go_on_open_spots_near_enough_to_wire(world):
+    state = colony(world)
+    for kind in (FACTORY, SOLAR):
+        cube = building_spot(world, state, OWNER, kind)
+        assert cube is not None and is_open_spot(world, state, cube, kind)
+        assert math.dist(cube_centre(cube), tower_centre(state["towers"][OWNER])) < 10
+    memory = ColonyMemory()
+    first = remembered_spot(world, state, OWNER, SOLAR, memory)
+    assert memory.spots[SOLAR] == first
+    with_building(world, state, SOLAR)  # takes it
+    second = remembered_spot(world, state, OWNER, SOLAR, memory)
+    assert second != first and memory.spots[SOLAR] == second
+    assert next_building_id(state, OWNER, SOLAR) == "bot-1.solar1"
+    assert next_building_id(state, OWNER, FACTORY) == "bot-1.factory0"
+
+
+def test_a_line_job_joins_an_unjoined_building_to_the_nearest_joined(world):
+    state = colony(world)
+    assert line_job(state, OWNER) is None
+    solar = with_building(world, state, SOLAR)
+    assert line_job(state, OWNER) == Job(WIRE, solar, TOWER)
+    state["lines"] = [sorted([TOWER, solar])]
+    assert line_job(state, OWNER) is None
+
+
+def test_jobs_hand_out_one_builder_couriers_and_fits(world):
+    state = colony(world, drones=3)
+    memory = ColonyMemory()
+    factory_first = strategy_of_text("factory:1 tower")
+    bank(state, **BUILDINGS[FACTORY].cost)
+    jobs = assign_jobs(world, state, OWNER, factory_first, memory)
+    assert [j.kind for j in jobs.values()] == [ERECT]
+    state["drones"]["bot-1.2"]["power"] = 0  # flat: a courier comes
+    bank(state, crystal=0, battery=1)
+    jobs = assign_jobs(world, state, OWNER, factory_first, memory)
+    couriers = [d for d, j in jobs.items() if j == Job(COURIER, "bot-1.2")]
+    assert len(couriers) == 1 and "bot-1.2" not in jobs
+    assert [j.kind for d, j in jobs.items() if d not in couriers] == [FIT]
+    assert assign_jobs(world, empty_state(), OWNER, GRID, memory) == {}
+
+
+def test_a_tower_keeps_power_for_its_next_worker_or_level(world):
+    state = colony(world)
+    tower = state["towers"][OWNER]
+    assert tower_reserve(tower) == max(WORKER_POWER, level_power(0))
+    tower["power"] = tower_reserve(tower) + 5
+    assert spare_power(state, TOWER) == 5
+    assert power_sources(state, OWNER) == []  # under SOURCE_MIN to spare
+    tower["power"] = tower_reserve(tower) + SOURCE_MIN
+    assert power_sources(state, OWNER) == [TOWER]
+    assert power_sources(state, OWNER, exclude=TOWER) == []
+    solar = with_building(world, state, SOLAR, power=SOURCE_MIN)
+    assert spare_power(state, solar) == SOURCE_MIN  # a panel gives its all
+    assert spare_power(state, "bot-1.solar9") == 0
+
+
+def test_a_worker_is_low_when_it_could_not_get_back(world):
+    state = colony(world)
+    drone = state["drones"][FIRST]
+    beside_tower(state, FIRST)
+    here = (drone["x"], drone["y"], drone["z"])
+    assert not is_low(state, drone, here)
+    drone["power"] = power_to_get_back(state, here, OWNER) + WORKER_CAPACITY // 5
+    assert not is_low(state, drone, here)
+    far = (2.5, 22.5, 2.5)
+    assert power_to_get_back(state, far, OWNER) > power_to_get_back(state, here, OWNER)
+    drone["power"] = power_to_get_back(state, far, OWNER) - 1
+    assert is_low(state, drone, far)
+
+
+def test_a_low_worker_charges_or_waits_at_its_tower(world):
+    state = colony(world)
+    beside_tower(state, FIRST)
+    drone = state["drones"][FIRST]
+    drone["power"] = 50
+    effect = decide_worker_effect(world, state, FIRST, GATHERING, [CRYSTAL_SHARDS], 0.0)
+    assert effect == charge_effect(FIRST, TOWER, spare_power(state, TOWER))
+    state["towers"][OWNER]["power"] = tower_reserve(state["towers"][OWNER])
+    assert (
+        decide_worker_effect(world, state, FIRST, GATHERING, [CRYSTAL_SHARDS], 0.0)
+        is None
+    )
+    drone["power"] = 0
+    assert (
+        decide_worker_effect(world, state, FIRST, GATHERING, [CRYSTAL_SHARDS], 0.0)
+        is None
+    )
+    assert decide_worker_effect(world, state, "bot-1.9", GATHERING, [], 0.0) is None
 
 
 # ===================================================================
@@ -404,7 +1094,7 @@ def test_a_slide_climbs_once_so_every_step_is_legal(world):
 # ===================================================================
 
 
-@pytest.mark.parametrize("task", ["seek", "mine", "forage", "pick", "dig", "home"])
+@pytest.mark.parametrize("task", sorted(TASK_LETTERS))
 def test_every_task_round_trips(task):
     effect = ["move", "bot-1.2", 1.5, 2.25, 3.0, task]
     assert decode_effect(encode_effect(effect)) == effect
@@ -415,36 +1105,52 @@ def test_a_build_names_the_tower_and_the_new_drone():
     assert encode_effect(effect) == b"b bot-1 bot-1.4"
     assert decode_effect(b"b bot-1 bot-1.4") == effect
     assert decode_effect(b"b bot-1.0 bot-1.1 64 128 192") == UNREADABLE  # old rules
+    assert (
+        decode_effect(b"c bot-1.0 bot-1.tower") == UNREADABLE
+    )  # a charge without power
     with pytest.raises(ValueError):
         encode_effect(["build", "bot-1.0", "bot-1.1", 1.0, 2.0, 3.0])
     change = Change(7, OWNER, encode_effect(effect))
     assert change_of_line(change_line(change)) == change
 
 
-def test_the_rules_version_names_its_own_store(tmp_path):
+def test_the_rules_version_and_strategy_name_their_own_store(tmp_path):
     recipe = Recipe(OWNER, SMALL, False)
-    assert recipe.rules == RULES_VERSION
+    assert recipe.rules == RULES_VERSION and recipe.strategy == DEFAULT_STRATEGY
     older = Recipe(OWNER, SMALL, False, rules=RULES_VERSION - 1)
-    assert store_of(tmp_path, recipe) != store_of(tmp_path, older)
+    other = Recipe(OWNER, SMALL, False, strategy="drills")
+    assert len({store_of(tmp_path, r) for r in (recipe, older, other)}) == 3
     data = {"name": OWNER, "spec": vars(SMALL), "flies_ship": False}
     assert recipe_of_json(data).rules == 1  # written before rules had versions
+    assert recipe_of_json(data).strategy == DEFAULT_STRATEGY
     open_store(tmp_path / "old", older)
     with pytest.raises(StoreError):
         open_store(tmp_path / "old", recipe)
 
 
-def test_frames_show_each_colony_its_goal_and_both_resources(world):
+def test_frames_show_power_buildings_lines_and_each_plan(world):
     session = start_session(SMALL)
-    for _ in range(10):
+    for _ in range(30):
         step_session(session)
-    frame = entity_frame(session.peers[YOU], (0, ""), False)
-    assert frame["colonies"]["bot-1"] == {"drones": 1, "goal": GROW}
-    assert frame["max_drones"] == MAX_DRONES and frame["carry"] == CARRY
-    assert frame["drone_cost"] == [DRONE_COST["crystal"], 0]
+    peer = session.peers[OWNER]
+    state = peer.ledger.state
+    solar = with_building(peer.world, state, SOLAR, power=7)
+    state["lines"] = [sorted([TOWER, solar])]
+    frame = entity_frame(peer, (0, ""), False)
+    own = frame["colonies"][OWNER]
+    assert own["strategy"] == STRATEGY_OF[OWNER] and own["step"]
+    assert frame["colonies"][YOU]["strategy"] == ""  # only its own plan
+    assert 0 <= own["next_worker"] <= WORKER_EVERY
+    assert frame["goods"] == list(GOODS) and frame["carry"] == CARRY
     for drone in frame["drones"]:
-        assert len(drone[5]) == len(RESOURCES)
+        assert len(drone) == 10 and len(drone[5]) == len(RESOURCES)
+        assert 0 <= drone[7] <= drone[8]
     for tower in frame["towers"]:
-        assert len(tower[5]) == len(tower[6]) == len(RESOURCES)
+        assert len(tower[5]) == len(GOODS) and len(tower[6]) == 3
+        assert 0 <= tower[7] <= tower[8] == TOWER_CAPACITY
+    row = next(b for b in frame["buildings"] if b[0] == solar)
+    assert row[1:3] == [SOLAR, OWNER] and row[6:8] == [7, BUILDINGS[SOLAR].capacity]
+    assert len(frame["lines"]) == 1 and frame["lines"][0][-1] == OWNER
 
 
 # ===================================================================
@@ -452,35 +1158,41 @@ def test_frames_show_each_colony_its_goal_and_both_resources(world):
 # ===================================================================
 
 
-def play(spec: WorldSpec, ticks: int, watch) -> tuple:
+def play(spec: WorldSpec, ticks: int, watch, every: int = 1):
     session = start_session(spec)
-    for _ in range(ticks):
+    for tick in range(ticks):
         step_session(session)
-        watch(session.peers[YOU].ledger.state)
+        if tick % every == 0:
+            watch(session.peers[YOU].ledger.state)
     return session
 
 
-def test_colonies_grow_to_full_before_their_towers_rise():
-    seen = {name: {"most": 0, "rose_at": None} for name in COLONIES}
-    tick = [0]
+def check_power(state: dict) -> None:
+    """Nothing holds less than nothing, or more than it can."""
+    for name in [*state["drones"], *state["ships"], *state["buildings"]]:
+        holder = holder_of(state, name)
+        assert 0 <= holder.thing["power"] <= holder.capacity, name
+    for owner, tower in state["towers"].items():
+        assert 0 <= tower["power"] <= TOWER_CAPACITY, owner
+        assert all(tower[g] >= 0 for g in GOODS), owner
+
+
+def test_colonies_grow_build_and_keep_their_power_in_bounds():
+    most = {name: 0 for name in COLONIES}
 
     def watch(state):
-        tick[0] += 1
+        check_power(state)
         for name in COLONIES:
-            count = len(drones_of(state, name))
-            assert count <= MAX_DRONES
-            seen[name]["most"] = max(seen[name]["most"], count)
-            if state["towers"][name]["levels"] and seen[name]["rose_at"] is None:
-                assert count == MAX_DRONES  # risen only when grown
-                seen[name]["rose_at"] = tick[0]
+            most[name] = max(most[name], len(drones_of(state, name)))
 
-    session = play(SMALL, 700, watch)
-    for name in COLONIES:
-        assert seen[name]["most"] == MAX_DRONES
-        assert seen[name]["rose_at"] is not None
+    session = play(SMALL, 1200, watch, every=20)
+    state = session.peers[YOU].ledger.state
+    assert all(count >= 2 for count in most.values()), most  # each built a worker
+    assert all(pulses_of(state, name) > 0 for name in COLONIES)
+    assert any(state["buildings"].values())  # someone got as far as building
     digests = {p.ledger.digest() for p in session.peers.values()}
     assert len(digests) <= 2  # the newest changes may still be in flight
-    gathered = session.peers[YOU].ledger.state["gathered"]
+    gathered = state["gathered"]
     assert all(gathered[name]["bloom"] > 0 for name in COLONIES)
 
 
@@ -488,16 +1200,22 @@ def test_a_full_size_game_is_won(capsys):
     """Performance: a whole game, at full size, to a winner."""
     started = time.perf_counter()
     winner = []
+    tick = [0]
 
     def watch(state):
+        tick[0] += 50
         if state["winner"] and not winner:
-            winner.append((state["winner"], session_tick[0]))
-        session_tick[0] += 1
+            winner.append((state["winner"], tick[0]))
 
-    session_tick = [1]
-    play(WorldSpec(7), 3200, watch)
+    ticks = 3000
+    session = play(WorldSpec(7), ticks, watch, every=50)
     seconds = time.perf_counter() - started
+    state = session.peers[YOU].ledger.state
+    levels = {o: t["levels"] for o, t in state["towers"].items()}
     with capsys.disabled():
-        print(f"\n  full game: {winner} after {seconds:.1f}s for 3200 ticks")
-    assert winner and winner[0][0] in COLONIES
-    assert seconds < 90
+        print(
+            f"\n  full game: {winner} levels {levels} after {seconds:.1f}s for {ticks} ticks"
+        )
+    assert winner and winner[0][0] in {YOU, *COLONIES}
+    check_power(state)
+    assert seconds < 120

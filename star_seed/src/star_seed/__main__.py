@@ -17,7 +17,14 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .effects import TOWER_GOAL, drones_of
-from .session import COLONIES, YOU, certified_digest, start_session, step_session
+from .session import (
+    COLONIES,
+    STRATEGY_OF,
+    YOU,
+    certified_digest,
+    start_session,
+    step_session,
+)
 from .store import Recipe, StoreError, replay_stores, store_of, stores_by_world
 from .world import WorldSpec
 
@@ -27,7 +34,7 @@ REPORT_EVERY = 100
 
 
 def recipe_of(seed: int, name: str) -> Recipe:
-    return Recipe(name, WorldSpec(seed), flies_ship=name == YOU)
+    return Recipe(name, WorldSpec(seed), name == YOU, strategy=STRATEGY_OF[name])
 
 
 def play(seed: int) -> None:

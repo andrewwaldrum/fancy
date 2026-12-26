@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from .net import (
     Remote,
     SyncError,
+    Marked,
     batch_since,
     certified_clock,
     certified_point,
@@ -24,6 +25,8 @@ from .world import World, WorldSpec, generate_world
 
 YOU: PeerName = "you"
 COLONIES: tuple[PeerName, ...] = ("bot-1", "bot-2")
+STRATEGY_OF: dict[PeerName, str] = {YOU: "grid", "bot-1": "couriers", "bot-2": "drills"}
+"""Each peer's strategy (plans.py): three ways to the same tower."""
 SYNC_EVERY = 5
 """Ticks between syncs (at 10 ticks a second: twice a second)."""
 TICKS_PER_SECOND = 10
@@ -40,17 +43,17 @@ class Session:
 
 
 def local_fetch(peer: Peer):
-    def fetch(cursor: int):
-        return batch_since(peer.ledger, "local", cursor)
+    def fetch(cursor: int, marked: Marked = ()):
+        return batch_since(peer.ledger, "local", cursor, marked)
 
     return fetch
 
 
 def start_session(spec: WorldSpec) -> Session:
-    """A new world: your ship, and a drone for each colony."""
+    """A new world: a colony for each peer, and your ship."""
     world = generate_world(spec)
     peers = {
-        name: make_peer(name, world, flies_ship=name == YOU)
+        name: make_peer(name, world, name == YOU, strategy=STRATEGY_OF[name])
         for name in (YOU, *COLONIES)
     }
     for peer in peers.values():

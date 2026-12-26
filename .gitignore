@@ -9,3 +9,4 @@ dist/
 .pytest_cache/
 cc-copy/
 .zsh_history
+runs/*

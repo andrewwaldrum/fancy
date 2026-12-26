@@ -23,15 +23,21 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .bots import CARRY, colony_goal
-from .effects import (
-    DRONE_COST,
-    MAX_DRONES,
+from .bots import CARRY
+from .economy import (
+    BUILDINGS,
+    GOODS,
+    PART_RECIPES,
     RESOURCES,
+    TOWER_CAPACITY,
     TOWER_GOAL,
-    drones_of,
-    tower_cost,
+    WORKER_EVERY,
+    level_cost,
+    level_power,
+    worker_capacity,
 )
+from .effects import buildings_of, drones_of, holder_centre, holder_of, pulses_of
+from .plans import current_step
 from .fractal import Marks, surface_of_root
 from .honeycomb import Cell, cell_of_key, face_neighbours_of, root_of
 from .peer import Peer
@@ -130,15 +136,59 @@ def camera_of(peer: Peer) -> list[float]:
     return [spec.width / 2, spec.height, spec.depth / 2, 0]
 
 
+def colony_frame(peer: Peer, owner: str) -> dict:
+    """A colony's plan and progress: its strategy, the step it's on, its
+    workers, and the pulses until its tower may build another."""
+    state = peer.ledger.state
+    tower = state["towers"][owner]
+    wait = WORKER_EVERY - (pulses_of(state, owner) - tower["built_at"])
+    own = owner == peer.name
+    step = current_step(state, owner, peer.strategy) if own else None
+    return {
+        "drones": len(drones_of(state, owner)),
+        "buildings": len(buildings_of(state, owner)),
+        "strategy": peer.strategy.name if own else "",
+        "step": str(step) if step else "",
+        "next_worker": max(0, wait),
+    }
+
+
+def building_row(state: dict, name: str) -> list:
+    b = state["buildings"][name]
+    making = b.get("making")
+    total = PART_RECIPES[making].pulses if making else 0
+    capacity = BUILDINGS[b["kind"]].capacity
+    return [
+        name,
+        b["kind"],
+        b["owner"],
+        b["x"],
+        b["y"],
+        b["z"],
+        b["power"],
+        capacity,
+    ] + [making, b.get("progress", 0), total]
+
+
+def line_row(state: dict, a: str, b: str) -> list:
+    ends = holder_of(state, a), holder_of(state, b)
+    if None in ends:
+        return []
+    return [*holder_centre(ends[0]), *holder_centre(ends[1]), ends[0].owner]
+
+
 def entity_frame(
     peer: Peer,
     certified: tuple[int, str],
     isolated: bool,
     diverged: list[int] | None = None,
 ) -> Frame:
+    """What the page draws each tick (see the module's docstring). Each
+    drone is [id, x, y, z, owner, [crystal, bloom], task, power, capacity,
+    add-ons]; each tower [owner, x, y, z, levels, bank (GOODS order),
+    [next level's segments, crystal, power], power, capacity]."""
     state = peer.ledger.state
     spec = peer.world.spec
-    owners = sorted({d["owner"] for d in state["drones"].values()})
     shards = lambda thing: [thing[r] for r in RESOURCES]  # noqa: E731
     return {
         "name": peer.name,
@@ -148,28 +198,28 @@ def entity_frame(
         "camera": camera_of(peer),
         "drones": [
             [d, v["x"], v["y"], v["z"], v["owner"], shards(v), v["task"]]
+            + [v["power"], worker_capacity(v), v["addons"]]
             for d, v in sorted(state["drones"].items())
         ],
         "ships": [
-            [s, v["x"], v["y"], v["z"], v["yaw"], shards(v)]
+            [s, v["x"], v["y"], v["z"], v["yaw"], shards(v), v["power"]]
             for s, v in sorted(state["ships"].items())
         ],
         "towers": [
-            [o, t["x"], t["y"], t["z"], t["levels"], shards(t)]
-            + [shards(tower_cost(t["levels"]))]
+            [o, t["x"], t["y"], t["z"], t["levels"], [t[g] for g in GOODS]]
+            + [[*level_cost(t["levels"]).values(), level_power(t["levels"])]]
+            + [t["power"], TOWER_CAPACITY]
             for o, t in sorted(state["towers"].items())
         ],
+        "buildings": [building_row(state, b) for b in sorted(state["buildings"])],
+        "lines": [row for a, b in state["lines"] if (row := line_row(state, a, b))],
+        "goods": list(GOODS),
         "goal": TOWER_GOAL,
         "carry": CARRY,
-        "drone_cost": shards({r: DRONE_COST.get(r, 0) for r in RESOURCES}),
-        "max_drones": MAX_DRONES,
         "winner": state["winner"],
         "blasts": state["blasts"],
         "gathered": state["gathered"],
-        "colonies": {
-            o: {"drones": len(drones_of(state, o)), "goal": colony_goal(state, o)}
-            for o in owners
-        },
+        "colonies": {o: colony_frame(peer, o) for o in sorted(state["towers"])},
         "pieces": len(state["cells"]),
         "changes": peer.ledger.change_count(),
         "rollbacks": peer.ledger.rollbacks,

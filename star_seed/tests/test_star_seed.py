@@ -9,20 +9,25 @@ import urllib.request
 
 import pytest
 
-from star_seed.controls import SHIP_SPEED, TURN_STEP, find_ray_hit, ship_effects
-from star_seed.effects import (
-    MAX_DRONES,
-    RESOURCES,
+from star_seed.controls import SHIP_SPEED, find_ray_hit, ship_effects
+from star_seed.economy import (
+    CRYSTAL_SHARDS,
+    SEGMENT,
+    SHIP_CAPACITY,
     TOWER_GOAL,
-    cargo_of,
+    level_cost,
+    level_power,
+)
+from star_seed.effects import (
+    charge_effect,
     deposit_effect,
     drones_of,
     empty_state,
     found_effect,
     launch_effect,
+    raise_effect,
     spawn_effect,
     strike_effect,
-    tower_cost,
 )
 from star_seed.fractal import (
     EMPTY,
@@ -94,10 +99,14 @@ from star_seed.world import (
 SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
 
 
-def grow_colony(state, owner):
-    """Fills a colony up to MAX_DRONES, far off, so its tower may rise."""
-    for n in range(1, MAX_DRONES):
-        state["drones"][f"{owner}.{n}"] = {**state["drones"][f"{owner}.0"], "y": 99}
+def stock_tower(state, owner, levels):
+    """Fills a tower's bank and power with what `levels` more levels take."""
+    tower = state["towers"][owner]
+    start = tower["levels"]
+    for level in range(start, start + levels):
+        for good, amount in level_cost(level).items():
+            tower[good] += amount
+    tower["power"] = 10**6
 
 
 @pytest.fixture(scope="module")
@@ -324,7 +333,10 @@ def test_cursor_sync_catches_up_and_restarts_with_a_new_epoch(world):
     assert certified_clock(you.ledger, [remote]) == min(
         you.ledger.latest_clock(), bot.ledger.latest_clock()
     )
-    restarted = Remote("bot-1", lambda cursor: batch_since(bot.ledger, "new", cursor))
+    restarted = Remote(
+        "bot-1",
+        lambda cursor, marked=(): batch_since(bot.ledger, "new", cursor, marked),
+    )
     restarted.cursor = 999
     pull_from(you.ledger, restarted)
     assert restarted.epoch == "new" and restarted.cursor == bot.ledger.change_count()
@@ -361,33 +373,34 @@ def test_bodies_slide_along_what_they_bump(world):
     assert is_free(world, state, fallen, DRONE_RADIUS, 24)
 
 
-def test_towers_rise_as_deposits_cover_each_level(world):
+def test_a_tower_rises_a_level_at_a_time_from_its_bank_and_power(world):
     ledger = make_peer("bot-1", world, flies_ship=False).ledger
     ledger.write(found_effect("bot-1", (10, 12, 10)))
-    ledger.write(spawn_effect("bot-1.0", "bot-1", (11.8, 12.5, 10.5)))
     state = ledger.state
     assert not is_free(world, state, (10.5, 12.5, 10.5), DRONE_RADIUS, 24)  # its column
-    grow_colony(ledger.state, "bot-1")
-    drone = state["drones"]["bot-1.0"]
-    for r in RESOURCES:
-        drone[r] = tower_cost(0)[r] + tower_cost(1)[r] + 5
-    ledger.write(deposit_effect("bot-1.0"))
+    ledger.write(raise_effect("bot-1"))  # nothing in the bank
+    assert ledger.state["towers"]["bot-1"]["levels"] == 0
+    stock_tower(ledger.state, "bot-1", 1)
     tower = ledger.state["towers"]["bot-1"]
-    assert (tower["levels"], tower["crystal"], tower["bloom"]) == (2, 5, 5)
-    assert cargo_of(ledger.state["drones"]["bot-1.0"]) == 0
+    tower["power"] = level_power(0)
+    ledger.write(raise_effect("bot-1"))
+    tower = ledger.state["towers"]["bot-1"]
+    assert (tower["levels"], tower[SEGMENT], tower[CRYSTAL_SHARDS], tower["power"]) == (
+        1,
+        0,
+        0,
+        0,
+    )
 
 
 def test_the_first_tower_to_the_goal_wins(world):
     ledger = make_peer("bot-1", world, flies_ship=False).ledger
     for owner, x in (("bot-1", 4), ("bot-2", 20)):
         ledger.write(found_effect(owner, (x, 18, 10)))
-        ledger.write(spawn_effect(owner + ".0", owner, (x + 1.8, 18.5, 10.5)))
     for owner in ("bot-2", "bot-1"):
-        grow_colony(ledger.state, owner)
-        drone = ledger.state["drones"][owner + ".0"]
-        for r in RESOURCES:
-            drone[r] = sum(tower_cost(level)[r] for level in range(TOWER_GOAL))
-        ledger.write(deposit_effect(owner + ".0"))
+        stock_tower(ledger.state, owner, TOWER_GOAL + 1)
+        for _ in range(TOWER_GOAL + 1):  # one too many: it stops at the goal
+            ledger.write(raise_effect(owner))
     assert ledger.state["towers"]["bot-1"]["levels"] == TOWER_GOAL
     assert ledger.state["winner"] == "bot-2"
 
@@ -469,18 +482,27 @@ def test_ship_inputs_become_effects(world):
     ledger = make_peer(YOU, world, flies_ship=True).ledger
     ledger.write(launch_effect(YOU, (16.5, 20.5, 16.5), 90))
     state = ledger.state
-    moved = ship_effects(world, state, YOU, {"move": 1, "turn": -1}, 5)
+    moved = ship_effects(world, state, YOU, {"move": 1, "yaw": 80}, 5)
     kind, _, x, y, z, yaw = moved[0]
-    assert kind == "fly" and yaw == 90 - TURN_STEP and y == 20.5
+    assert kind == "fly" and yaw == 80 and y == 20.5
     assert math.isclose(math.dist((x, z), (16.5, 16.5)), SHIP_SPEED, abs_tol=0.02)
     assert x > 16.5  # mostly toward +x, its heading
+    _, _, x, y, z, yaw = ship_effects(world, state, YOU, {"strafe": 1}, 5)[0]
+    assert yaw == 90 and z > 16.5 and math.isclose(x, 16.5, abs_tol=0.02)  # right of +x
+    _, _, x, y, z, _ = ship_effects(world, state, YOU, {"climb": 1}, 5)[0]
+    assert y > 20.5 and (x, z) == (16.5, 16.5)
+    turned = ship_effects(world, state, YOU, {"yaw": -90}, 5)
+    assert turned[0][-1] == 270  # whole degrees, 0 to 359
+    for bad in ({"yaw": "east"}, {"yaw": float("nan")}, {"yaw": True}, {}):
+        assert ship_effects(world, state, YOU, bad, 5) == []  # nothing asked
     down = ship_effects(world, state, YOU, {"blast": [16.5, 20.5, 16.5, 0, -1, 0]}, 5)
     assert down and down[0][0] == "blast"
     assert (
         ship_effects(world, state, YOU, {"blast": [16.5, 20.5, 16.5, 1, 0, 0]}, 5) == []
     )
-    assert ship_effects(world, state, YOU, {"deposit": True}, 5) == [
-        deposit_effect(YOU)
+    assert ship_effects(world, state, YOU, {"dock": True}, 5) == [
+        deposit_effect(YOU),
+        charge_effect(YOU, YOU + ".tower", SHIP_CAPACITY),
     ]
     assert ship_effects(world, state, "nobody", {"move": 1}, 5) == []
 
@@ -497,10 +519,10 @@ def test_inputs_wait_for_the_tick(world):
     peer = make_peer(YOU, world, flies_ship=True)
     start_peer(peer)
     before = dict(peer.ledger.state["ships"][YOU])
-    queue_input(peer, {"turn": 1})
+    queue_input(peer, {"yaw": before["yaw"] + 30})
     assert peer.ledger.state["ships"][YOU] == before
     step_peer(peer)
-    assert peer.ledger.state["ships"][YOU]["yaw"] == (before["yaw"] + TURN_STEP) % 360
+    assert peer.ledger.state["ships"][YOU]["yaw"] == (before["yaw"] + 30) % 360
 
 
 def test_surfaces_are_sent_once_and_again_when_they_change(world):
@@ -551,6 +573,14 @@ def test_a_peer_serves_its_changes_and_frames_over_http(world, tmp_path):
             batch = json.load(reply)
         assert batch["epoch"] == game.epoch
         assert len(batch["changes"]) == peer.ledger.change_count() == batch["next"]
+        with urllib.request.urlopen(
+            f"{url}/sync?since=0&marked=400,800", timeout=5
+        ) as reply:
+            assert json.load(reply)["next"] == batch["next"]
+        for bad in ("since=x", "since=0&marked=4,x"):
+            with pytest.raises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(f"{url}/sync?{bad}", timeout=5)
+            assert error.value.code == 400
         game.take_input({"isolate": True})
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(f"{url}/sync?since=0", timeout=5)

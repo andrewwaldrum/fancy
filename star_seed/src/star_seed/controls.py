@@ -1,11 +1,14 @@
 """Controls: a player's input, as the effects their ship writes.
 
-    {"move": 1 | -1}     forward or back along the heading   } any mix,
-    {"turn": 1 | -1}     TURN_STEP degrees                   } in one
-    {"climb": 1 | -1}    up or down                          } fly step
+    {"move": 1 | -1}     forward or back along the heading   }
+    {"strafe": 1 | -1}   right or left of it                 } any mix,
+    {"climb": 1 | -1}    up or down                          } in one
+    {"yaw": degrees}     face this way (where the mouse     } fly step
+                         turned it), before moving           }
     {"blast": "ahead"}   at what's ahead of the ship, below its nose
     {"blast": [ox, oy, oz, dx, dy, dz]}   at what a ray hits (a click)
-    {"deposit": true}    the ship's shards into its tower, if near it
+    {"dock": true}       the ship's shards into its tower, and its power
+                         topped up there, if near it
 
 The ship moves like a drone (motion.py): freely, sliding along what it
 bumps. Blasts land where a ray first meets a solid piece, found by
@@ -17,20 +20,22 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from .economy import SHIP_CAPACITY
 from .effects import (
     SHIP_MOVE,
     Effect,
     GameState,
     blast_effect,
+    charge_effect,
     deposit_effect,
     fly_effect,
     ship_top,
+    tower_id,
 )
 from .fractal import solid_leaf_at
 from .motion import SHIP_RADIUS, Position, position_of, slide
 from .world import World
 
-TURN_STEP = 9
 SHIP_SPEED = 0.55
 CLIMB_SPEED = 0.4
 BLAST_DIVE = 0.45
@@ -72,17 +77,36 @@ def find_ray_hit(
     return None
 
 
+def yaw_of(message: dict[str, Any], current: int) -> int:
+    """The yaw a message asks for (whole degrees), or the current one."""
+    yaw = message.get("yaw")
+    if (
+        isinstance(yaw, (int, float))
+        and not isinstance(yaw, bool)
+        and math.isfinite(yaw)
+    ):
+        return int(round(yaw)) % 360
+    return current
+
+
 def fly_step(
     world: World, state: GameState, ship: str, message: dict[str, Any]
 ) -> Effect | None:
-    """One step of flight: turn, then move and climb, sliding."""
-    move, turn, climb = (sign_of(message.get(k)) for k in ("move", "turn", "climb"))
-    if not (move or turn or climb):
-        return None
+    """One step of flight: face the yaw asked for, then move, strafe and
+    climb, sliding."""
+    move, strafe, climb = (sign_of(message.get(k)) for k in ("move", "strafe", "climb"))
     found = state["ships"][ship]
-    yaw = (found["yaw"] + turn * TURN_STEP) % 360
+    yaw = yaw_of(message, found["yaw"])
+    if not (move or strafe or climb or yaw != found["yaw"]):
+        return None
     dx, dz = heading_of(yaw)
-    delta = (dx * move * SHIP_SPEED, climb * CLIMB_SPEED, dz * move * SHIP_SPEED)
+    across = math.hypot(move, strafe) or 1.0
+    step = SHIP_SPEED / across
+    delta = (
+        (dx * move - dz * strafe) * step,
+        climb * CLIMB_SPEED,
+        (dz * move + dx * strafe) * step,
+    )
     here = position_of(found)
     there = slide(world, state, here, delta, SHIP_RADIUS, ship_top(world))
     return fly_effect(ship, there, yaw)
@@ -114,6 +138,9 @@ def ship_effects(
         hit = find_ray_hit(world, state, origin, direction)  # type: ignore[arg-type]
         if hit is not None:
             effects.append(blast_effect(ship, hit, tick))
-    if message.get("deposit"):
-        effects.append(deposit_effect(ship))
+    if message.get("dock"):
+        effects += [
+            deposit_effect(ship),
+            charge_effect(ship, tower_id(ship), SHIP_CAPACITY),
+        ]
     return effects

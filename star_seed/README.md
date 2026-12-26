@@ -1,12 +1,19 @@
 # star_seed
 
-Drones live in a procedural 3D world made of tetrahedra and octahedra.
-Each colony starts with one drone. It grows first: its drones mine
-crystal underground and carry it home, and the tower builds a drone from
-every 48 shards, up to 4. Then it rises: the drones gather crystal and
-bloom, which grows only in the land's top layer, and every level of the
-tower takes both. You fly a ship, blast the land for both, and raise
-yours. The first tower to 12 levels wins. Each player is its own process; their replicas sync over HTTP as a
+Worker drones live in a procedural 3D world made of tetrahedra and
+octahedra. Each colony starts with a tower and one worker. The workers
+mine crystal underground and pick bloom, which grows only in the land's
+top layer, and carry both home to the tower's bank. Everything runs on
+power: workers, buildings and towers each hold a finite amount, and
+every move, strike or building spends it. The tower makes a worker at
+most every 25 seconds, out of crystal, bloom and its own power. Workers
+build factories, which turn crystal and bloom into tower segments, solar
+cells and worker add-ons (batteries and drills). They also build solar
+panels, which generate power. Power moves along power lines, or workers
+carry it from one place to another. Each tower level takes segments,
+crystal and power. Each colony plays a strategy, a build order, and the
+first tower to 12 levels wins. You fly a ship, blast the land for
+shards, and dock at your tower. Each player is its own process; their replicas sync over HTTP as a
 fancy_types `Versioned` log, and the browser draws each one in synthwave
 neon: dark faces, glowing edges, a grid sea and a striped sun, fixed in
 the sky over a far ridge: warm toward it, starry and cool away from it.
@@ -19,13 +26,24 @@ scripts/star_seed replay runs/*        # each stored world's final state
 pytest tests                           # (conftest finds fancy_types beside it)
 ```
 
-Controls: **W/S** fly, **A/D** turn, **R/F** up and down, **space** blasts
-ahead, **click** blasts where you click, **B** deposits your shards at
-your tower (fly near it), **P** cuts your link to the other peers and
-restores it.
+You start as an **observer**: a free camera with no fog, so the whole
+world shows, and status tags show from far off. **Click** your pane for
+mouse look (Esc releases it), or look with the **arrow keys**. **WASD**
+flies along where you look, and **Space** and **Shift** go straight up
+and down. The cutaway opens the ground a little ahead of you.
 
-View: **T** status tags (each drone's task and cargo; each tower's
-height, and what its next drone or level needs), **X** underground:
+**V** switches to the **player**, flying your ship from a chase camera.
+The mouse steers and looks up and down. **W/S** fly forward and back,
+**A/D** strafe, **Space/Shift** climb and descend. **Click** blasts at the
+crosshair. **B** docks: near your tower, your shards go into its bank
+and your ship charges from its power. **V** again goes back to
+observing, from where the chase camera was. **P** cuts your link to the
+other peers and restores it.
+
+View: **T** status tags (each worker's task, add-ons, power and cargo;
+each building's power and what its factory is making; each tower's
+height, power, bank of goods, strategy and step, and what its next
+level needs), **X** underground:
 cutaway, x-ray or off. **Click a colony's pane** to follow its next
 drone. **G** the graphics panel, **1–6** cycle its options: shape
 (smooth, soft, faceted), edges (outline, all, none), bloom, fog,
@@ -77,23 +95,56 @@ follows, so every tunnel shows.
   an axis at a time, dropping a blocked axis, and step up ledges. The
   rules check each step's end, so every peer agrees where things are.
   Positions are rounded to 1/64 of a cube, so they replay exactly.
-- **The goal** (`effects.py`, `bots.py`). Each team founds a tower where
-  it starts. Shards of crystal and bloom are carried by drones, or by
-  your ship, and deposited at the tower, into its bank. A colony grows
-  first: while it has fewer than 4 drones its drones gather only
-  crystal, and its tower builds a drone whenever the bank covers 48
-  crystal (a `build` effect), and never rises. Once it's grown, the
-  drones gather what the next level still lacks most of, and the bank
-  raises a level whenever it covers the next one in both resources,
-  each dearer than the last. Your ship has no colony, so your tower only
-  rises. Your blasts gather both, half as well as striking piece by
-  piece. Rock and bloom crumble after one split, so drones tunnel at a
-  fair pace. The rules have a version (`RULES_VERSION`), which is part of
-  each peer's recipe, so a log made under older rules keeps its own
-  store.
+- **The economy** (`economy.py`: pure data and arithmetic). Goods are
+  the resources (crystal, bloom) and the parts (segment, cell, battery,
+  drill). A colony's bank, at its tower, holds them, shared by the whole
+  colony. Power is local: every worker, ship, tower and building holds
+  its own, up to a capacity. A worker's move or strike, a ship's flight
+  or blast, a building's erection and a factory's work each spend it.
+- **A pulse a second** (`pulse` effect, one per colony, written by its
+  peer). On each pulse the tower and solar panels generate power, each
+  worker's own small cell trickles in a little (so a stranded worker can
+  always crawl home), power lines even out power between the holders they
+  join (by share of capacity, up to a rate), and factories work.
+- **The steps to a tower** (`effects.py`). The tower `build`s a worker,
+  at most every 25 pulses, from crystal, bloom and its own power. A
+  worker `erect`s a building beside it, from the bank and its own power:
+  a factory, or a solar panel (one cell; it needs open sky). It also
+  `wire`s a power line between two of its colony's holders that are near
+  each other. It `charge`s from a tower or panel beside it, and `share`s
+  power with anything of its colony's. The tower `order`s parts from an
+  idle factory, which takes their goods at once and its power pulse by
+  pulse. It `fit`s add-ons to workers beside it (a battery doubles
+  capacity; a drill doubles what each piece gathers), and `raise`s a
+  level from segments, crystal and power. Anything illegal changes
+  nothing. Your ship has no colony; its blasts gather both resources,
+  and `dock` deposits and charges. The rules have a version
+  (`RULES_VERSION`), which is part of each peer's recipe, so a log made
+  under older rules keeps its own store.
+- **Strategies** (`plans.py`). A strategy is a build order in text, such
+  as `workers:2 factory:1 solar:2 lines workers:3 solar:4 lines tower`.
+  The step kinds are `workers:N`, `factory:N`, `solar:N`, `lines` (join
+  every building to the tower), `addon:battery|drill` (fit every worker)
+  and `tower` (the last). A colony works on the first step that isn't
+  done: it gathers what that step lacks most, sets its factories to the
+  parts the step needs, and builds or raises when the bank covers it.
+  The named strategies mix and match: **grid** wires its panels to
+  everything, **couriers** skips the lines and has workers carry power
+  with batteries, **drills** stays small and gathers twice as fast, and
+  **swarm** builds many workers early. You play grid, bot-1 couriers,
+  bot-2 drills (`session.STRATEGY_OF`). The strategy is part of each
+  peer's recipe.
+- **The workers' brains** (`bots.py`). Each pulse of decisions the colony
+  hands out jobs: one builder for the step's building or line, couriers
+  to carry power to a factory or tower that's short and not fed by a
+  panel, or to a flat worker, and fits for add-ons in the bank. The rest
+  gather. A worker that's low on power, too low to be sure of getting
+  back, goes to charge at the nearest panel or at the tower (which keeps
+  enough for its next worker or level), or waits there. Rock and bloom
+  crumble after one split, so workers tunnel at a fair pace.
 - **Each peer has its own store, named by its recipe.** A `Recipe` is
   what's always true about a peer: its name, its world (seed and size),
-  whether it flies a ship, and the rules' version. Its hash is the store's path, `runs/<id>`,
+  whether it flies a ship, the rules' version, and its strategy. Its hash is the store's path, `runs/<id>`,
   so the same peer always finds its store and no two peers share one. A
   running peer holds its store's lock, so a second copy of the same peer
   stops before touching it; the lock goes when the process does, even
@@ -135,9 +186,13 @@ follows, so every tunnel shows.
   every peer, about who got it.
 - **Each peer is the authority for its own things.** A drone's choices
   (`bots.py`) run only on its owner's process.
-- **Cursor sync** (`net.py`). `/sync?since=N` returns the changes a peer
-  has seen after its N-th, in arrival order. Each puller keeps a cursor
-  per remote; a restarted remote has a new epoch, which resets it.
+- **Cursor sync** (`net.py`). `/sync?since=N&marked=C,C` returns the
+  changes a peer has seen after its N-th, in arrival order. Each puller
+  keeps a cursor per remote; a restarted remote has a new epoch, which
+  resets it. `marked` is the keyframe clocks the puller has marked. When
+  the remote has already forgotten past the cursor, it sends its
+  keyframe whole, or only that keyframe's digest if the puller marked it
+  too.
 - **A Ledger reads the log incrementally** (`ledger.py`): it wraps a
   `Versioned`, keeps checkpoints, and rolls back when an earlier change
   arrives late. The tests check `ledger.state == ledger.log.value`.

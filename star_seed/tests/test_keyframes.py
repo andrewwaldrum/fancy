@@ -187,7 +187,7 @@ def test_a_new_peer_starts_from_the_base():
 
 
 def local_fetch_of(ledger):
-    return lambda cursor: batch_since(ledger, "e", cursor)
+    return lambda cursor, marked=(): batch_since(ledger, "e", cursor, marked)
 
 
 def test_an_older_base_in_a_batch_is_ignored():

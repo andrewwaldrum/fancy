@@ -5,7 +5,8 @@ radius, and moves in small steps through what's empty, the way
 Minecraft's mobs move among its blocks: the honeycomb is what they bump
 into, not where they live. A body is free where its centre and six
 probes at its radius are all out of solid pieces (at the finest level
-they're broken to), inside the world, and out of every tower.
+they're broken to), inside the world, and out of every tower and
+building.
 
 A step slides: it's taken an axis at a time, the horizontal ones first,
 and an axis that's blocked is dropped, so a body glides along walls. A
@@ -61,6 +62,12 @@ def tower_box(tower: dict[str, Any]) -> Box:
     return (x, y, z), (x + 1, y + 1 + tower["levels"], z + 1)
 
 
+def building_box(building: dict[str, Any]) -> Box:
+    """A building's cube."""
+    x, y, z = building["x"], building["y"], building["z"]
+    return (x, y, z), (x + 1, y + 1, z + 1)
+
+
 def is_in_box(point: Position, box: Box, margin: float) -> bool:
     low, high = box
     return all(lo - margin < p < hi + margin for p, lo, hi in zip(point, low, high))
@@ -79,6 +86,11 @@ def is_free(
     ):
         return False
     if any(is_in_box(point, tower_box(t), radius) for t in state["towers"].values()):
+        return False
+    if any(
+        is_in_box(point, building_box(b), radius)
+        for b in state.get("buildings", {}).values()
+    ):
         return False
     marks = state["cells"]
     return all(
