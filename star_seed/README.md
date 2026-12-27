@@ -44,7 +44,7 @@ View: **T** status tags (each worker's task, add-ons, power and cargo;
 each building's power and what its factory is making; each tower's
 height, power, bank of goods, strategy and step, and what its next
 level needs), **X** underground:
-cutaway, x-ray or off. **Click a colony's pane** to follow its next
+carved, cutaway or off. **Click a colony's pane** to follow its next
 drone. **G** the graphics panel, **1–7** cycle its options: shape
 (smooth, soft, faceted), edges (outline, all, none), bloom, fog,
 scanlines, resolution, and **cosmic liminal** (off by default): the old
@@ -52,12 +52,15 @@ neon grid sea, now level with the plain and drawn only past the world's
 edge, so the plain carries on as grid to the horizon. They're kept in
 the browser's local storage.
 
-Underground, the **cutaway** opens the ground around what each pane
-follows: everything between the camera and it, and above it, is cut,
-with a glowing rim and hatched cross-sections where solid is cut through.
-Drones and ships the ground hides still show as glowing ghosts.
-**X-ray** draws the ground as faint edges, brightest near what the pane
-follows, so every tunnel shows.
+Underground, **carved** (the default) shows what's been taken out of
+the world, glowing through the ground: every tunnel, stair and pit the
+workers dug, pale; mined crystal magenta; picked bloom gold; blast
+craters. Only changes from the seed show, never natural caves, so you
+see the colonies' work, not the whole underground. The **cutaway** opens
+the ground around what each pane follows: everything between the camera
+and it, and above it, is cut, with a glowing rim and hatched
+cross-sections where solid is cut through. Either way, drones and ships
+the ground hides show as glowing ghosts.
 
 ## How it's built
 
@@ -106,13 +109,20 @@ follows, so every tunnel shows.
   in, and a piece of land touching at most one solid face falls away, so
   there are no lone spikes or pits. The noise is
   integer-hashed (splitmix64), so every machine builds the same world.
-- **Bodies move between the cells, not on them** (`motion.py`). A drone
+- **Bodies move between the cells, not on them** (`motion.py`). A worker
   or ship has a free position and a radius. It's free where its centre
-  and six probes at its radius are out of solid pieces at the finest
-  level they're broken to, out of towers, and in the world. Steps slide
-  an axis at a time, dropping a blocked axis, and step up ledges. The
-  rules check each step's end, so every peer agrees where things are.
-  Positions are rounded to 1/64 of a cube, so they replay exactly.
+  and ten probes at its radius are out of solid pieces at the finest
+  level they're broken to, out of towers and buildings, and in the world.
+  A worker is nearly a slab across (radius 0.42), so it needs a hole
+  about a cube big to pass. **Workers walk:** something solid (or a tower
+  or building) must be just under their feet, or they fall, straight
+  down. A walking step is level, an axis at a time; a blocked axis climbs
+  one slab at most, onto what blocked it. So a worker goes up and down
+  by stairs, and anywhere else it digs. Ships fly and slide on all three
+  axes. The rules check each step (a worker's must end held up, or go no
+  higher off an edge, or fall straight down), so every peer agrees where
+  things are. Positions are rounded to 1/64 of a cube, so they replay
+  exactly.
 - **The economy** (`economy.py`: pure data and arithmetic). Goods are
   the resources (crystal, bloom) and the parts (segment, cell, battery,
   drill). A colony's bank, at its tower, holds them, shared by the whole
@@ -158,8 +168,18 @@ follows, so every tunnel shows.
   panel, or to a flat worker, and fits for add-ons in the bank. The rest
   gather. A worker that's low on power, too low to be sure of getting
   back, goes to charge at the nearest panel or at the tower (which keeps
-  enough for its next worker or level), or waits there. Rock and bloom
-  crumble after one split, so workers tunnel at a fair pace.
+  enough for its next worker or level), or waits there. Plain rock and
+  soil come away whole, bloom splits once, crystal twice; bedrock never
+  breaks. Workers leave the slab under each tower and building alone.
+- **Paths** (`paths.py`). A worker plans its way with A* over unit cubes:
+  walk to the cube beside, climb onto a solid step, step down, or fall,
+  and dig out a cube in the way at a cost (four walks). So workers keep
+  to open ground and tunnels already dug, and dig straight tunnels and
+  stairs one slab up a slab across. A peer keeps each worker's path, and
+  a survey of what its plans found of cubes, forgetting only cubes
+  around pieces whose marks changed. It plans again when the goal moves
+  or the worker can't follow. A worker that only shuffles about for 40
+  turns wanders off on a heading for 30, then tries again.
 - **Each peer has its own store, named by its recipe.** A `Recipe` is
   what's always true about a peer: its name, its world (seed and size),
   whether it flies a ship, the rules' version, and its strategy. Its hash is the store's path, `runs/<id>`,
@@ -167,11 +187,13 @@ follows, so every tunnel shows.
   running peer holds its store's lock, so a second copy of the same peer
   stops before touching it; the lock goes when the process does, even
   in a crash.
-- **A keyframe and the changes after it are stored.** A store holds
-  `recipe.json`, `keyframe.json` (the state at the latest clock every
-  peer agreed on), and `changes.txt` (the changes after it). The terrain
-  is regenerated; the marks (`"split"`/`"gone"` per cell) come from the
-  keyframe and the changes replayed. `replay runs/*` groups stores by
+- **The world is its seed and the changes made to it.** The terrain is
+  never stored: the seed regenerates it. All that differs is the marks,
+  `"split"` or `"gone"` per cell, which is exactly what was dug, mined
+  and blasted: the carved view draws it. A store holds `recipe.json`
+  (with the seed), `keyframe.json` (the state, marks included, at the
+  latest clock every peer agreed on), and `changes.txt` (the changes
+  after it), replayed on load. `replay runs/*` groups stores by
   world and replays each, from the newest keyframe among them, to the
   same final state hash whatever the order.
 - **Changes are compact lines** (`codec.py`). The effect kinds are known,
@@ -188,7 +210,12 @@ follows, so every tunnel shows.
   its level-0 cell and the faces of the cells across its faces, so only
   those are recomputed (about 1 ms a tick, against 30–50 ms for whole
   chunks). Each surface cell says which of its faces are exposed, so the
-  page draws only those.
+  page draws only those. What's carved out of each chunk is kept and
+  sent the same way (`carved` beside `chunks` in a frame): each gone
+  piece that was solid in the seed, with a face where it meets anything
+  not carved, so a tunnel is one hollow shape. The page draws it after
+  the land with no depth writes: bright where the land hides it, faint
+  where it's in plain sight.
 - **The page meshes each chunk with a margin** of its neighbours' cells,
   so smooth normals, soft relaxing, and outline edges agree across chunk
   borders. Outline edges are creases (over 30°) and boundaries; finer

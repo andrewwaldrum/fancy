@@ -40,7 +40,7 @@ from .net import (
     pull_from,
 )
 from .peer import Peer, make_peer, queue_input, start_peer, step_peer
-from .render import Surfaces, chunks_json, entity_frame, refresh_surfaces
+from .render import Surfaces, entity_frame, frame_json, refresh_surfaces
 from .store import (
     Recipe,
     compact_store,
@@ -158,8 +158,7 @@ class PeerGame:
         """The next frame after number `after`, with the chunks not yet sent."""
         with self.new_frame:
             self.new_frame.wait_for(lambda: self.frame_number != after, timeout=1)
-            chunks = chunks_json(self.surfaces, sent)
-            return self.frame_number, '{"chunks":' + chunks + "," + self.entities[1:]
+            return self.frame_number, frame_json(self.surfaces, sent, self.entities)
 
 
 class PeerServer(ThreadingHTTPServer):

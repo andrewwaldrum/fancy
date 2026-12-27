@@ -3,8 +3,11 @@
 Two kinds of data, at two rates:
 
     surfaces   per chunk, the visible pieces of the world: flat lists of
-               [code, x, y, z, ...] (see fractal.surface_code). Sent when
-               a chunk changes; the page keeps them.
+               [code, x, y, z, ...] (see fractal.surface_code); and, the
+               same way, what's been carved out of it (the changes from
+               the seed: fractal.carved_of_root), which the page shows
+               through the land. Sent when a chunk changes; the page
+               keeps them.
     entities   every tick: drones, ships, towers, blasts, the camera, and
                how the peer's replica stands (changes, rollbacks, digest)
 
@@ -38,7 +41,7 @@ from .economy import (
 )
 from .effects import buildings_of, drones_of, holder_centre, holder_of, pulses_of
 from .plans import current_step
-from .fractal import Marks, surface_of_root
+from .fractal import Marks, SurfaceCell, carved_of_root, surface_of_root
 from .honeycomb import Cell, cell_of_key, face_neighbours_of, root_of
 from .peer import Peer
 from .world import Chunk, World, chunk_of, level0_cells_of_chunk
@@ -48,14 +51,19 @@ Frame = dict[str, Any]
 
 @dataclass
 class Surfaces:
-    """Each chunk's surface, kept per root, and a revision per chunk."""
+    """Each chunk's surface and what's carved out of it, kept per root,
+    and a revision per chunk."""
 
     world: World
     marks: dict[str, str] = field(default_factory=dict)
     roots: dict[Chunk, dict[Cell, str]] = field(default_factory=dict)
     """Chunk -> root -> its surface cells, as JSON numbers ("c,x,y,z,...")."""
+    carved_roots: dict[Chunk, dict[Cell, str]] = field(default_factory=dict)
+    """Chunk -> root -> what's carved out of it, the same way."""
     cells: dict[Chunk, str] = field(default_factory=dict)
     """Chunk -> its surface as a JSON list, ready to send."""
+    carved: dict[Chunk, str] = field(default_factory=dict)
+    """Chunk -> what's carved out of it as a JSON list, ready to send."""
     revisions: dict[Chunk, int] = field(default_factory=dict)
 
 
@@ -69,16 +77,26 @@ def changed_keys(old: Marks, new: Marks) -> set[str]:
     return {k for k in old.keys() | new.keys() if old.get(k) != new.get(k)}
 
 
-def refresh_root(surfaces: Surfaces, marks: Marks, root: Cell) -> Chunk:
-    """Recomputes one root's surface; returns its chunk."""
-    chunk = chunk_of(root)
-    found = surface_of_root(surfaces.world, marks, root)
-    table = surfaces.roots.setdefault(chunk, {})
+def keep_root(
+    tables: dict[Chunk, dict[Cell, str]], root: Cell, found: list[SurfaceCell]
+) -> None:
+    table = tables.setdefault(chunk_of(root), {})
     if found:
         table[root] = ",".join(str(n) for cell in found for n in cell)
     else:
         table.pop(root, None)
-    return chunk
+
+
+def refresh_root(surfaces: Surfaces, marks: Marks, root: Cell) -> Chunk:
+    """Recomputes one root's surface and carving; returns its chunk."""
+    world = surfaces.world
+    keep_root(surfaces.roots, root, surface_of_root(world, marks, root))
+    keep_root(surfaces.carved_roots, root, carved_of_root(world, marks, root))
+    return chunk_of(root)
+
+
+def json_list(table: dict[Cell, str]) -> str:
+    return "[" + ",".join(table.values()) + "]"
 
 
 def refresh_surfaces(surfaces: Surfaces, marks: Marks) -> set[Chunk]:
@@ -100,9 +118,8 @@ def refresh_surfaces(surfaces: Surfaces, marks: Marks) -> set[Chunk]:
     if first:
         stale = chunks  # even those with nothing to see
     for chunk in stale:
-        surfaces.cells[chunk] = (
-            "[" + ",".join(surfaces.roots.get(chunk, {}).values()) + "]"
-        )
+        surfaces.cells[chunk] = json_list(surfaces.roots.get(chunk, {}))
+        surfaces.carved[chunk] = json_list(surfaces.carved_roots.get(chunk, {}))
         surfaces.revisions[chunk] = surfaces.revisions.get(chunk, 0) + 1
     surfaces.marks = dict(marks)
     return stale
@@ -112,14 +129,27 @@ def chunk_name(chunk: Chunk) -> str:
     return f"{chunk[0]},{chunk[1]}"
 
 
-def chunks_json(surfaces: Surfaces, sent: dict[Chunk, int]) -> str:
-    """The chunks newer than `sent` (which is updated), as a JSON object."""
-    parts = []
-    for chunk, revision in surfaces.revisions.items():
-        if sent.get(chunk) != revision:
-            parts.append(f'"{chunk_name(chunk)}":{surfaces.cells[chunk]}')
-            sent[chunk] = revision
-    return "{" + ",".join(parts) + "}"
+def stale_chunks(surfaces: Surfaces, sent: dict[Chunk, int]) -> list[Chunk]:
+    """The chunks newer than `sent` (which is updated)."""
+    stale = [c for c, r in surfaces.revisions.items() if sent.get(c) != r]
+    sent.update((c, surfaces.revisions[c]) for c in stale)
+    return stale
+
+
+def chunks_json(lists: dict[Chunk, str], chunks: list[Chunk]) -> str:
+    """Some chunks' lists (surfaces.cells, or .carved), as a JSON object."""
+    return "{" + ",".join(f'"{chunk_name(c)}":{lists[c]}' for c in chunks) + "}"
+
+
+def frame_json(surfaces: Surfaces, sent: dict[Chunk, int], entities: str) -> str:
+    """A frame: the chunks' surfaces and carving newer than `sent`, and
+    the entities (a JSON object)."""
+    chunks = stale_chunks(surfaces, sent)
+    cells, carved = chunks_json(surfaces.cells, chunks), chunks_json(
+        surfaces.carved, chunks
+    )
+    rest = entities[1:] if entities == "{}" else "," + entities[1:]
+    return '{"chunks":' + cells + ',"carved":' + carved + rest
 
 
 def camera_of(peer: Peer) -> list[float]:

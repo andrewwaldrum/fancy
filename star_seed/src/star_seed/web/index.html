@@ -96,6 +96,10 @@ const BLOOM_GLOW = [1.5, 1.05, 0.2];
 const RESOURCE_GLYPHS = ["◆", "✿"];
 const BLAST_COLOR = [1.0, 0.55, 0.18];
 const EDGE_BY_LEVEL = [1.0, 0.7, 0.45];   // finer pieces, quieter edges
+// What's been carved out, by the material taken: ore in its own colour, dug rock and soil pale,
+// apart from the land's own edges.
+const CARVED_COLORS = { 1: hex("#e6dcff"), 2: hex("#c8d4ff"), 3: MATERIALS[3][1], 4: MATERIALS[4][1],
+  5: MATERIALS[5][1], 6: MATERIALS[6][1] };
 const TASKS = { seek: "◎ SEEK ◆", mine: "✦ MINE ◆", forage: "◎ FORAGE ✿", pick: "✦ PICK ✿",
   dig: "▼ DIG", home: "⌂ HOME", roam: "~ ROAM", charge: "⚡ CHARGE", courier: "⇄ COURIER", build: "▲ BUILD" };
 // Every good, as the frame's `goods` lists them: [glyph, class].
@@ -117,13 +121,18 @@ const OPTIONS = [
   { key: "crt", label: "SCANLINES", hotkey: "5", values: ["on", "off"] },
   { key: "resolution", label: "RESOLUTION", hotkey: "6", values: ["100%", "75%", "50%"] },
   { key: "tags", label: "STATUS TAGS", hotkey: "T", values: ["on", "off"] },
-  { key: "underground", label: "UNDERGROUND", hotkey: "X", values: ["cutaway", "x-ray", "off"] },
+  // carved: what's been dug, mined and blasted out of the world (the changes from its seed), glowing
+  // through the ground; cutaway: the ground opened around what a pane follows.
+  { key: "underground", label: "UNDERGROUND", hotkey: "X", values: ["carved", "cutaway", "off"] },
   // The old neon sea: a grid to the horizon, level with the plain, drawn only past the world's
   // edge, so the plain carries on as grid. Off, the world stands alone.
   { key: "cosmic_liminal", label: "COSMIC LIMINAL", hotkey: "7", values: ["off", "on"] },
 ];
-const options = Object.assign(Object.fromEntries(OPTIONS.map((o) => [o.key, o.values[0]])),
-  JSON.parse(localStorage.getItem("star_seed.options") || "{}"));
+const options = Object.fromEntries(OPTIONS.map((o) => [o.key, o.values[0]]));
+for (const [key, value] of Object.entries(JSON.parse(localStorage.getItem("star_seed.options") || "{}"))) {
+  const option = OPTIONS.find((o) => o.key === key);   // a value from before (gone now) is dropped
+  if (option && option.values.includes(value)) options[key] = value;
+}
 
 function cycleOption(key) {
   const option = OPTIONS.find((o) => o.key === key);
@@ -328,6 +337,28 @@ function buildChunk(name, chunks) {
   return { faces: new Float32Array(faces), lines: new Float32Array(lines) };
 }
 
+// What's been carved out of a chunk, as flat glowing faces and edges: its own cells only, faceted
+// (a hollow is the shape that was dug, not smoothed).
+function buildCarved(flat) {
+  const faces = [], lines = [], edges = new Set();
+  for (let i = 0; i < flat.length; i += 4) {
+    const code = flat[i], x = flat[i + 1], y = flat[i + 2], z = flat[i + 3];
+    const centre = centreOf(code, x, y, z), edge = CARVED_COLORS[materialOf(code)] || CARVED_COLORS[1];
+    for (let [a, b, c] of exposedFacesOf(code, x, y, z)) {
+      if (dot(cross(sub(b, a), sub(c, a)), sub(a, centre)) > 0) [b, c] = [c, b];   // facing in
+      const n = normalize(cross(sub(b, a), sub(c, a)));
+      for (const p of [a, b, c]) faces.push(...p, ...n, ...edge);
+      for (const [p, q] of [[a, b], [b, c], [c, a]]) {
+        const key = [p, q].map((v) => v.map((k) => Math.round(k * 8)).join(",")).sort().join("|");
+        if (edges.has(key)) continue;
+        edges.add(key);
+        lines.push(...p, 0, 0, 0, ...edge, ...q, 0, 0, 0, ...edge);
+      }
+    }
+  }
+  return { faces: new Float32Array(faces), lines: new Float32Array(lines) };
+}
+
 // Laplacian smoothing: each vertex moves halfway to the middle of its neighbours, twice.
 function relax(P, count, tris) {
   const neighbours = Array.from({ length: count }, () => new Set());
@@ -503,7 +534,7 @@ const MESH_FS = `#version 300 es
 precision highp float; in vec3 vColor; in vec3 vNormal; in vec3 vWorld;
 uniform vec3 eye; uniform vec3 fogColor; uniform vec3 tint; uniform vec3 light;
 uniform float lit; uniform float fog; uniform float glow; uniform float shell;
-uniform float terrain; uniform float xray;
+uniform float terrain; uniform float carved;
 out vec4 outColor;
 ${CUT_GLSL}
 void main() {
@@ -516,9 +547,11 @@ void main() {
     outColor = vec4(mix(vec3(0.05, 0.02, 0.12), vec3(0.11, 0.035, 0.2), hatch) + CUT_RIM * rim, 1.0);
     return;
   }
-  if (xray > 0.0) {   // x-ray edges: brightest near the focus, faint far off
-    float near = mix(0.2, 1.0, smoothstep(18.0, 4.0, distance(vWorld, focus)));
-    outColor = vec4(c * xray * near, 1.0);
+  if (carved > 0.0) {   // what's been dug out: its colour, glowing at its rim, faint far off
+    float near = mix(0.35, 1.0, smoothstep(40.0, 6.0, distance(vWorld, eye)));
+    float bright = 0.55;   // edges (no normal); faces faint, brighter at their rims
+    if (length(vNormal) > 0.5) bright = 0.04 + 0.3 * pow(1.0 - abs(dot(normalize(vNormal), view)), 2.0);
+    outColor = vec4(vColor * carved * bright * near, 1.0);
     return;
   }
   if (shell > 0.0) {   // a glowing shell: bright at its rim, clear in its middle
@@ -700,6 +733,7 @@ class Pane {
     this.compose = compile(gl, SCREEN_VS, COMPOSE_FS);
     this.models = makeModels(gl);
     this.chunkData = new Map(); this.chunkMeshes = new Map(); this.dirty = new Set();
+    this.carvedMeshes = new Map();   // chunk -> what's carved out of it
     this.shown = new Map();   // entity -> where it's drawn, easing toward where it is
     this.tags = new Map();
     this.frame = null; this.seaPlane = null; this.size = [0, 0];
@@ -711,6 +745,14 @@ class Pane {
   }
 
   take(frame) {
+    const gl = this.gl;
+    for (const [name, flat] of Object.entries(frame.carved || {})) {
+      const old = this.carvedMeshes.get(name);
+      if (old) { freeArray(gl, old.faces); freeArray(gl, old.lines); }
+      if (!flat.length) { this.carvedMeshes.delete(name); continue; }
+      const built = buildCarved(flat);
+      this.carvedMeshes.set(name, { faces: vertexArray(gl, built.faces), lines: vertexArray(gl, built.lines) });
+    }
     for (const [name, flat] of Object.entries(frame.chunks)) {
       this.chunkData.set(name, flat);
       this.dirty.add(name);
@@ -946,7 +988,7 @@ class Pane {
 
     gl.enable(gl.DEPTH_TEST);
     const underground = options.underground, cut = underground === "cutaway" ? CUT_RADIUS : 0;
-    if (options.cosmic_liminal === "on" && underground !== "x-ray") {   // x-ray sees through it too
+    if (options.cosmic_liminal === "on") {
       gl.useProgram(this.sea.program);
       const su = this.sea.uniforms;
       gl.uniformMatrix4fv(su.viewProj, false, viewProj);
@@ -961,8 +1003,8 @@ class Pane {
     gl.uniformMatrix4fv(u.viewProj, false, viewProj); gl.uniformMatrix4fv(u.model, false, IDENTITY);
     gl.uniform3fv(u.eye, eye); gl.uniform3fv(u.fogColor, FOG_COLOR); gl.uniform3fv(u.light, LIGHT);
     gl.uniform3fv(u.tint, [1, 1, 1]); gl.uniform1f(u.fog, fog); gl.uniform1f(u.shell, 0);
-    if (underground === "x-ray") this.drawTerrainXray(focus);
-    else this.drawTerrain(cut, focus);
+    this.drawTerrain(cut, focus);
+    if (underground === "carved") this.drawCarved();
     if (underground !== "off") this.drawGhosts(time);
 
     this.drawEntities(time);
@@ -987,15 +1029,21 @@ class Pane {
     gl.uniform1f(u.terrain, 0); gl.uniform1f(u.cut, 0);
   }
 
-  // The ground as a hologram: its edges added up, nothing hidden, so every tunnel shows; brightest
-  // near the focus. Writes no depth, so whatever's inside it is drawn too.
-  drawTerrainXray(focus) {
+  // What's been carved out of the world, through the ground: faint faces, bright edges, added up
+  // and drawn over everything (it writes no depth), dimmer where it's in plain sight.
+  drawCarved() {
     const gl = this.gl, u = this.mesh.uniforms;
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false);
-    gl.uniform1f(u.lit, 0); gl.uniform1f(u.xray, 0.3); gl.uniform3fv(u.focus, focus);
-    for (const chunk of this.chunkMeshes.values()) { gl.bindVertexArray(chunk.lines.vao); gl.drawArrays(gl.LINES, 0, chunk.lines.count); }
-    gl.uniform1f(u.xray, 0);
-    gl.depthMask(true); gl.disable(gl.BLEND);
+    gl.uniform1f(u.lit, 0);
+    for (const [func, strength] of [[gl.GREATER, 0.8], [gl.LEQUAL, 0.3]]) {
+      gl.depthFunc(func); gl.uniform1f(u.carved, strength);
+      for (const mesh of this.carvedMeshes.values()) {
+        gl.bindVertexArray(mesh.faces.vao); gl.drawArrays(gl.TRIANGLES, 0, mesh.faces.count);
+        gl.bindVertexArray(mesh.lines.vao); gl.drawArrays(gl.LINES, 0, mesh.lines.count);
+      }
+    }
+    gl.uniform1f(u.carved, 0);
+    gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND);
   }
 
   postProcess() {

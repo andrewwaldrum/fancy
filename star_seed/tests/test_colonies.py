@@ -14,6 +14,8 @@ import pytest
 from fancy_types.change import Change
 from star_seed.bots import (
     CARRY,
+    STUCK_TURNS,
+    WANDER_TURNS,
     COURIER,
     ERECT,
     FIT,
@@ -26,6 +28,8 @@ from star_seed.bots import (
     building_spot,
     decide_worker_effect,
     is_low,
+    is_wandering,
+    note_progress,
     line_job,
     next_building_id,
     power_sources,
@@ -90,7 +94,9 @@ from star_seed.economy import (
 from star_seed.effects import (
     BUILD_REACH,
     DRONE_MOVE,
+    REACH,
     RULES_VERSION,
+    SHIP_MOVE,
     apply_effect,
     build_effect,
     build_spot,
@@ -118,9 +124,41 @@ from star_seed.effects import (
     tower_id,
     wire_effect,
 )
-from star_seed.fractal import LEAF, ROCK_LEVEL, leaves_of, presence_of, strike_leaf
-from star_seed.honeycomb import cell_key, centre_of, children_of
-from star_seed.motion import DRONE_RADIUS, STEP_UP, slide
+from star_seed.fractal import (
+    BLOOM_LEVEL,
+    LEAF,
+    leaves_of,
+    presence_of,
+    solid_leaf_at,
+    strike_leaf,
+)
+from star_seed.honeycomb import cell_key, cells_of_cube, centre_of, children_of
+from star_seed.motion import (
+    CLIMB,
+    DRONE_RADIUS,
+    FALL,
+    SHIP_RADIUS,
+    STEP_UP,
+    is_free,
+    is_supported,
+    is_walk_legal,
+    landing,
+    position_of,
+    slide,
+    walk,
+)
+from star_seed.paths import (
+    ARRIVED,
+    Paths,
+    Survey,
+    survey_of,
+    cube_centre as standing_centre,
+    cube_of,
+    is_at,
+    is_foundation,
+    look_at,
+    plan_path,
+)
 from star_seed.plans import (
     DEFAULT_STRATEGY,
     STRATEGIES,
@@ -139,6 +177,7 @@ from star_seed.render import entity_frame
 from star_seed.session import COLONIES, STRATEGY_OF, YOU, start_session, step_session
 from star_seed.store import Recipe, StoreError, open_store, recipe_of_json, store_of
 from star_seed.world import (
+    AIR,
     BLOOM,
     BLOOM_DEPTH,
     CRYSTAL,
@@ -265,7 +304,7 @@ def test_bloom_is_picked_in_one_split(world):
     root = ore_cells(world, BLOOM)[0]
     assert strike_leaf(world, marks, root) is None
     piece = children_of(root)[0]
-    assert piece.level == ROCK_LEVEL and presence_of(world, marks, piece) == LEAF
+    assert piece.level == BLOOM_LEVEL and presence_of(world, marks, piece) == LEAF
     assert strike_leaf(world, marks, piece) == BLOOM
 
 
@@ -483,8 +522,8 @@ def test_moving_and_striking_spend_power(world):
     state = colony(world)
     drone = state["drones"][FIRST]
     x, y, z = drone["x"], drone["y"], drone["z"]
-    apply_effect(world, state, move_effect(FIRST, (x + 0.25, y, z), "roam"))
-    assert drone["power"] == WORKER_CAPACITY - MOVE_POWER and drone["x"] == x + 0.25
+    apply_effect(world, state, move_effect(FIRST, (x, y - 0.25, z), "roam"))  # falling
+    assert drone["power"] == WORKER_CAPACITY - MOVE_POWER and drone["y"] == y - 0.25
     drone["power"] = MOVE_POWER - 1
     assert unchanged(world, state, move_effect(FIRST, (x, y, z), "roam"))
     cell = ore_cells(world, CRYSTAL)[0]
@@ -1045,19 +1084,28 @@ def test_a_low_worker_charges_or_waits_at_its_tower(world):
     beside_tower(state, FIRST)
     drone = state["drones"][FIRST]
     drone["power"] = 50
-    effect = decide_worker_effect(world, state, FIRST, GATHERING, [CRYSTAL_SHARDS], 0.0)
+    effect = decide_worker_effect(
+        world, state, Paths(), FIRST, GATHERING, [CRYSTAL_SHARDS], 0.0
+    )
     assert effect == charge_effect(FIRST, TOWER, spare_power(state, TOWER))
     state["towers"][OWNER]["power"] = tower_reserve(state["towers"][OWNER])
     assert (
-        decide_worker_effect(world, state, FIRST, GATHERING, [CRYSTAL_SHARDS], 0.0)
+        decide_worker_effect(
+            world, state, Paths(), FIRST, GATHERING, [CRYSTAL_SHARDS], 0.0
+        )
         is None
     )
     drone["power"] = 0
     assert (
-        decide_worker_effect(world, state, FIRST, GATHERING, [CRYSTAL_SHARDS], 0.0)
+        decide_worker_effect(
+            world, state, Paths(), FIRST, GATHERING, [CRYSTAL_SHARDS], 0.0
+        )
         is None
     )
-    assert decide_worker_effect(world, state, "bot-1.9", GATHERING, [], 0.0) is None
+    assert (
+        decide_worker_effect(world, state, Paths(), "bot-1.9", GATHERING, [], 0.0)
+        is None
+    )
 
 
 # ===================================================================
@@ -1065,14 +1113,298 @@ def test_a_low_worker_charges_or_waits_at_its_tower(world):
 # ===================================================================
 
 
+# region walking
+
+ROCK_Z = 2
+"""A row of SMALL that's solid rock from x 1 to 11, z 1 to 3, heights 2 to 7."""
+
+
+def carve(world, marks: dict, cubes) -> dict:
+    """Digs out unit cubes (the level-0 pieces that hold some of each)."""
+    for cube in cubes:
+        for cell in cells_of_cube(cube):
+            if base_material(world, cell) != AIR:
+                marks[cell_key(cell)] = "gone"
+    return marks
+
+
+def carved_state(world, cubes) -> dict:
+    state = empty_state()
+    carve(world, state["cells"], cubes)
+    return state
+
+
+def test_the_rock_row_is_solid(world):
+    survey = Survey()
+    for x in range(1, 12):
+        for y in range(2, 8):
+            assert look_at(world, empty_state(), survey, (x, y, ROCK_Z)) is False
+
+
+def test_a_worker_needs_a_hole_its_size(world):
+    state = carved_state(world, [(4, 4, ROCK_Z)])
+    assert is_free(
+        world, state, standing_centre((4, 4, ROCK_Z), DRONE_RADIUS), DRONE_RADIUS, 24
+    )
+    narrow = empty_state()
+    piece = next(iter(cells_of_cube((4, 4, ROCK_Z))))  # one piece out: too small
+    narrow["cells"][cell_key(piece)] = "gone"
+    assert not is_free(world, narrow, centre_of(piece), DRONE_RADIUS, 24)
+    assert is_free(world, narrow, centre_of(piece), 0.05, 24)  # a speck fits
+
+
+def test_a_worker_over_nothing_falls_straight_down(world):
+    state = empty_state()
+    high = (5.5, 22.0, 5.5)
+    assert not is_supported(world, state, high, DRONE_RADIUS)
+    fallen = landing(world, state, high, DRONE_RADIUS, 24)
+    assert fallen == (5.5, 22.0 - FALL, 5.5)
+    assert walk(world, state, high, (0.4, 0.0), DRONE_RADIUS, 24) == fallen
+    assert is_walk_legal(world, state, high, fallen, DRONE_RADIUS, 24, DRONE_MOVE)
+    for sideways in ((5.9, 22.0, 5.5), (5.9, 21.8, 5.5), (5.5, 22.3, 5.5)):
+        assert not is_walk_legal(
+            world, state, high, sideways, DRONE_RADIUS, 24, DRONE_MOVE
+        )
+
+
+def test_a_falling_worker_lands_on_the_land(world):
+    state, here = empty_state(), (20.5, 22.0, 20.5)
+    for _ in range(100):
+        fallen = landing(world, state, here, DRONE_RADIUS, 24)
+        if fallen is None:
+            break
+        here = fallen
+    assert is_supported(world, state, here, DRONE_RADIUS)
+    assert solid_leaf_at(world, {}, (here[0], here[1] - DRONE_RADIUS - 0.1, here[2]))
+    land = height_at(world, 41, 41)  # (half units: x 20.5, z 20.5)
+    assert land - 1 <= here[1] - DRONE_RADIUS <= land + 1
+
+
+def test_the_rules_let_workers_walk_but_not_fly(world):
+    state = colony(world)
+    drone = state["drones"][FIRST]
+    drone.update(x=5.5, y=22.0, z=5.5)
+    assert unchanged(world, state, move_effect(FIRST, (5.9, 22.0, 5.5), "roam"))
+    apply_effect(world, state, move_effect(FIRST, (5.5, 21.625, 5.5), "roam"))
+    assert drone["y"] == 21.625
+
+
+def tunnel(x0: int, x1: int, y: int) -> list:
+    return [(x, y, ROCK_Z) for x in range(x0, x1 + 1)]
+
+
+def walk_on(world, state, here, delta, steps: int):
+    for _ in range(steps):
+        there = walk(world, state, here, delta, DRONE_RADIUS, 24)
+        assert is_walk_legal(world, state, here, there, DRONE_RADIUS, 24, DRONE_MOVE)
+        here = there
+    return here
+
+
+def test_a_worker_walks_a_tunnel_to_its_end(world):
+    state = carved_state(world, tunnel(3, 8, 4))
+    start = standing_centre((3, 4, ROCK_Z), DRONE_RADIUS)
+    end = walk_on(world, state, start, (0.4, 0.0), 30)
+    assert 8 < end[0] < 9.5 and math.isclose(end[1], start[1], abs_tol=0.6)
+    assert walk(world, state, end, (0.4, 0.0), DRONE_RADIUS, 24) == end  # the wall
+
+
+def test_a_worker_climbs_a_slab_but_not_two(world):
+    step = carved_state(
+        world, [(3, 4, ROCK_Z), (3, 5, ROCK_Z), (4, 5, ROCK_Z), (5, 5, ROCK_Z)]
+    )
+    start = standing_centre((3, 4, ROCK_Z), DRONE_RADIUS)
+    up = walk_on(world, step, start, (0.4, 0.0), 10)
+    assert up[0] > 4 and up[1] > start[1] + CLIMB / 2
+    wall = carved_state(
+        world,
+        [
+            (3, 4, ROCK_Z),
+            (3, 5, ROCK_Z),
+            (3, 6, ROCK_Z),
+            (4, 6, ROCK_Z),
+            (5, 6, ROCK_Z),
+        ],
+    )
+    stuck = walk_on(world, wall, start, (0.4, 0.0), 10)
+    assert stuck[0] < 4.2 and stuck[1] < start[1] + CLIMB / 2
+
+
+def test_a_worker_steps_off_an_edge_and_falls(world):
+    state = carved_state(world, tunnel(3, 6, 5) + [(6, 4, ROCK_Z), (7, 4, ROCK_Z)])
+    start = standing_centre((3, 5, ROCK_Z), DRONE_RADIUS)
+    here = start
+    for _ in range(30):
+        there = walk(world, state, here, (0.4, 0.0), DRONE_RADIUS, 24)
+        assert is_walk_legal(world, state, here, there, DRONE_RADIUS, 24, DRONE_MOVE)
+        here = there
+    assert here[0] > 6 and here[1] < start[1] - CLIMB / 2  # down in the lower tunnel
+    assert is_supported(world, state, here, DRONE_RADIUS)
+
+
+# endregion
+# region paths
+
+
+def is_path_walkable(path) -> bool:
+    """Each step of a path is a cube across, and at most one up or down
+    (falls aside)."""
+    return all(
+        abs(a[0] - b[0]) + abs(a[2] - b[2]) == 1 and b[1] - a[1] <= 1
+        for a, b in zip(path, path[1:])
+    )
+
+
+def test_a_plan_digs_stairs_down_through_rock(world):
+    state = carved_state(world, [(2, 7, ROCK_Z)])
+    goal = (10.5, 3.5, ROCK_Z + 0.5)
+    path = plan_path(world, state, Survey(), (2, 7, ROCK_Z), goal, DRONE_RADIUS)
+    assert path[0] == (2, 7, ROCK_Z) and is_path_walkable(path)
+    assert math.dist(standing_centre(path[-1], DRONE_RADIUS), goal) <= ARRIVED
+    drops = [a[1] - b[1] for a, b in zip(path, path[1:])]
+    assert all(d in (0, 1) for d in drops)  # stairs, a slab a step: no shafts in rock
+
+
+def test_a_plan_keeps_to_a_tunnel_already_dug(world):
+    open_way = tunnel(2, 10, 4)
+    state = carved_state(world, open_way)
+    path = plan_path(
+        world, state, Survey(), (2, 4, ROCK_Z), (10.5, 4.5, 2.5), DRONE_RADIUS
+    )
+    survey = Survey()
+    assert all(look_at(world, state, survey, c) is True for c in path)
+
+
+def test_a_plan_never_digs_bedrock_or_a_foundation(world):
+    state = carved_state(world, [(5, 2, ROCK_Z)])
+    survey = Survey()
+    path = plan_path(
+        world, state, survey, (5, 2, ROCK_Z), (5.5, -3.0, 2.5), DRONE_RADIUS
+    )
+    assert all(c[1] >= 1 and look_at(world, state, survey, c) is not None for c in path)
+    colony_state = colony(world)
+    tower = colony_state["towers"][OWNER]
+    under = (tower["x"], tower["y"] - 1, tower["z"])
+    assert look_at(world, colony_state, survey_of(colony_state), under) is None
+    pieces = [c for c in cells_of_cube(under) if base_material(world, c) != AIR]
+    assert any(is_foundation(colony_state, c) for c in pieces)
+
+
+def test_a_survey_forgets_only_what_changed(world):
+    state = empty_state()
+    survey = Survey()
+    plan_path(world, state, survey, (2, 7, ROCK_Z), (9.5, 4.5, 2.5), DRONE_RADIUS)
+    known = dict(survey.cubes)
+    carve(world, state["cells"], [(6, 5, ROCK_Z)])
+    plan_path(world, state, survey, (2, 7, ROCK_Z), (2.5, 7.5, 2.5), DRONE_RADIUS)
+    assert (6, 5, ROCK_Z) not in survey.cubes or survey.cubes[(6, 5, ROCK_Z)] is True
+    kept = [c for c in known if c in survey.cubes]
+    assert len(kept) > len(known) // 2  # the rest it still knows
+    fresh = Survey()
+    assert all(look_at(world, state, fresh, c) == survey.cubes[c] for c in kept)
+
+
+def test_being_at_a_cube_allows_an_uneven_floor():
+    centre = standing_centre((3, 4, 5), DRONE_RADIUS)
+    assert is_at(centre, (3, 4, 5), DRONE_RADIUS)
+    assert is_at((centre[0] + 0.5, centre[1] + 0.9, centre[2]), (3, 4, 5), DRONE_RADIUS)
+    assert not is_at((centre[0] + 0.7, centre[1], centre[2]), (3, 4, 5), DRONE_RADIUS)
+    assert not is_at((centre[0], centre[1] + 1.2, centre[2]), (3, 4, 5), DRONE_RADIUS)
+    assert cube_of(centre, DRONE_RADIUS) == (3, 4, 5)
+
+
+def test_planning_is_quick_enough(world, capsys):
+    """Performance: plans through rock, from cold."""
+    state = carved_state(world, [(2, 7, ROCK_Z)])
+    started = time.perf_counter()
+    for _ in range(5):
+        plan_path(
+            world, state, Survey(), (2, 7, ROCK_Z), (10.5, 3.5, 2.5), DRONE_RADIUS
+        )
+    each = (time.perf_counter() - started) / 5
+    with capsys.disabled():
+        print(f"\n  a cold plan through rock: {each * 1000:.0f} ms")
+    assert each < 2.0
+
+
+# endregion
+# region digging
+
+
+def worker_in(world, cubes, at) -> dict:
+    """A colony whose worker stands in a carved cube `at`, with power."""
+    state = colony(world)
+    carve(world, state["cells"], cubes)
+    x, y, z = standing_centre(at, DRONE_RADIUS)
+    state["drones"][FIRST].update(x=x, y=y, z=z)
+    return state
+
+
+def run_worker(world, state, wanted, turns: int, paths=None) -> list:
+    """The worker's effects, applied, for `turns` turns."""
+    paths = paths if paths is not None else Paths()
+    done = []
+    for _ in range(turns):
+        effect = decide_worker_effect(
+            world, state, paths, FIRST, GATHERING, wanted, 90.0
+        )
+        if effect is None:
+            break
+        apply_effect(world, state, effect)
+        done.append(effect)
+    return done
+
+
+def test_a_worker_digs_its_way_through_rock(world):
+    state = worker_in(world, [(2, 4, ROCK_Z)], (2, 4, ROCK_Z))
+    before = set(state["cells"])
+    done = run_worker(world, state, [], 120)  # roams east (heading 90), digging
+    dug = [e for e in done if e[0] == "strike" and e[-1] == "dig"]
+    assert dug and len(set(state["cells"]) - before) >= len(dug) // 2
+    drone = state["drones"][FIRST]
+    assert drone["x"] > 4  # through the rock
+    assert all(math.isclose(drone["z"], ROCK_Z + 0.5, abs_tol=0.6) for _ in [0])
+
+
+def test_a_worker_reaches_ore_through_rock_and_mines_it(world):
+    ore = ore_cells(world, CRYSTAL)[0]
+    ox, oy, oz = (math.floor(c) for c in centre_of(ore))
+    start = (ox - 3, oy, oz)
+    state = worker_in(world, [start], start)
+    if not is_free(world, state, position_of(state["drones"][FIRST]), DRONE_RADIUS, 24):
+        pytest.skip("no room by the ore")
+    done = run_worker(world, state, [CRYSTAL_SHARDS], 400)
+    assert any(e[0] == "strike" and e[-1] == "mine" for e in done)
+    assert state["drones"][FIRST]["crystal"] > 0
+
+
+def test_a_stuck_worker_goes_wandering_for_a_while():
+    memory = ColonyMemory()
+    for _ in range(STUCK_TURNS - 1):
+        note_progress(
+            memory, FIRST, (1.0, 2.0, 3.0), ["move", FIRST, 1.0, 2.0, 3.1, "roam"]
+        )
+    assert not is_wandering(memory, FIRST)
+    note_progress(memory, FIRST, (1.0, 2.0, 3.0), None)
+    assert is_wandering(memory, FIRST)
+    for _ in range(WANDER_TURNS - 1):
+        assert is_wandering(memory, FIRST)
+    assert not is_wandering(memory, FIRST)
+    note_progress(memory, FIRST, (1.0, 2.0, 3.0), ["strike", FIRST, "T0:1,2,3", "dig"])
+    assert FIRST not in memory.recent  # doing something isn't stuck
+
+
+# endregion
+
+
 def test_a_slide_climbs_once_so_every_step_is_legal(world):
     """Before, a step blocked on both level axes climbed twice and came
-    out longer than the rules allow, so a drone could stall for good."""
+    out longer than the rules allow, so a ship could stall for good."""
     rng = random.Random(5)
     state = empty_state()
     for _ in range(3000):
         here = (rng.uniform(1, 31), rng.uniform(6, 16), rng.uniform(1, 31))
-        if not is_drone_free(world, state, here):
+        if not is_free(world, state, here, SHIP_RADIUS, 24):
             continue
         angle = rng.uniform(0, 2 * math.pi)
         pitch = rng.uniform(-1, 1)
@@ -1084,9 +1416,9 @@ def test_a_slide_climbs_once_so_every_step_is_legal(world):
                 math.sin(angle) * math.cos(pitch),
             )
         )
-        there = slide(world, state, here, delta, DRONE_RADIUS, 24)
+        there = slide(world, state, here, delta, SHIP_RADIUS, 24)
         assert math.dist(here, there) <= 0.4 + STEP_UP + 1e-6
-        assert math.dist(here, there) <= DRONE_MOVE + 1e-6
+        assert math.dist(here, there) <= SHIP_MOVE + 1e-6
 
 
 # ===================================================================

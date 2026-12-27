@@ -26,11 +26,14 @@ and each worker does one thing, the first that applies:
     its job  as above
     mine     strike the nearest piece of crystal in reach: it splits,
              and its finest pieces are gathered as shards (bloom: pick)
-    seek     glide toward the nearest crystal in SIGHT (bloom: forage)
-    dig      strike what's in the way of a step (workers tunnel)
-    roam     on along its heading, hovering over the land
+    seek     walk toward the nearest crystal in SIGHT (bloom: forage)
+    dig      strike what's in the way of its body: a tunnel ahead, or a
+             stair down or up when what it wants is lower or higher
+    roam     on along its heading, over the land or through it
 
-Workers move freely between the cells (motion.py), DRONE_SPEED a step.
+Workers walk (motion.py), DRONE_SPEED a step: they fall where nothing
+holds them up and climb a slab at most, so they dig to go anywhere else,
+and a worker nearly a slab across needs a tunnel as big.
 A worker's heading, and where its colony means to build, are its
 owner's memory, not part of the game state.
 """
@@ -95,7 +98,28 @@ from .effects import (
 )
 from .fractal import leaves_of, solid_leaf_at
 from .honeycomb import Cell, Point, cell_key, centre_of
-from .motion import DRONE_RADIUS, Position, blocking_leaf, position_of, slide
+from .motion import (
+    DRONE_RADIUS,
+    PROBE_MARGIN,
+    PROBES,
+    Position,
+    is_walk_legal,
+    landing,
+    position_of,
+    walk,
+)
+from .paths import (
+    Cube,
+    Paths,
+    cube_centre,
+    cube_solids,
+    forget_path,
+    is_path_stuck,
+    is_foundation,
+    is_undiggable,
+    path_ahead,
+    to_clear,
+)
 from .plans import (
     ADDON,
     FACTORIES,
@@ -118,10 +142,14 @@ SIGHT = 12.0
 CARRY = 24
 """Shards a worker gathers before it goes home."""
 DRONE_SPEED = 0.4
+ALONG = 0.25
+"""How finely the way to a goal is looked along for what to dig."""
 MIN_STEP = 0.02
-"""A slide shorter than this is stuck: dig instead."""
-HOVER = 1.5
-"""Roaming workers sink until there's land this near below them."""
+"""A step shorter than this is stuck: dig instead."""
+STUCK_TURNS = 40
+STUCK_SPAN = 1.0
+WANDER_TURNS = 30
+"""How far aside of its goal a worker turns for the steepest (a spiral)."""
 TURN_CHANCE = 0.08
 LOW_POWER = 0.2
 """The share of its capacity below which a worker goes to charge."""
@@ -139,8 +167,8 @@ BUILD_LEVELS = tuple(sorted(range(-int(LINE_REACH) + 1, int(LINE_REACH)), key=ab
 GET_BACK = 4
 """How many times the straight way home a worker keeps power for."""
 """How far (in columns) from its tower a colony builds."""
-ABOVE = 1.6
-"""How far above a building's cube a worker stands to build or wire it."""
+BESIDE = 1.3
+"""How far from a building's cube a worker stands to build or wire it."""
 ORE_OF: dict[Good, Material] = {CRYSTAL_SHARDS: CRYSTAL, BLOOM_SHARDS: BLOOM}
 SEEK_TASK: dict[Good, Task] = {CRYSTAL_SHARDS: "seek", BLOOM_SHARDS: "forage"}
 STRIKE_TASK: dict[Good, Task] = {CRYSTAL_SHARDS: "mine", BLOOM_SHARDS: "pick"}
@@ -184,8 +212,45 @@ class ColonyMemory:
     """What a colony's peer remembers between steps (never synced)."""
 
     headings: dict[DroneId, Heading] = field(default_factory=dict)
+    paths: Paths = field(default_factory=Paths)
+    """Where each worker means to walk and dig (paths.py)."""
     spots: dict[BuildingKind, Point] = field(default_factory=dict)
     """Where it means to build each kind next."""
+    recent: dict[DroneId, list[Position]] = field(default_factory=dict)
+    """Where each worker has been, its last STUCK_TURNS turns."""
+    wandering: dict[DroneId, int] = field(default_factory=dict)
+    """Turns a stuck worker roams for before it tries again."""
+
+
+def note_progress(
+    memory: ColonyMemory, drone: DroneId, here: Position, effect: Effect | None
+) -> None:
+    """Remember where a worker was; one that's only shuffled about
+    (moves, or nothing) in a span of STUCK_SPAN for STUCK_TURNS turns is
+    stuck, and goes wandering for WANDER_TURNS."""
+    if effect is not None and effect[0] != "move":
+        memory.recent.pop(drone, None)  # it did something
+        return
+    recent = memory.recent.setdefault(drone, [])
+    recent.append(here)
+    del recent[:-STUCK_TURNS]
+    if len(recent) == STUCK_TURNS and span_of(recent) < STUCK_SPAN:
+        memory.wandering[drone] = WANDER_TURNS
+        memory.headings.pop(drone, None)
+        recent.clear()
+
+
+def span_of(points: list[Position]) -> float:
+    """The widest a set of points spreads on any axis."""
+    return max(max(axis) - min(axis) for axis in zip(*points))
+
+
+def is_wandering(memory: ColonyMemory, drone: DroneId) -> bool:
+    """Whether a stuck worker is still wandering (counting the turn)."""
+    left = memory.wandering.get(drone, 0)
+    if left:
+        memory.wandering[drone] = left - 1
+    return left > 0
 
 
 def choose_heading(rng: random.Random, heading: Heading | None) -> Heading:
@@ -363,7 +428,8 @@ def assign_jobs(
 def nearest_ore(
     world: World, state: GameState, here: Position, ore: Material
 ) -> Cell | None:
-    """The nearest cell of `ore` in SIGHT with pieces left."""
+    """The nearest cell of `ore` in SIGHT with pieces left to take (not
+    a foundation's)."""
     buckets = world.ore_buckets.get(ore, {})
     bx, by, bz = bucket_of(here)
     nearby = [
@@ -375,9 +441,20 @@ def nearest_ore(
     for cell in nearby:
         if math.dist(centre_of(cell), here) > SIGHT:
             break
-        if any(leaves_of(world, state["cells"], cell)):
+        leaves = leaves_of(world, state["cells"], cell)
+        if any(not is_foundation(state, leaf) for leaf in leaves):
             return cell
     return None
+
+
+def nearest_leaf(
+    world: World, state: GameState, root: Cell, here: Position
+) -> Cell | None:
+    """The piece left of a cell nearest `here` (not a foundation's)."""
+    leaves = [
+        c for c in leaves_of(world, state["cells"], root) if not is_foundation(state, c)
+    ]
+    return min(leaves, key=lambda c: math.dist(centre_of(c), here), default=None)
 
 
 def strike_if_in_reach(
@@ -388,70 +465,184 @@ def strike_if_in_reach(
     here: Position,
     task: Task,
 ) -> Effect | None:
-    leaves = leaves_of(world, state["cells"], root)
-    leaf = min(leaves, key=lambda c: math.dist(centre_of(c), here), default=None)
+    leaf = nearest_leaf(world, state, root, here)
     if leaf is not None and math.dist(centre_of(leaf), here) <= REACH:
         return strike_effect(drone, cell_key(leaf), task)
     return None
 
 
-def glide(
+def nearest_solid(
+    world: World, state: GameState, cube: Cube, here: Position
+) -> Cell | None:
+    """The solid piece in a cube nearest `here` a worker may dig."""
+    solids = [
+        c
+        for c in cube_solids(world, state["cells"], cube)
+        if not is_foundation(state, c)
+    ]
+    return min(solids, key=lambda c: math.dist(centre_of(c), here), default=None)
+
+
+def dig_along(
+    world: World, state: GameState, drone: DroneId, here: Position, target: Position
+) -> Effect | None:
+    """A strike at the first solid piece on the straight way to `target`,
+    if it's in reach and may be dug."""
+    gap = [t - h for t, h in zip(target, here)]
+    distance = math.sqrt(sum(g * g for g in gap))
+    for i in range(1, int(min(distance, REACH) / ALONG) + 1):
+        point = tuple(h + g * i * ALONG / distance for h, g in zip(here, gap))
+        leaf = solid_leaf_at(world, state["cells"], point)  # type: ignore[arg-type]
+        if leaf is None:
+            continue
+        if (
+            is_undiggable(world, state, leaf)
+            or math.dist(centre_of(leaf), here) > REACH
+        ):
+            return None
+        return strike_effect(drone, cell_key(leaf), "dig")
+    return None
+
+
+def is_nearer(here: Position, there: Position, aim: Position) -> bool:
+    """Whether a step gets nearer `aim`: nearer, or nearer across and no
+    further up or down."""
+    if math.dist(there, aim) < math.dist(here, aim) - MIN_STEP:
+        return True
+    across = math.hypot(there[0] - aim[0], there[2] - aim[2])
+    was = math.hypot(here[0] - aim[0], here[2] - aim[2])
+    return across < was - MIN_STEP / 2 and abs(there[1] - aim[1]) <= abs(
+        here[1] - aim[1]
+    )
+
+
+def dig_ahead(
+    world: World, state: GameState, drone: DroneId, here: Position, aim: Position
+) -> Effect | None:
+    """A strike at what's in the way of the worker's body a step toward
+    `aim` (never the floor under it), if it's in reach and may be dug;
+    else at the first solid piece on the straight way."""
+    gap_x, gap_z = aim[0] - here[0], aim[2] - here[2]
+    flat = math.hypot(gap_x, gap_z)
+    if flat > MIN_STEP:
+        step = min(DRONE_SPEED, flat) / flat
+        ahead = (here[0] + gap_x * step, here[1], here[2] + gap_z * step)
+        reach = DRONE_RADIUS + PROBE_MARGIN
+        probes = (
+            tuple(c + p * reach for c, p in zip(ahead, probe))
+            for probe in PROBES
+            if probe[1] >= 0
+        )
+        leaves = {solid_leaf_at(world, state["cells"], p) for p in probes} - {None}
+        diggable = [
+            c
+            for c in leaves
+            if not is_undiggable(world, state, c)
+            and math.dist(centre_of(c), here) <= REACH
+        ]
+        if diggable:
+            leaf = min(diggable, key=lambda c: math.dist(centre_of(c), ahead))
+            return strike_effect(drone, cell_key(leaf), "dig")
+    return dig_along(world, state, drone, here, aim)
+
+
+def walk_effect(
     world: World,
     state: GameState,
     drone: DroneId,
     here: Position,
-    delta: Position,
+    aim: Position,
     task: Task,
 ) -> Effect | None:
-    """A step of `delta` (sliding as it can), or a strike at what blocks it."""
-    there = slide(world, state, here, delta, DRONE_RADIUS, drone_top(world))
-    if MIN_STEP < math.dist(there, here) <= DRONE_MOVE:
+    """A walking step across toward `aim` (as much as DRONE_SPEED), if
+    it gets nearer it."""
+    top = drone_top(world)
+    gap_x, gap_z = aim[0] - here[0], aim[2] - here[2]
+    flat = math.hypot(gap_x, gap_z)
+    if flat < MIN_STEP:
+        return None
+    step = min(DRONE_SPEED, flat) / flat
+    there = walk(world, state, here, (gap_x * step, gap_z * step), DRONE_RADIUS, top)
+    if is_nearer(here, there, aim) and is_walk_legal(
+        world, state, here, there, DRONE_RADIUS, top, DRONE_MOVE
+    ):
         return move_effect(drone, there, task)
-    leaf = blocking_leaf(world, state, here, delta, DRONE_RADIUS)
-    if leaf is not None and math.dist(centre_of(leaf), here) <= REACH:
-        return strike_effect(drone, cell_key(leaf), "dig")
     return None
 
 
 def step_toward(
     world: World,
     state: GameState,
+    paths: Paths,
     drone: DroneId,
     here: Position,
     target: Position,
     task: Task,
 ) -> Effect | None:
-    gap = [t - h for t, h in zip(target, here)]
-    distance = math.sqrt(sum(g * g for g in gap))
-    if distance < 1e-6:
-        return None
-    scale = min(DRONE_SPEED, distance) / distance
-    return glide(world, state, drone, here, tuple(g * scale for g in gap), task)
+    """A step along the worker's path to `target` (paths.py): falling
+    first, if nothing holds it up; digging out the next cube of the path,
+    if it isn't open; else walking into it. On its last cube (or off its
+    path), it walks straight for the target, or digs what's in the
+    straight way."""
+    fallen = landing(world, state, here, DRONE_RADIUS, drone_top(world))
+    if fallen is not None:
+        return move_effect(drone, fallen, task)
+    cubes = path_ahead(paths, world, state, drone, here, target, DRONE_RADIUS)
+    if len(cubes) < 2:
+        walked = walk_effect(world, state, drone, here, target, task)
+        if walked is not None:
+            return walked
+        return dig_ahead(world, state, drone, here, target)
+    aim = cube_centre(cubes[1], DRONE_RADIUS)
+    for cube in to_clear(cubes[0], cubes[1]):
+        leaf = nearest_solid(world, state, cube, here)
+        if leaf is not None and math.dist(centre_of(leaf), here) <= REACH:
+            return strike_effect(drone, cell_key(leaf), "dig")
+    walked = walk_effect(world, state, drone, here, aim, task)
+    if walked is not None:
+        return walked
+    dug = dig_ahead(world, state, drone, here, aim)  # dig its own way on
+    if dug is None or is_path_stuck(paths, drone):
+        forget_path(paths, drone)
+    return dug
 
 
 def roam(
-    world: World, state: GameState, drone: DroneId, here: Position, heading: Heading
+    world: World,
+    state: GameState,
+    paths: Paths,
+    drone: DroneId,
+    here: Position,
+    heading: Heading,
 ) -> Effect | None:
-    """On along the heading, sinking toward the land below."""
+    """On along the heading, over the land (or through it)."""
     angle = math.radians(heading)
-    below = (here[0], here[1] - HOVER, here[2])
-    sink = -0.2 if solid_leaf_at(world, state["cells"], below) is None else 0.0
-    delta = (math.sin(angle) * DRONE_SPEED, sink, -math.cos(angle) * DRONE_SPEED)
-    return glide(world, state, drone, here, delta, "roam")
+    target = (here[0] + math.sin(angle) * 4, here[1], here[2] - math.cos(angle) * 4)
+    return step_toward(world, state, paths, drone, here, target, "roam")
 
 
-def approach_point(holder: Holder) -> Position:
-    """Where a worker heads to reach a holder: a tower's base (it slides
-    round the column), just above a building, a body's centre."""
+def beside(centre: Position, here: Position) -> Position:
+    """Where a worker stands to reach a cube at `centre`: a slab and a
+    bit from it, on its side toward `here`, at its height."""
+    gap_x, gap_z = here[0] - centre[0], here[2] - centre[2]
+    flat = math.hypot(gap_x, gap_z)
+    unit = (gap_x / flat, gap_z / flat) if flat > 1e-6 else (1.0, 0.0)
+    return (centre[0] + unit[0] * BESIDE, centre[1], centre[2] + unit[1] * BESIDE)
+
+
+def approach_point(holder: Holder, here: Position) -> Position:
+    """Where a worker heads to reach a holder: beside a tower's base or
+    a building, a body's centre."""
     if holder.kind == "tower":
-        return tower_centre(holder.thing)
-    x, y, z = holder_centre(holder)
-    return (x, y + ABOVE, z) if holder.kind not in ("drone", "ship") else (x, y, z)
+        return beside(tower_centre(holder.thing), here)
+    centre = holder_centre(holder)
+    return centre if holder.kind in ("drone", "ship") else beside(centre, here)
 
 
 def go_to_holder(
     world: World,
     state: GameState,
+    paths: Paths,
     drone: DroneId,
     here: Position,
     name: HolderId,
@@ -464,7 +655,9 @@ def go_to_holder(
         return None
     if is_near_holder(holder, here, BUILD_REACH - 0.2):
         return act
-    return step_toward(world, state, drone, here, approach_point(holder), task)
+    return step_toward(
+        world, state, paths, drone, here, approach_point(holder, here), task
+    )
 
 
 # endregion
@@ -498,6 +691,7 @@ def power_sources(
 def go_charge(
     world: World,
     state: GameState,
+    paths: Paths,
     drone: DroneId,
     here: Position,
     owner: Owner,
@@ -510,12 +704,20 @@ def go_charge(
         tower = state["towers"][owner]
         if is_near_tower(tower, here, BUILD_REACH - 0.2):
             return None
-        return step_toward(world, state, drone, here, tower_centre(tower), "charge")
+        return step_toward(
+            world,
+            state,
+            paths,
+            drone,
+            here,
+            beside(tower_centre(tower), here),
+            "charge",
+        )
     source = min(
         sources, key=lambda n: math.dist(here, holder_centre(holder_of(state, n)))
     )
     act = charge_effect(drone, source, spare_power(state, source))
-    return go_to_holder(world, state, drone, here, source, "charge", act)
+    return go_to_holder(world, state, paths, drone, here, source, "charge", act)
 
 
 def power_to_get_back(state: GameState, here: Position, owner: Owner) -> Power:
@@ -537,19 +739,27 @@ def is_low(state: GameState, found: dict, here: Position) -> bool:
 
 
 def go_home(
-    world: World, state: GameState, drone: DroneId, here: Position, owner: Owner
+    world: World,
+    state: GameState,
+    paths: Paths,
+    drone: DroneId,
+    here: Position,
+    owner: Owner,
 ) -> Effect | None:
     tower = state["towers"].get(owner)
     if tower is None:
         return None
     if is_near_tower(tower, here, BUILD_REACH - 0.2):
         return deposit_effect(drone) if cargo_of(state["drones"][drone]) else None
-    return step_toward(world, state, drone, here, tower_centre(tower), "home")
+    return step_toward(
+        world, state, paths, drone, here, beside(tower_centre(tower), here), "home"
+    )
 
 
 def go_gather(
     world: World,
     state: GameState,
+    paths: Paths,
     drone: DroneId,
     here: Position,
     wanted: list[Good],
@@ -561,8 +771,12 @@ def go_gather(
             struck = strike_if_in_reach(
                 world, state, drone, target, here, STRIKE_TASK[resource]
             )
-            return struck or step_toward(
-                world, state, drone, here, centre_of(target), SEEK_TASK[resource]
+            if struck is not None:
+                return struck
+            leaf = nearest_leaf(world, state, target, here)
+            goal = centre_of(leaf if leaf is not None else target)
+            return step_toward(
+                world, state, paths, drone, here, goal, SEEK_TASK[resource]
             )
     return None
 
@@ -570,6 +784,7 @@ def go_gather(
 def do_job(
     world: World,
     state: GameState,
+    paths: Paths,
     drone: DroneId,
     here: Position,
     job: Job,
@@ -579,38 +794,38 @@ def do_job(
     found = state["drones"][drone]
     owner = found["owner"]
     if job.kind in (ERECT, WIRE) and found["power"] < job_power(job) + MOVE_POWER * 4:
-        return go_charge(world, state, drone, here, owner)
+        return go_charge(world, state, paths, drone, here, owner)
     if job.kind == ERECT:
         x, y, z = job.cube
         centre = (x + 0.5, y + 0.5, z + 0.5)
         if math.dist(here, centre) <= BUILD_REACH - 0.2:
             return erect_effect(drone, job.target, job.other, job.cube)
         return step_toward(
-            world,
-            state,
-            drone,
-            here,
-            (centre[0], centre[1] + ABOVE, centre[2]),
-            "build",
+            world, state, paths, drone, here, beside(centre, here), "build"
         )
     if job.kind == WIRE:
         act = wire_effect(drone, job.target, job.other)
-        return go_to_holder(world, state, drone, here, job.target, "build", act)
+        return go_to_holder(world, state, paths, drone, here, job.target, "build", act)
     if job.kind == COURIER:
         capacity = worker_capacity(found)
         if found["power"] < capacity * COURIER_LOADED:
-            return go_charge(world, state, drone, here, owner, exclude=job.target)
+            return go_charge(
+                world, state, paths, drone, here, owner, exclude=job.target
+            )
         amount = found["power"] - int(capacity * COURIER_KEEPS)
         act = share_effect(drone, job.target, amount)
-        return go_to_holder(world, state, drone, here, job.target, "courier", act)
+        return go_to_holder(
+            world, state, paths, drone, here, job.target, "courier", act
+        )
     if job.kind == FIT:
-        return go_home(world, state, drone, here, owner)
+        return go_home(world, state, paths, drone, here, owner)
     return None
 
 
 def decide_worker_effect(
     world: World,
     state: GameState,
+    paths: Paths,
     drone: DroneId,
     job: Job,
     wanted: list[Good],
@@ -624,17 +839,17 @@ def decide_worker_effect(
     here = position_of(found)
     owner = found["owner"]
     if is_low(state, found, here) and job.kind != COURIER:
-        return go_charge(world, state, drone, here, owner)  # None: waiting
+        return go_charge(world, state, paths, drone, here, owner)  # None: waiting
     if cargo_of(found) >= CARRY:
-        home = go_home(world, state, drone, here, owner)
+        home = go_home(world, state, paths, drone, here, owner)
         if home is not None:
             return home
     if job.kind != GATHER:
-        done = do_job(world, state, drone, here, job)
+        done = do_job(world, state, paths, drone, here, job)
         if done is not None:
             return done
-    gathered = go_gather(world, state, drone, here, wanted)
-    return gathered or roam(world, state, drone, here, heading)
+    gathered = go_gather(world, state, paths, drone, here, wanted)
+    return gathered or roam(world, state, paths, drone, here, heading)
 
 
 # endregion

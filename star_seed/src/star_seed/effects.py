@@ -105,10 +105,11 @@ from .motion import (
     is_step_free,
     position_of,
     quantize,
+    is_walk_legal,
 )
 from .world import BLOOM, CRYSTAL, Material, World
 
-RULES_VERSION = 4
+RULES_VERSION = 5
 """Which rules these are: a log replays the same only under its own."""
 
 Effect = list
@@ -129,15 +130,15 @@ Task = str
 forage and pick (bloom), dig, home, roam, charge, courier, build."""
 RESOURCE_OF: dict[Material, Good] = {CRYSTAL: "crystal", BLOOM: "bloom"}
 
-REACH = 2.0
-"""How far from a drone's centre it can strike a piece's centre."""
+REACH = 2.5
+"""How far from a worker's centre it can strike a piece's centre."""
 BUILD_REACH = 2.5
 """How near a worker must be to the middle of what it builds, wires,
 charges from, or shares with (and a tower's column)."""
 SHIP_REACH = 5.0
 """The same, for a ship."""
-DRONE_MOVE = 0.8
-"""The longest legal drone step (a move and a STEP_UP)."""
+DRONE_MOVE = 1.2
+"""The longest legal worker step: a walking step and a CLIMB of a slab."""
 SHIP_MOVE = 1.0
 BLAST_RADIUS = 2.6
 BLAST_REACH = 24.0
@@ -574,7 +575,7 @@ def apply_move(world, state, drone, x, y, z, task) -> None:
     if not found or found["power"] < MOVE_POWER:
         return
     here = position_of(found)
-    if is_step_free(
+    if is_walk_legal(
         world, state, here, (x, y, z), DRONE_RADIUS, drone_top(world), DRONE_MOVE
     ):
         found.update(x=x, y=y, z=z, task=str(task))

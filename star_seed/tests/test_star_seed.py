@@ -37,9 +37,11 @@ from star_seed.fractal import (
     SPLIT,
     ROCK_LEVEL,
     blast_sphere,
+    carved_of_root,
     cell_at,
     circumradius_of,
     exposed_faces_of,
+    is_solid,
     leaves_of,
     level0_cell_at,
     presence_of,
@@ -68,12 +70,12 @@ from star_seed.honeycomb import (
     tet,
     volume_of,
 )
-from star_seed.motion import DRONE_RADIUS, is_free, slide
+from star_seed.motion import DRONE_RADIUS, SHIP_RADIUS, is_free, slide
 from star_seed.net import Remote, batch_since, certified_clock, pull_from
 from star_seed.noise import hash_ints, hash_unit
 from star_seed.peer import make_peer, queue_input, start_peer, step_peer
 from star_seed.process import PeerGame, PeerServer
-from star_seed.render import Surfaces, chunks_json, entity_frame, refresh_surfaces
+from star_seed.render import Surfaces, entity_frame, frame_json, refresh_surfaces
 from star_seed.session import (
     COLONIES,
     YOU,
@@ -101,9 +103,12 @@ from star_seed.world import (
     is_carved,
     surface_band,
     AIR,
+    BEDROCK,
+    BLOOM,
     CRYSTAL,
     STONE,
     WorldSpec,
+    level0_cells_of_chunk,
     base_material,
     generate_world,
     start_column,
@@ -369,15 +374,22 @@ def test_crystal_splits_until_the_last_level_then_is_gathered(world):
     assert strike_leaf(world, marks, cell) is None  # nothing left to strike
 
 
-def test_rock_crumbles_sooner(world):
+def test_rock_and_soil_come_away_whole(world):
     marks = {}
     root = solid_cell(world)
-    assert base_material(world, root) != CRYSTAL
-    strike_leaf(world, marks, root)
-    piece = children_of(root)[0]
-    assert piece.level == ROCK_LEVEL
-    assert strike_leaf(world, marks, piece) == base_material(world, root)
-    assert presence_of(world, marks, piece) == EMPTY
+    assert base_material(world, root) not in (CRYSTAL, BLOOM) and ROCK_LEVEL == 0
+    assert strike_leaf(world, marks, root) == base_material(world, root)
+    assert presence_of(world, marks, root) == EMPTY
+    assert marks == {cell_key(root): "gone"}
+
+
+def test_bedrock_never_breaks(world):
+    marks = {}
+    floor = level0_cell_at((5.3, 0.4, 5.6))
+    assert base_material(world, floor) == BEDROCK
+    assert strike_leaf(world, marks, floor) is None
+    blast_sphere(world, marks, (5.3, 0.4, 5.6), 2.0)
+    assert presence_of(world, marks, floor) == LEAF
 
 
 def test_leaves_keep_the_volume_that_is_left(world):
@@ -396,7 +408,7 @@ def test_solid_pieces_are_found_at_any_level(world):
     marks = {}
     assert solid_leaf_at(world, marks, (5.5, 22.5, 5.5)) is None  # sky
     assert solid_leaf_at(world, marks, (5.3, 0.4, 5.6)).level == 0  # bedrock
-    root = solid_cell(world)
+    root = crystal_cell(world)
     strike_leaf(world, marks, root)
     inside = centre_of(children_of(root)[0])
     assert solid_leaf_at(world, marks, inside) == children_of(root)[0]
@@ -487,17 +499,17 @@ def test_peers_agree_at_every_certified_point():
 # ===================================================================
 
 
-def test_bodies_slide_along_what_they_bump(world):
+def test_ships_slide_along_what_they_bump(world):
     state = empty_state()
     above = (8.5, 20.0, 8.5)
-    assert is_free(world, state, above, DRONE_RADIUS, 24)
-    assert not is_free(world, state, (8.5, 0.5, 8.5), DRONE_RADIUS, 24)
+    assert is_free(world, state, above, SHIP_RADIUS, 24)
+    assert not is_free(world, state, (8.5, 0.5, 8.5), SHIP_RADIUS, 24)
     fallen = above
     for _ in range(80):  # down until the land stops it
-        fallen = slide(world, state, fallen, (0.1, -0.4, 0.0), DRONE_RADIUS, 24)
+        fallen = slide(world, state, fallen, (0.1, -0.4, 0.0), SHIP_RADIUS, 24)
     assert fallen[0] > above[0]  # still sliding across
     assert solid_leaf_at(world, {}, (fallen[0], fallen[1] - 0.6, fallen[2]))
-    assert is_free(world, state, fallen, DRONE_RADIUS, 24)
+    assert is_free(world, state, fallen, SHIP_RADIUS, 24)
 
 
 def test_a_tower_rises_a_level_at_a_time_from_its_bank_and_power(world):
@@ -656,14 +668,20 @@ def test_surfaces_are_sent_once_and_again_when_they_change(world):
     surfaces = Surfaces(world)
     assert refresh_surfaces(surfaces, {}) == set(world.chunks)
     sent = {}
-    first = json.loads(chunks_json(surfaces, sent))
-    assert set(first) == {f"{x},{z}" for x, z in world.chunks}
-    assert all(len(cells) % 4 == 0 and cells for cells in first.values())
-    assert json.loads(chunks_json(surfaces, sent)) == {}
+    first = json.loads(frame_json(surfaces, sent, '{"tick":1}'))
+    assert first["tick"] == 1
+    assert set(first["chunks"]) == {f"{x},{z}" for x, z in world.chunks}
+    assert all(len(cells) % 4 == 0 and cells for cells in first["chunks"].values())
+    assert set(first["carved"]) == set(first["chunks"])  # nothing carved yet
+    assert all(cells == [] for cells in first["carved"].values())
+    again = json.loads(frame_json(surfaces, sent, "{}"))
+    assert again == {"chunks": {}, "carved": {}}
     marks = {}
     blast_sphere(world, marks, (5.0, 4.0, 5.0), 2.6)
     assert refresh_surfaces(surfaces, marks) == {(0, 0)}
-    assert set(json.loads(chunks_json(surfaces, sent))) == {"0,0"}
+    changed = json.loads(frame_json(surfaces, sent, "{}"))
+    assert set(changed["chunks"]) == set(changed["carved"]) == {"0,0"}
+    assert changed["carved"]["0,0"]
 
 
 def test_incremental_surfaces_match_a_full_recompute(world):
@@ -677,6 +695,54 @@ def test_incremental_surfaces_match_a_full_recompute(world):
         flat = json.loads(surfaces.cells[chunk])
         shown = sorted(tuple(flat[i : i + 4]) for i in range(0, len(flat), 4))
         assert shown == sorted(surface_of_chunk(world, marks, chunk))
+
+
+def test_carved_surfaces_are_the_changes_from_the_seed(world):
+    """What's carved is exactly what the marks took that was solid in the
+    seed: never natural air; and a face shows where it meets what isn't
+    carved, so a dug hollow is one closed shape."""
+    marks = {}
+    root = solid_cell(world)
+    assert carved_of_root(world, marks, root) == []
+    strike_leaf(world, marks, root)
+    [(code, *point)] = carved_of_root(world, marks, root)
+    assert tuple(point) == root.point and KINDS[code & 3] == root.kind
+    assert (code >> 4) & 7 == base_material(world, root)
+    assert code >> 7 == (1 << len(face_neighbours_of(root))) - 1  # alone: all faces
+    beside = next(n for n in face_neighbours_of(root) if is_solid(world, marks, n))
+    strike_leaf(world, marks, beside)
+    [(code, *_)] = carved_of_root(world, marks, root)
+    shared = face_neighbours_of(root).index(beside)
+    assert not code >> 7 & (1 << shared)  # the face between two carved pieces goes
+    sky = level0_cell_at((5.5, 22.5, 5.5))
+    assert carved_of_root(world, {cell_key(sky): "gone"}, sky) == []
+    crystal = crystal_cell(world)
+    strike_leaf(world, marks, crystal)
+    gathered = children_of(crystal)[0]
+    while presence_of(world, marks, gathered) != EMPTY:
+        strike_leaf(world, marks, gathered)
+        if presence_of(world, marks, gathered) == SPLIT:
+            gathered = children_of(gathered)[0]
+    pieces = carved_of_root(world, marks, crystal)
+    assert [(c >> 2) & 3 for c, *_ in pieces] == [gathered.level]
+
+
+def test_incremental_carving_matches_a_full_recompute(world):
+    surfaces = Surfaces(world)
+    marks = {}
+    refresh_surfaces(surfaces, marks)
+    for centre in ((15.5, 5.0, 15.0), (16.2, 4.0, 17.0)):
+        blast_sphere(world, marks, centre, 2.6)
+        refresh_surfaces(surfaces, marks)
+    for chunk in world.chunks:
+        flat = json.loads(surfaces.carved[chunk])
+        shown = sorted(tuple(flat[i : i + 4]) for i in range(0, len(flat), 4))
+        full = [
+            cell
+            for root in level0_cells_of_chunk(world, chunk)
+            for cell in carved_of_root(world, marks, root)
+        ]
+        assert shown == sorted(full)
 
 
 def test_surface_cells_carry_their_exposed_faces(world):

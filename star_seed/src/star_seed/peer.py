@@ -24,6 +24,9 @@ from .bots import (
     assign_jobs,
     choose_heading,
     decide_worker_effect,
+    is_wandering,
+    note_progress,
+    roam,
     find_start_cube,
 )
 from .controls import ship_effects
@@ -36,6 +39,7 @@ from .effects import (
 )
 from .honeycomb import Point
 from .ledger import Journal, Ledger
+from .motion import position_of
 from .plans import DEFAULT_STRATEGY, Strategy, decide_colony_effects, strategy_of_text
 from .plans import wanted_resources
 from .store import make_ledger
@@ -126,14 +130,16 @@ def step_workers(peer: Peer) -> None:
     for drone in drones_of(state, name):
         headings = peer.memory.headings
         heading = choose_heading(peer.rng, headings.get(drone))
-        effect = decide_worker_effect(
-            peer.world,
-            peer.ledger.state,
-            drone,
-            jobs.get(drone, GATHERING),
-            wanted,
-            heading,
-        )
+        state = peer.ledger.state
+        here = position_of(state["drones"][drone])
+        if is_wandering(peer.memory, drone):
+            effect = roam(peer.world, state, peer.memory.paths, drone, here, heading)
+        else:
+            job = jobs.get(drone, GATHERING)
+            effect = decide_worker_effect(
+                peer.world, state, peer.memory.paths, drone, job, wanted, heading
+            )
+        note_progress(peer.memory, drone, here, effect)
         if effect is None:
             heading = choose_heading(peer.rng, None)  # blocked: turn
         headings[drone] = heading

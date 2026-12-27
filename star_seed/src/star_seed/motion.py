@@ -1,17 +1,24 @@
-"""Motion: drones and ships move through the honeycomb, not on it.
+"""Motion: workers walk the honeycomb's floors; ships fly through it.
 
 Entities aren't cells. Each has a position anywhere in space and a
-radius, and moves in small steps through what's empty, the way
-Minecraft's mobs move among its blocks: the honeycomb is what they bump
-into, not where they live. A body is free where its centre and six
-probes at its radius are all out of solid pieces (at the finest level
-they're broken to), inside the world, and out of every tower and
-building.
+radius, and moves in small steps through what's empty: the honeycomb is
+what they bump into, not where they live. A body is free where its
+centre and ten probes at its radius (six along the axes, four between
+them across) are all out of solid pieces (at the finest level they're
+broken to), inside the world, and out of every tower and building. So a
+worker, nearly a slab high and wide, needs a hole about that big to pass.
 
-A step slides: it's taken an axis at a time, the horizontal ones first,
-and an axis that's blocked is dropped, so a body glides along walls. A
-blocked horizontal step tries a STEP_UP first, so bodies climb ledges:
-once a step, so a step is never longer than its delta and one STEP_UP.
+Workers walk. One is held up when there's something solid (or a tower
+or building) just under its feet; one that isn't falls. A walking step
+is horizontal, an axis at a time, and an axis that's blocked is dropped,
+so a worker slides along walls. A blocked axis tries to CLIMB one slab
+first, onto what blocked it. A worker that's walked off an edge falls
+next, straight down, as far as FALL a step, to where it lands. Space is level slabs
+one unit high (honeycomb.py), so floors are level and a tunnel one slab
+high, with steps of one slab, can be walked both ways.
+
+Ships fly: a step slides on all three axes, and a blocked horizontal one
+tries a STEP_UP.
 
 Positions are rounded to 1/QUANTUM of a cube (an exact binary fraction),
 so the effects that carry them are short and replay exactly.
@@ -23,7 +30,6 @@ import math
 from typing import Any
 
 from .fractal import solid_leaf_at
-from .honeycomb import Cell, centre_of
 from .world import World
 
 Position = tuple[float, float, float]
@@ -31,12 +37,22 @@ Box = tuple[Position, Position]
 """(lowest corner, highest corner)."""
 
 QUANTUM = 64
-DRONE_RADIUS = 0.3
+DRONE_RADIUS = 0.42
+"""A worker: nearly a slab high and across, so it needs a hole as big."""
 SHIP_RADIUS = 0.45
 STEP_UP = 0.4
-"""How high a blocked step may climb."""
+"""How high a ship's blocked step may climb."""
+CLIMB = 1.0
+"""How high a worker's blocked step may climb: one slab."""
+LIFTS = (CLIMB / 4, CLIMB / 2, CLIMB * 3 / 4, CLIMB)
+"""The lifts a climb tries, least first."""
+FALL = 0.5
+"""The furthest a worker falls in a step."""
+SUPPORT = 3 / QUANTUM
+"""How far under a worker's feet what holds it up is looked for."""
 PROBE_MARGIN = 0.05
 """How much further than a body's radius a digger looks for what blocks it."""
+DIAGONAL = math.sqrt(0.5)
 PROBES: tuple[Position, ...] = (
     (0, 0, 0),
     (1, 0, 0),
@@ -45,7 +61,19 @@ PROBES: tuple[Position, ...] = (
     (0, -1, 0),
     (0, 0, 1),
     (0, 0, -1),
+    (DIAGONAL, 0, DIAGONAL),
+    (DIAGONAL, 0, -DIAGONAL),
+    (-DIAGONAL, 0, DIAGONAL),
+    (-DIAGONAL, 0, -DIAGONAL),
 )
+FEET: tuple[tuple[float, float], ...] = (
+    (0, 0),
+    (0.5, 0),
+    (-0.5, 0),
+    (0, 0.5),
+    (0, -0.5),
+)
+"""Where under a worker (in its radius) what holds it up is looked for."""
 
 
 def quantize(point: Position) -> Position:
@@ -134,6 +162,134 @@ def slide(
     return point
 
 
+def is_supported(world: World, state: dict, point: Position, radius: float) -> bool:
+    """Whether something holds a worker up at `point`: it can't sink
+    SUPPORT lower, or there's a solid piece, a tower or a building just
+    under its feet."""
+    x, y, z = point
+    if not is_free(world, state, (x, y - SUPPORT, z), radius, math.inf):
+        return True  # it can't go down: it's resting on something
+    foot_y = y - radius - SUPPORT
+    boxes = [tower_box(t) for t in state["towers"].values()]
+    boxes += [building_box(b) for b in state.get("buildings", {}).values()]
+    for fx, fz in FEET:
+        foot = (x + fx * radius, foot_y, z + fz * radius)
+        if solid_leaf_at(world, state["cells"], foot) is not None:
+            return True
+        if any(is_in_box(foot, box, 0.0) for box in boxes):
+            return True
+    return False
+
+
+def drop(
+    world: World, state: dict, here: Position, radius: float, top: float, depth: float
+) -> Position:
+    """The lowest free spot straight under `here`, as much as `depth`
+    lower, the body can sink to (to 1/64 of a slab)."""
+    x, y, z = here
+    low = quantize((x, y - depth, z))
+    if is_free(world, state, low, radius, top):
+        return low
+    free_y, blocked_y = y, low[1]
+    while free_y - blocked_y > 1 / QUANTUM:
+        middle = quantize((x, (free_y + blocked_y) / 2, z))[1]
+        if middle in (free_y, blocked_y):
+            break
+        if is_free(world, state, (x, middle, z), radius, top):
+            free_y = middle
+        else:
+            blocked_y = middle
+    return (x, free_y, z)
+
+
+def landing(
+    world: World, state: dict, here: Position, radius: float, top: float
+) -> Position | None:
+    """Where a worker that isn't held up falls to in a step (FALL, or
+    less if it lands first); None if it's held up, or can't fall."""
+    if is_supported(world, state, here, radius):
+        return None
+    fallen = drop(world, state, here, radius, top, FALL)
+    return fallen if fallen[1] < here[1] else None
+
+
+def climb(
+    world: World,
+    state: dict,
+    point: Position,
+    moved: Position,
+    radius: float,
+    top: float,
+) -> Position | None:
+    """Up onto what blocks a step from `point` to `moved`: lifted the
+    least of LIFTS (to a CLIMB) that has room there and over it, and
+    landed on it; None if none has room and footing."""
+    for lift in LIFTS:
+        raised = quantize((point[0], point[1] + lift, point[2]))
+        lifted = quantize((moved[0], moved[1] + lift, moved[2]))
+        if not (
+            is_free(world, state, raised, radius, top)
+            and is_free(world, state, lifted, radius, top)
+        ):
+            continue
+        landed = drop(world, state, lifted, radius, top, lift)
+        if landed[1] > point[1] and is_supported(world, state, landed, radius):
+            return landed
+    return None
+
+
+def walk(
+    world: World,
+    state: dict,
+    here: Position,
+    delta: tuple[float, float],
+    radius: float,
+    top: float,
+) -> Position:
+    """Where a worker's walking step of (dx, dz) from `here` ends (see
+    above): an axis at a time (the longer first), climbing once; a worker held up by nothing
+    falls instead, and one that steps off an edge stops there to fall."""
+    point = quantize(here)
+    if (fallen := landing(world, state, point, radius, top)) is not None:
+        return fallen
+    climbed = False
+    axes = sorted(((0, delta[0]), (2, delta[1])), key=lambda a: -abs(a[1]))
+    for axis, d in axes:
+        if not d:
+            continue
+        trial = list(point)
+        trial[axis] += d
+        moved = quantize(tuple(trial))  # type: ignore[arg-type]
+        if is_free(world, state, moved, radius, top):
+            point = moved
+            if not is_supported(world, state, moved, radius):
+                break  # off an edge: next, it falls
+        elif not climbed and (up := climb(world, state, point, moved, radius, top)):
+            point, climbed = up, True
+    return point
+
+
+def is_walk_legal(
+    world: World,
+    state: dict,
+    here: Position,
+    there: Position,
+    radius: float,
+    top: float,
+    longest: float,
+) -> bool:
+    """A legal worker step (workers don't fly): a legal step that ends
+    held up; or, from footing, one that goes no higher (off an edge); or,
+    from none, a fall straight down."""
+    if not is_step_free(world, state, here, there, radius, top, longest):
+        return False
+    if is_supported(world, state, there, radius):
+        return True
+    if is_supported(world, state, here, radius):
+        return there[1] <= here[1]
+    return there[0] == here[0] and there[2] == here[2] and there[1] < here[1]
+
+
 def is_step_free(
     world: World,
     state: dict,
@@ -147,25 +303,3 @@ def is_step_free(
     if math.dist(here, there) > longest + 1e-9:
         return False
     return is_free(world, state, there, radius, top)
-
-
-def blocking_leaf(
-    world: World, state: dict, here: Position, delta: Position, radius: float
-) -> Cell | None:
-    """The solid piece in the way of a step, nearest first: what a drone
-    digs. Looks where the step, or any axis of it, would put the body."""
-    steps = [delta] + [
-        tuple(d if i == axis else 0.0 for i, d in enumerate(delta))
-        for axis in range(3)
-        if delta[axis]
-    ]
-    reach = radius + PROBE_MARGIN
-    ends = [quantize(tuple(h + d for h, d in zip(here, step))) for step in steps]
-    probes = [
-        tuple(e + p * reach for e, p in zip(end, probe))
-        for end in ends
-        for probe in PROBES
-    ]
-    leaves = {solid_leaf_at(world, state["cells"], probe) for probe in probes}
-    leaves.discard(None)
-    return min(leaves, key=lambda c: math.dist(centre_of(c), here), default=None)

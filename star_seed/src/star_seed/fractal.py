@@ -13,8 +13,10 @@ A cell's presence follows from its own mark and its ancestors':
     EMPTY    air, or gone
 
 Striking a crystal leaf splits it, until pieces are MAX_LEVEL fine; a
-finest piece is gathered (gone). Struck rock crumbles sooner, at
-ROCK_LEVEL. A blast removes the pieces inside its sphere and splits the
+finest piece is gathered (gone). Bloom splits once (BLOOM_LEVEL), and
+plain rock and soil come away whole (ROCK_LEVEL), so digging a tunnel is
+quick and gathering is slow. Bedrock never breaks: it's the world's
+floor. A blast removes the pieces inside its sphere and splits the
 ones its edge crosses, down to MAX_LEVEL, so craters have fractal edges.
 
 Each level is the same honeycomb on a lattice twice as fine, so the piece
@@ -48,6 +50,8 @@ from .honeycomb import (
 )
 from .world import (
     AIR,
+    BEDROCK,
+    BLOOM,
     CRYSTAL,
     Chunk,
     Material,
@@ -71,8 +75,13 @@ SOLID_PRESENCES = frozenset({LEAF, INSIDE})
 
 MAX_LEVEL = 2
 """The finest pieces: a level-0 cell breaks down twice."""
-ROCK_LEVEL = 1
-"""Struck rock crumbles away sooner: once split, its pieces go whole."""
+ROCK_LEVEL = 0
+"""Struck rock and soil come away whole."""
+BLOOM_LEVEL = 1
+"""Struck bloom splits once, then its pieces are picked."""
+FINEST: dict[Material, int] = {CRYSTAL: MAX_LEVEL, BLOOM: BLOOM_LEVEL}
+"""The level each material's pieces come away at (the rest: ROCK_LEVEL)."""
+UNBREAKABLE: frozenset[Material] = frozenset({BEDROCK})
 
 CIRCUMRADII = {
     TET: math.sqrt(3) / 2,
@@ -135,13 +144,14 @@ def strike_leaf(
     world: World, marks: MutableMapping[str, Mark], cell: Cell
 ) -> Material | None:
     """Breaks a leaf: it splits, or, at its material's finest level
-    (MAX_LEVEL for crystal, ROCK_LEVEL for the rest), it's removed.
-    Returns the removed piece's material; None if it only split or
-    wasn't a leaf."""
+    (see FINEST), it's removed. Returns the removed piece's material;
+    None if it only split, wasn't a leaf, or can't break."""
     if presence_of(world, marks, cell) != LEAF:
         return None
     material = base_material(world, cell)
-    finest = MAX_LEVEL if material == CRYSTAL else ROCK_LEVEL
+    if material in UNBREAKABLE:
+        return None
+    finest = FINEST.get(material, ROCK_LEVEL)
     if cell.level < finest:
         split_cell(marks, cell)
         return None
@@ -183,7 +193,7 @@ def blast_cell(
     taken: Taken,
 ) -> None:
     presence = presence_of(world, marks, cell)
-    if presence == EMPTY:
+    if presence == EMPTY or base_material(world, cell) in UNBREAKABLE:
         return
     distance = math.dist(centre_of(cell), centre)
     reach = circumradius_of(cell)
@@ -301,6 +311,43 @@ def surface_of_root(world: World, marks: Marks, root: Cell) -> list[SurfaceCell]
         faces = exposed_faces_of(world, marks, leaf)
         if faces:
             found.append((surface_code(leaf, material, faces), *leaf.point))
+    return found
+
+
+def is_dug_out(world: World, marks: Marks, cell: Cell) -> bool:
+    """Whether a cell was solid in the seed and is gone now: dug, mined,
+    blasted. Never natural air."""
+    return (
+        base_material(world, cell) != AIR and presence_of(world, marks, cell) == EMPTY
+    )
+
+
+def carved_pieces_of(marks: Marks, cell: Cell) -> Iterator[Cell]:
+    """The pieces of a cell marked gone (itself, or in its split ones)."""
+    mark = marks.get(cell_key(cell))
+    if mark == GONE_MARK:
+        yield cell
+    elif mark == SPLIT_MARK:
+        for child in children_of(cell):
+            yield from carved_pieces_of(marks, child)
+
+
+def carved_of_root(world: World, marks: Marks, root: Cell) -> list[SurfaceCell]:
+    """What's been carved out of a level-0 cell (the changes from the
+    seed, shown as solids): its gone pieces, with a face bit for each
+    face against what isn't carved too, so a dug tunnel shows as one
+    hollow shape. Coded as surface cells, in the material taken."""
+    material = base_material(world, root)
+    if material == AIR:
+        return []
+    found = []
+    for piece in carved_pieces_of(marks, root):
+        faces = 0
+        for i, neighbour in enumerate(face_neighbours_of(piece)):
+            if not is_dug_out(world, marks, neighbour):
+                faces |= 1 << i
+        if faces:
+            found.append((surface_code(piece, material, faces), *piece.point))
     return found
 
 
