@@ -118,6 +118,9 @@ const OPTIONS = [
   { key: "resolution", label: "RESOLUTION", hotkey: "6", values: ["100%", "75%", "50%"] },
   { key: "tags", label: "STATUS TAGS", hotkey: "T", values: ["on", "off"] },
   { key: "underground", label: "UNDERGROUND", hotkey: "X", values: ["cutaway", "x-ray", "off"] },
+  // The old neon sea: a grid to the horizon, level with the plain, drawn only past the world's
+  // edge, so the plain carries on as grid. Off, the world stands alone.
+  { key: "cosmic_liminal", label: "COSMIC LIMINAL", hotkey: "7", values: ["off", "on"] },
 ];
 const options = Object.assign(Object.fromEntries(OPTIONS.map((o) => [o.key, o.values[0]])),
   JSON.parse(localStorage.getItem("star_seed.options") || "{}"));
@@ -198,20 +201,39 @@ function project(m, v) {   // m * [v, 1] -> [x, y, z, w]
 }
 
 // =================================================================== the honeycomb's faces
-// A surface cell is (code, x, y, z): code = octahedron (bit 0) | level << 1 | material << 3
-// | exposed faces << 6. Face i is the one against the server's face_neighbours_of(cell)[i].
+// A surface cell is (code, x, y, z): code = kind (tetrahedron 0, octahedron 1, upright pyramid
+// 2, inverted pyramid 3) | level << 2 | material << 4 | exposed faces << 7. Face i is the one
+// against the server's face_neighbours_of(cell)[i].
+const TETRAHEDRON = 0, OCTAHEDRON = 1, PYRAMID = 2;
+const kindOf = (code) => code & 3, levelOf = (code) => (code >> 2) & 3;
+const materialOf = (code) => (code >> 4) & 7, facesOf = (code) => code >> 7;
+// A pyramid's sides, in the server's order (dx, dz), then its square.
+const SQUARE_OCTANTS = [[0, 0], [0, 1], [1, 0], [1, 1]];
 const CUBE_CORNERS = [];
 for (const dx of [0, 1]) for (const dy of [0, 1]) for (const dz of [0, 1]) CUBE_CORNERS.push([dx, dy, dz]);
 const parity = (v) => ((v % 2) + 2) % 2;
 
 function centreOf(code, x, y, z) {
-  const s = 1 / (1 << ((code >> 1) & 3));
-  return (code & 1) ? [x * s, y * s, z * s] : [(x + 0.5) * s, (y + 0.5) * s, (z + 0.5) * s];
+  const s = 1 / (1 << levelOf(code)), kind = kindOf(code);
+  if (kind === TETRAHEDRON) return [(x + 0.5) * s, (y + 0.5) * s, (z + 0.5) * s];
+  if (kind === OCTAHEDRON) return [x * s, y * s, z * s];
+  return [x * s, (y + (kind === PYRAMID ? 0.25 : -0.25)) * s, z * s];   // a quarter way up
 }
 
 function exposedFacesOf(code, x, y, z) {
-  const s = 1 / (1 << ((code >> 1) & 3)), mask = code >> 6, faces = [];
-  if (code & 1) {   // octahedron: a face per octant
+  const s = 1 / (1 << levelOf(code)), mask = facesOf(code), kind = kindOf(code), faces = [];
+  if (kind >= PYRAMID) {   // a side per octant on its side of the plane, then its square
+    const apex = [x * s, (y + (kind === PYRAMID ? 1 : -1)) * s, z * s];
+    SQUARE_OCTANTS.forEach(([dx, dz], i) => {
+      if (mask & (1 << i)) faces.push([[(x + 2 * dx - 1) * s, y * s, z * s], apex, [x * s, y * s, (z + 2 * dz - 1) * s]]);
+    });
+    if (mask & (1 << 4)) {
+      const corner = (dx, dz) => [(x + dx) * s, y * s, (z + dz) * s];
+      faces.push([corner(-1, 0), corner(0, -1), corner(1, 0)], [corner(-1, 0), corner(1, 0), corner(0, 1)]);
+    }
+    return faces;
+  }
+  if (kind === OCTAHEDRON) {   // a face per octant
     CUBE_CORNERS.forEach(([dx, dy, dz], i) => {
       if (!(mask & (1 << i))) return;
       faces.push([[(x + 2 * dx - 1) * s, y * s, z * s], [x * s, (y + 2 * dy - 1) * s, z * s],
@@ -258,7 +280,7 @@ function buildChunk(name, chunks) {
       const centre = centreOf(code, x, y, z);
       if (!own && (centre[0] < x0 - MARGIN || centre[0] > x1 + MARGIN ||
                    centre[2] < z0 - MARGIN || centre[2] > z1 + MARGIN)) continue;
-      const material = (code >> 3) & 7, level = (code >> 1) & 3;
+      const material = materialOf(code), level = levelOf(code);
       for (let [a, b, c] of exposedFacesOf(code, x, y, z)) {
         if (dot(cross(sub(b, a), sub(c, a)), sub(a, centre)) < 0) [b, c] = [c, b];
         tris.push({ v: [vertex(a), vertex(b), vertex(c)], material, level, own });
@@ -565,10 +587,12 @@ layout(location=0) in vec3 position; uniform mat4 viewProj; out vec3 world;
 void main() { world = position; gl_Position = viewProj * vec4(position, 1.0); }`;
 const SEA_FS = `#version 300 es
 precision highp float; in vec3 world; uniform vec3 eye; uniform vec3 sun; uniform vec3 fogColor; uniform float fog;
+uniform vec2 worldSize;   // the land's own area: the plain is there, the grid only past it
 out vec4 outColor;
 ${CUT_GLSL}
 void main() {
   if (cut > 0.0 && cutAt(world, eye) < 0.0) discard;
+  if (all(greaterThan(world.xz, vec2(0.0))) && all(lessThan(world.xz, worldSize))) discard;
   vec2 p = world.xz / 2.0;
   vec2 g = abs(fract(p - 0.5) - 0.5) / fwidth(p);
   float line = 1.0 - min(min(g.x, g.y), 1.0);
@@ -697,7 +721,7 @@ class Pane {
       }
     }
     if (!this.seaPlane) {
-      const y = frame.sea + 0.02, a = -600, b = 700;
+      const y = frame.sea, a = -600, b = 700;   // level with the plain: it carries on past the world
       this.seaPlane = vertexArray(this.gl, new Float32Array([a, y, a, b, y, a, b, y, b, a, y, a, b, y, b, a, y, b]), 3);
     }
     this.frame = frame;
@@ -922,12 +946,13 @@ class Pane {
 
     gl.enable(gl.DEPTH_TEST);
     const underground = options.underground, cut = underground === "cutaway" ? CUT_RADIUS : 0;
-    if (underground !== "x-ray") {   // x-ray sees through the sea too
+    if (options.cosmic_liminal === "on" && underground !== "x-ray") {   // x-ray sees through it too
       gl.useProgram(this.sea.program);
       const su = this.sea.uniforms;
       gl.uniformMatrix4fv(su.viewProj, false, viewProj);
       gl.uniform3fv(su.eye, eye); gl.uniform3fv(su.sun, sun); gl.uniform3fv(su.fogColor, FOG_COLOR); gl.uniform1f(su.fog, fog);
       gl.uniform1f(su.cut, cut); gl.uniform3fv(su.focus, focus);
+      gl.uniform2fv(su.worldSize, [this.frame.size[0], this.frame.size[2]]);
       gl.bindVertexArray(this.seaPlane.vao); gl.drawArrays(gl.TRIANGLES, 0, this.seaPlane.count);
     }
 

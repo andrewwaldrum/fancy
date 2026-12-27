@@ -108,7 +108,7 @@ from .motion import (
 )
 from .world import BLOOM, CRYSTAL, Material, World
 
-RULES_VERSION = 3
+RULES_VERSION = 4
 """Which rules these are: a log replays the same only under its own."""
 
 Effect = list

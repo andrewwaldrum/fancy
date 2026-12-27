@@ -1,7 +1,7 @@
 # star_seed
 
-Worker drones live in a procedural 3D world made of tetrahedra and
-octahedra. Each colony starts with a tower and one worker. The workers
+Worker drones live in a procedural 3D world made of tetrahedra,
+octahedra and pyramids, on level terraces. Each colony starts with a tower and one worker. The workers
 mine crystal underground and pick bloom, which grows only in the land's
 top layer, and carry both home to the tower's bank. Everything runs on
 power: workers, buildings and towers each hold a finite amount, and
@@ -15,7 +15,7 @@ crystal and power. Each colony plays a strategy, a build order, and the
 first tower to 12 levels wins. You fly a ship, blast the land for
 shards, and dock at your tower. Each player is its own process; their replicas sync over HTTP as a
 fancy_types `Versioned` log, and the browser draws each one in synthwave
-neon: dark faces, glowing edges, a grid sea and a striped sun, fixed in
+neon: dark faces, glowing edges and a striped sun, fixed in
 the sky over a far ridge: warm toward it, starry and cool away from it.
 
 ```sh
@@ -45,9 +45,12 @@ each building's power and what its factory is making; each tower's
 height, power, bank of goods, strategy and step, and what its next
 level needs), **X** underground:
 cutaway, x-ray or off. **Click a colony's pane** to follow its next
-drone. **G** the graphics panel, **1–6** cycle its options: shape
+drone. **G** the graphics panel, **1–7** cycle its options: shape
 (smooth, soft, faceted), edges (outline, all, none), bloom, fog,
-scanlines, resolution. They're kept in the browser's local storage.
+scanlines, resolution, and **cosmic liminal** (off by default): the old
+neon grid sea, now level with the plain and drawn only past the world's
+edge, so the plain carries on as grid to the horizon. They're kept in
+the browser's local storage.
 
 Underground, the **cutaway** opens the ground around what each pane
 follows: everything between the camera and it, and above it, is cut,
@@ -59,7 +62,7 @@ follows, so every tunnel shows.
 ## How it's built
 
 ```
-  browser (web/index.html)   WebGL2: per-chunk meshes, bloom, sky, sea
+  browser (web/index.html)   WebGL2: per-chunk meshes, bloom, sky
      ^ frames (SSE)      | input (POST)        one pane per peer, each
      |                   v                     from that peer's server
   ┌────────────────┐  ┌────────────────┐  ┌────────────────┐
@@ -77,16 +80,31 @@ follows, so every tunnel shows.
   tetrahedra and octahedra: each unit cube holds the tetrahedron on its
   four even corners, and an octahedron sits on each odd lattice point. A
   cell is `(kind, level, x, y, z)`.
+- **In level slabs.** Neither shape has a level face, but an octahedron
+  is two square pyramids base to base: an upright one (`P`) and an
+  inverted one (`V`). At every whole-number height the octahedra centred
+  there have their middle squares on that plane, and the squares tile
+  it. So every octahedron on a whole-number height is halved, and space
+  is slabs one unit high, of tetrahedra and pyramids. Level ground is the
+  tops of inverted pyramids.
 - **It is fractal.** A tetrahedron is 4 half-size tetrahedra and an
-  octahedron; an octahedron is 6 octahedra and 8 tetrahedra. Children
-  sit on the 2× lattice, so every level is the same honeycomb, finer.
+  octahedron; an octahedron is 6 octahedra and 8 tetrahedra; a pyramid is
+  4 pyramids (the same way up, on the same plane), an octahedron and 4
+  tetrahedra. Children sit on the 2× lattice, so every level is the same
+  honeycomb, finer, and no cell at any level crosses a slab's plane.
   Striking a piece splits it, down to `MAX_LEVEL`, where it is gathered.
   A blast removes what's inside a sphere and splits what its edge cuts.
-- **Generation** (`world.py`, `noise.py`) is Minecraft-like, from the
-  seed alone: fBm and ridged value noise for height, worm caves, crystal
-  clusters, patches of bloom in the top layer of the land (never deeper,
-  so it's only found on the surface), light spires, a bedrock floor and
-  a sea level. The noise is
+- **Generation** (`world.py`, `noise.py`), from the seed alone: fBm and
+  ridged value noise for height, rounded to whole units, so the land is
+  level terraces. Nothing is lower than the sea's level, so what was sea
+  is a level plain. Then erosion passes over the heights: a height most
+  of its neighbours are above fills in (first), and one nearly all are
+  below wears down. Then worm caves, crystal clusters, patches of bloom
+  in the top layer of the land (never deeper, so it's only found on the
+  surface), light spires and a bedrock floor. Last, settling passes over
+  the cells at the land's top: a gap walled in on all but one face fills
+  in, and a piece of land touching at most one solid face falls away, so
+  there are no lone spikes or pits. The noise is
   integer-hashed (splitmix64), so every machine builds the same world.
 - **Bodies move between the cells, not on them** (`motion.py`). A drone
   or ship has a free position and a radius. It's free where its centre

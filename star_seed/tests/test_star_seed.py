@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import threading
 import urllib.request
 
@@ -37,6 +38,7 @@ from star_seed.fractal import (
     ROCK_LEVEL,
     blast_sphere,
     cell_at,
+    circumradius_of,
     exposed_faces_of,
     leaves_of,
     level0_cell_at,
@@ -46,8 +48,14 @@ from star_seed.fractal import (
     surface_of_chunk,
 )
 from star_seed.honeycomb import (
+    HALVES,
+    INV,
+    KINDS,
     OCT,
+    PYR,
     TET,
+    oct_piece,
+    pyramid,
     cell_key,
     cell_of_key,
     centre_of,
@@ -87,6 +95,11 @@ from star_seed.store import (
     stores_by_world,
 )
 from star_seed.world import (
+    SETTLED,
+    erode,
+    height_at,
+    is_carved,
+    surface_band,
     AIR,
     CRYSTAL,
     STONE,
@@ -133,8 +146,15 @@ def solid_cell(world, level=0):
 # The honeycomb
 # ===================================================================
 
-SAMPLE_CELLS = [tet(0, (1, 2, 3)), octa(0, (1, 0, 0)), octa(0, (1, 1, 1))]
+SAMPLE_CELLS = [
+    tet(0, (1, 2, 3)),
+    pyramid(0, (1, 0, 0), PYR),
+    pyramid(0, (1, 0, 0), INV),
+    octa(1, (1, 1, 1)),
+]
 SAMPLE_CELLS += [child for cell in SAMPLE_CELLS for child in children_of(cell)]
+CHILD_COUNTS = {TET: 5, OCT: 14, PYR: 9, INV: 9}
+CORNER_COUNTS = {TET: 4, OCT: 6, PYR: 5, INV: 5}
 
 
 @pytest.mark.parametrize("cell", SAMPLE_CELLS, ids=cell_key)
@@ -142,17 +162,24 @@ def test_children_fill_their_parent(cell):
     children = children_of(cell)
     assert math.isclose(sum(volume_of(c) for c in children), volume_of(cell))
     assert all(parent_of(child) == cell for child in children)
-    assert len(children) == (5 if cell.kind == TET else 14)
+    assert len(children) == CHILD_COUNTS[cell.kind]
 
 
 @pytest.mark.parametrize("cell", SAMPLE_CELLS, ids=cell_key)
 def test_cells_are_regular(cell):
+    """Every corner the same distance from the middle (a pyramid's: its
+    octahedron's), and every edge a cube's face diagonal."""
     scale = 1 / (1 << cell.level)
     corners = [tuple(c * scale for c in p) for p in corners_of(cell)]
-    assert len(corners) == (4 if cell.kind == TET else 6)
+    assert len(corners) == CORNER_COUNTS[cell.kind]
     centre = centre_of(cell)
+    if cell.kind in HALVES:
+        centre = tuple(c * scale for c in cell.point)
+        assert centre_of(cell)[1] == centre[1] + 0.25 * scale * (
+            1 if cell.kind == PYR else -1
+        )
     radii = {round(math.dist(centre, c), 9) for c in corners}
-    assert len(radii) == 1  # every corner the same distance from the centre
+    assert len(radii) == 1
     edges = {round(math.dist(a, b), 9) for a in corners for b in corners if a != b}
     shortest = math.sqrt(2) * scale  # every edge, a face diagonal of a cube
     assert min(edges) == round(shortest, 9)
@@ -166,10 +193,46 @@ def test_keys_round_trip_and_neighbours_are_mutual(cell):
         assert cell in face_neighbours_of(neighbour)
 
 
-def test_octahedra_sit_only_on_odd_points():
+def test_octahedra_sit_on_odd_points_and_halve_on_level_planes():
+    for bad in ((0, 0, 0), (1, 0, 0), (1, 2, 0)):  # even; level-0 planes
+        with pytest.raises(ValueError):
+            octa(0, bad)
     with pytest.raises(ValueError):
-        octa(0, (0, 0, 0))
-    assert root_of(children_of(children_of(octa(0, (1, 0, 0)))[3])[2]).kind == OCT
+        octa(1, (1, 2, 0))  # y 2 at level 1 is a level-0 plane
+    assert octa(1, (2, 1, 0)).kind == OCT
+    for bad, kind in (((0, 0, 0), PYR), ((2, 1, 0), INV), ((1, 0, 0), OCT)):
+        with pytest.raises(ValueError):
+            pyramid(1 if bad == (2, 1, 0) else 0, bad, kind)
+    assert oct_piece(0, (1, 0, 0), upper=True) == pyramid(0, (1, 0, 0), PYR)
+    assert oct_piece(1, (2, 1, 0), upper=True) == octa(1, (2, 1, 0))
+    deep = children_of(children_of(pyramid(0, (1, 0, 0), INV))[3])[2]
+    assert root_of(deep).kind == INV
+
+
+def test_no_cell_crosses_a_level_plane():
+    """Space is slabs one unit high: every cell, at every level, lies
+    between two whole-number heights."""
+    cells = list(SAMPLE_CELLS)
+    for _ in range(2):
+        cells += [child for cell in cells for child in children_of(cell)]
+    for cell in cells:
+        scale = 1 / (1 << cell.level)
+        heights = [p[1] * scale for p in corners_of(cell)]
+        assert math.floor(min(heights)) >= max(heights) - 1, cell
+
+
+def test_every_point_is_in_one_cell_at_every_level():
+    rng = random.Random(4)
+    for _ in range(2000):
+        point = tuple(rng.uniform(-3, 3) for _ in range(3))
+        for level in range(1, 4):
+            cell = cell_at(point, level)
+            assert parent_of(cell) == cell_at(point, level - 1)
+            assert math.dist(centre_of(cell), point) <= circumradius_of(cell) + 1e-9
+            if cell.kind in HALVES:  # inside the pyramid, not just near it
+                q = [c * (1 << level) - o for c, o in zip(point, cell.point)]
+                up = q[1] * (1 if cell.kind == PYR else -1)
+                assert 0 <= up <= 1 and abs(q[0]) + abs(q[2]) <= 1 - up + 1e-9
 
 
 @pytest.mark.parametrize(
@@ -181,8 +244,13 @@ def test_each_level_finds_the_cell_inside_the_coarser_one(point):
 
 
 def test_points_find_the_cell_they_are_in():
-    for cell in (tet(0, (4, 5, 6)), octa(0, (3, 2, 2)), octa(0, (5, 5, 5))):
+    for cell in (
+        tet(0, (4, 5, 6)),
+        pyramid(0, (3, 2, 2), PYR),
+        pyramid(0, (5, 4, 4), INV),
+    ):
         assert level0_cell_at(centre_of(cell)) == cell
+    assert cell_at(centre_of(octa(1, (5, 5, 5))), 1) == octa(1, (5, 5, 5))
 
 
 # ===================================================================
@@ -216,6 +284,65 @@ def test_the_world_has_land_sky_and_crystal(world):
     assert world.ore_buckets[CRYSTAL]
     crystal = next(iter(world.ore_buckets[CRYSTAL].values()))[0]
     assert base_material(world, crystal) == CRYSTAL
+
+
+def test_the_land_is_whole_heights_never_below_the_plain(world):
+    heights = [h for row in world.levels for h in row]
+    assert all(isinstance(h, int) and h >= SMALL.sea_level for h in heights)
+    assert SMALL.sea_level in heights  # what was sea is a plain
+    assert height_at(world, -5, 10**6) == world.levels[0][-1]  # beyond: the edge's
+
+
+def test_erosion_fills_pits_first_and_wears_spikes():
+    flat = [[10] * 9 for _ in range(9)]
+    pit = [row[:] for row in flat]
+    pit[4][4] = 7
+    spike = [row[:] for row in flat]
+    spike[4][4] = 14
+    assert erode(pit, 9)[4][4] == 8
+    assert erode(spike, 9)[4][4] == 13
+    assert erode(flat, 9) == flat
+    low = [[9] * 9 for _ in range(9)]
+    low[4][4] = 10
+    assert (
+        erode(low, 9)[4][4] == 9 and erode(low, 10)[4][4] == 10
+    )  # never under the floor
+
+
+def test_level_ground_is_the_tops_of_inverted_pyramids(world):
+    """Where the land is level, all that shows of it is squares, facing up."""
+    level = SMALL.sea_level
+    found = 0
+    for chunk in world.chunks:
+        for code, x, y, z in surface_of_chunk(world, {}, chunk):
+            kind = KINDS[code & 3]
+            columns = [
+                (2 * x + dx, 2 * z + dz)
+                for dx in (-2, -1, 0, 1, 2)
+                for dz in (-2, -1, 0, 1, 2)
+            ]
+            if (
+                kind != INV
+                or y != level
+                or any(height_at(world, *c) != level for c in columns)
+            ):
+                continue
+            cell = pyramid(0, (x, y, z), INV)
+            if any(is_carved(world, n) for n in face_neighbours_of(cell)):
+                continue
+            assert code >> 7 == 1 << 4, cell  # only its square
+            found += 1
+    assert found > 10
+
+
+def test_settling_leaves_no_loose_pieces_at_the_top(world):
+    loose = [
+        cell
+        for cell in surface_band(world)
+        if base_material(world, cell) in SETTLED
+        and sum(base_material(world, n) != AIR for n in face_neighbours_of(cell)) == 0
+    ]
+    assert loose == []
 
 
 def test_peers_start_in_different_places():
@@ -555,10 +682,14 @@ def test_incremental_surfaces_match_a_full_recompute(world):
 def test_surface_cells_carry_their_exposed_faces(world):
     marks = {}
     blast_sphere(world, marks, (8.0, 6.0, 8.0), 2.6)
+    kinds = set()
     for code, x, y, z in surface_of_chunk(world, marks, (0, 0)):
-        kind = "O" if code & 1 else "T"
-        cell = cell_of_key(f"{kind}{(code >> 1) & 3}:{x},{y},{z}")
-        assert code >> 6 == exposed_faces_of(world, marks, cell) != 0
+        kind = KINDS[code & 3]
+        kinds.add(kind)
+        cell = cell_of_key(f"{kind}{(code >> 2) & 3}:{x},{y},{z}")
+        assert code >> 7 == exposed_faces_of(world, marks, cell) != 0
+        assert (code >> 4) & 7 == base_material(world, cell)
+    assert kinds == set(KINDS)  # the blast broke pyramids into octahedra too
 
 
 def test_a_peer_serves_its_changes_and_frames_over_http(world, tmp_path):

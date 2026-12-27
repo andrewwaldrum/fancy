@@ -3,8 +3,10 @@ power. The game's state is shared between peer processes as a
 fancy_types Versioned log of effects.
 
     noise      integer hashing and value noise, the same on every machine
-    honeycomb  the tetrahedral-octahedral honeycomb, and its fractal split
-    world      procedural terrain, caves, crystal, bloom and spires from a seed
+    honeycomb  the tetrahedral-octahedral honeycomb in level slabs (octahedra on
+               whole heights are two pyramids), and its fractal split
+    world      terraced, eroded terrain, caves, crystal, bloom and spires from
+               a seed
     fractal    marks on cells ("split", "gone"): breaking, and surfaces
     motion     bodies moving freely between the cells, and what they bump
     economy    goods, parts, buildings and power: the data and arithmetic

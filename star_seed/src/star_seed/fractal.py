@@ -29,6 +29,8 @@ from collections.abc import Iterator, Mapping, MutableMapping
 
 from .honeycomb import (
     CUBE_CORNERS,
+    HALVES,
+    KINDS,
     OCT,
     TET,
     Cell,
@@ -39,7 +41,8 @@ from .honeycomb import (
     children_of,
     face_neighbours_of,
     is_even,
-    octa,
+    oct_piece,
+    pyramid,
     tet,
     volume_of,
 )
@@ -71,7 +74,13 @@ MAX_LEVEL = 2
 ROCK_LEVEL = 1
 """Struck rock crumbles away sooner: once split, its pieces go whole."""
 
-SQRT3_HALF = math.sqrt(3) / 2
+CIRCUMRADII = {
+    TET: math.sqrt(3) / 2,
+    OCT: 1.0,
+    **{h: math.hypot(1, 0.25) for h in HALVES},
+}
+"""From a cell's centre to its farthest corner, at level 0 (a pyramid's
+centre is a quarter of the way up, so its square's corners are farthest)."""
 
 
 def presence_of(world: World, marks: Marks, cell: Cell) -> Presence:
@@ -142,8 +151,7 @@ def strike_leaf(
 
 def circumradius_of(cell: Cell) -> float:
     """The distance from its centre to its corners, in level-0 units."""
-    scale = 1 / (1 << cell.level)
-    return (SQRT3_HALF if cell.kind == TET else 1.0) * scale
+    return CIRCUMRADII[cell.kind] / (1 << cell.level)
 
 
 def solid_volume_of(world: World, marks: Marks, cell: Cell) -> float:
@@ -210,7 +218,9 @@ def blast_sphere(
             for z in range(math.floor(cz) - r, math.floor(cz) + r + 1):
                 blast_cell(world, marks, tet(0, (x, y, z)), centre, radius, taken)
                 if not is_even((x, y, z)):
-                    blast_cell(world, marks, octa(0, (x, y, z)), centre, radius, taken)
+                    for half in HALVES:
+                        cell = pyramid(0, (x, y, z), half)
+                        blast_cell(world, marks, cell, centre, radius, taken)
     return taken
 
 
@@ -220,23 +230,22 @@ def blast_sphere(
 
 
 def level0_cell_at(point: tuple[float, float, float]) -> Cell:
-    """The level-0 cell a point is in: its cube's tetrahedron, or the
-    corner piece of an octahedron (within L1 distance 1 of its centre)."""
-    cube = tuple(math.floor(c) for c in point)
-    for corner in CUBE_CORNERS:
-        odd = add(cube, corner)
-        if not is_even(odd) and sum(abs(p - o) for p, o in zip(point, odd)) < 1:
-            return octa(0, odd)
-    return tet(0, cube)
+    return cell_at(point, 0)
 
 
 def cell_at(point: tuple[float, float, float], level: int) -> Cell:
     """The level-`level` cell a point is in. Each level is the same
-    honeycomb on a lattice twice as fine, so it's the level-0 cell at the
-    point scaled up."""
-    scale = 1 << level
-    found = level0_cell_at(tuple(c * scale for c in point))
-    return found._replace(level=level)
+    honeycomb on a lattice twice as fine: on it, the point is in its
+    cube's tetrahedron, or in the octahedron (within L1 distance 1 of the
+    centre) at one of its cube's odd corners, or the half of it on the
+    point's side, if it's halved."""
+    scaled = tuple(c * (1 << level) for c in point)
+    cube = tuple(math.floor(c) for c in scaled)
+    for corner in CUBE_CORNERS:
+        odd = add(cube, corner)
+        if not is_even(odd) and sum(abs(p - o) for p, o in zip(scaled, odd)) < 1:
+            return oct_piece(level, odd, upper=scaled[1] >= odd[1])
+    return tet(level, cube)
 
 
 def solid_leaf_at(
@@ -258,17 +267,19 @@ def solid_leaf_at(
 # ===================================================================
 
 SurfaceCell = tuple[int, int, int, int]
-"""(code, x, y, z): code = kind (bit 0: 1 for octahedra) | level << 1 |
-material << 3 | exposed faces << 6. What the webview draws.
+"""(code, x, y, z): code = kind (its index in KINDS: tetrahedron,
+octahedron, upright pyramid, inverted pyramid) | level << 2 | material
+<< 4 | exposed faces << 7. What the webview draws.
 
 Face i is the one against face_neighbours_of(cell)[i]: for a
-tetrahedron, the octahedron at its cube's i-th odd corner (in
-CUBE_CORNERS order); for an octahedron, the tetrahedron in the octant
-CUBE_CORNERS[i] (0 toward -, 1 toward +, per axis)."""
+tetrahedron, the octahedron (or pyramid) at its cube's i-th odd corner
+(in CUBE_CORNERS order); for an octahedron, the tetrahedron in the octant
+CUBE_CORNERS[i] (0 toward -, 1 toward +, per axis); for a pyramid, the
+tetrahedra beside its sides (SQUARE_OCTANTS order), then its square."""
 
 
 def surface_code(cell: Cell, material: Material, faces: int) -> int:
-    return (cell.kind == OCT) | cell.level << 1 | material << 3 | faces << 6
+    return KINDS.index(cell.kind) | cell.level << 2 | material << 4 | faces << 7
 
 
 def exposed_faces_of(world: World, marks: Marks, cell: Cell) -> int:
