@@ -26,15 +26,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .bots import CARRY
 from .economy import (
-    BUILDINGS,
     GOODS,
-    PART_RECIPES,
     RESOURCES,
-    TOWER_CAPACITY,
-    TOWER_GOAL,
-    WORKER_EVERY,
     level_cost,
     level_power,
     worker_capacity,
@@ -45,6 +39,7 @@ from .fractal import Marks, SurfaceCell, carved_of_root, surface_of_root
 from .honeycomb import Cell, cell_of_key, face_neighbours_of, root_of
 from .peer import Peer
 from .world import Chunk, World, chunk_of, level0_cells_of_chunk
+from .config import BOTS, ECONOMY
 
 Frame = dict[str, Any]
 
@@ -171,7 +166,7 @@ def colony_frame(peer: Peer, owner: str) -> dict:
     workers, and the pulses until its tower may build another."""
     state = peer.ledger.state
     tower = state["towers"][owner]
-    wait = WORKER_EVERY - (pulses_of(state, owner) - tower["built_at"])
+    wait = ECONOMY.worker_every - (pulses_of(state, owner) - tower["built_at"])
     own = owner == peer.name
     step = current_step(state, owner, peer.strategy) if own else None
     return {
@@ -186,8 +181,8 @@ def colony_frame(peer: Peer, owner: str) -> dict:
 def building_row(state: dict, name: str) -> list:
     b = state["buildings"][name]
     making = b.get("making")
-    total = PART_RECIPES[making].pulses if making else 0
-    capacity = BUILDINGS[b["kind"]].capacity
+    total = ECONOMY.part_recipes[making].pulses if making else 0
+    capacity = ECONOMY.buildings[b["kind"]].capacity
     return [
         name,
         b["kind"],
@@ -238,14 +233,14 @@ def entity_frame(
         "towers": [
             [o, t["x"], t["y"], t["z"], t["levels"], [t[g] for g in GOODS]]
             + [[*level_cost(t["levels"]).values(), level_power(t["levels"])]]
-            + [t["power"], TOWER_CAPACITY]
+            + [t["power"], ECONOMY.tower_capacity]
             for o, t in sorted(state["towers"].items())
         ],
         "buildings": [building_row(state, b) for b in sorted(state["buildings"])],
         "lines": [row for a, b in state["lines"] if (row := line_row(state, a, b))],
         "goods": list(GOODS),
-        "goal": TOWER_GOAL,
-        "carry": CARRY,
+        "goal": ECONOMY.tower_goal,
+        "carry": BOTS.carry,
         "winner": state["winner"],
         "blasts": state["blasts"],
         "gathered": state["gathered"],

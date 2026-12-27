@@ -40,21 +40,15 @@ from .effects import (
 from .honeycomb import Point
 from .ledger import Journal, Ledger
 from .motion import position_of
-from .plans import DEFAULT_STRATEGY, Strategy, decide_colony_effects, strategy_of_text
+from .plans import Strategy, decide_colony_effects, strategy_of_text
 from .plans import wanted_resources
 from .store import make_ledger
 from .world import World, WorldSpec, start_column
+from .config import CONTROLS, PLANS, RUNTIME
 
 PeerName = str
 Message = dict[str, Any]
 """A player's control input (see controls.py)."""
-TICKS_PER_SECOND = 10
-DRONE_STEP_EVERY = 2
-"""Ticks between workers' actions."""
-PULSE_EVERY = TICKS_PER_SECOND
-"""Ticks between a colony's pulses: one a second."""
-SHIP_ALTITUDE = 6
-"""How far above its tower a ship starts."""
 
 
 @dataclass
@@ -78,11 +72,18 @@ def make_peer(
     world: World,
     flies_ship: bool,
     journal: Journal | None = None,
-    strategy: str = DEFAULT_STRATEGY,
+    strategy: str | None = None,
 ) -> Peer:
     rng = random.Random(f"{world.spec.seed}:{name}")
     ledger = make_ledger(world, name, journal)
-    return Peer(name, world, ledger, rng, flies_ship, strategy_of_text(strategy))
+    return Peer(
+        name,
+        world,
+        ledger,
+        rng,
+        flies_ship,
+        strategy_of_text(strategy or PLANS.default_strategy),
+    )
 
 
 def next_drone_name(peer: Peer) -> str:
@@ -113,7 +114,7 @@ def start_peer(peer: Peer) -> None:
         peer.ledger.write(spawn_effect(next_drone_name(peer), peer.name, point))
     if peer.flies_ship and peer.name not in peer.ledger.state["ships"]:
         x, y, z = tower["x"], tower["y"], tower["z"]
-        above = (x + 0.5, y + 1.5 + SHIP_ALTITUDE, z + 0.5)
+        above = (x + 0.5, y + 1.5 + CONTROLS.ship_altitude, z + 0.5)
         yaw = yaw_toward_centre(world.spec, (x, y, z))
         peer.ledger.write(launch_effect(peer.name, above, yaw))
 
@@ -149,7 +150,7 @@ def step_workers(peer: Peer) -> None:
 
 def step_peer(peer: Peer) -> None:
     """One tick: the queued inputs as effects (read against the state as
-    it is now); each second its colony's pulse; and every DRONE_STEP_EVERY
+    it is now); each second its colony's pulse; and every RUNTIME.drone_step_every
     ticks its workers act, then its tower."""
     peer.tick += 1
     for message in peer.inputs:
@@ -157,9 +158,9 @@ def step_peer(peer: Peer) -> None:
         for effect in ship_effects(peer.world, state, peer.name, message, peer.tick):
             peer.ledger.write(effect)
     peer.inputs.clear()
-    if peer.tick % PULSE_EVERY == 0:
+    if peer.tick % RUNTIME.ticks_per_second == 0:
         peer.ledger.write(pulse_effect(peer.name))
-    if peer.tick % DRONE_STEP_EVERY:
+    if peer.tick % RUNTIME.drone_step_every:
         return
     step_workers(peer)
     for effect in decide_colony_effects(

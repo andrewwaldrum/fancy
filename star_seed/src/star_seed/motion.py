@@ -11,14 +11,14 @@ worker, nearly a slab high and wide, needs a hole about that big to pass.
 Workers walk. One is held up when there's something solid (or a tower
 or building) just under its feet; one that isn't falls. A walking step
 is horizontal, an axis at a time, and an axis that's blocked is dropped,
-so a worker slides along walls. A blocked axis tries to CLIMB one slab
+so a worker slides along walls. A blocked axis tries to MOTION.climb one slab
 first, onto what blocked it. A worker that's walked off an edge falls
-next, straight down, as far as FALL a step, to where it lands. Space is level slabs
+next, straight down, as far as MOTION.fall a step, to where it lands. Space is level slabs
 one unit high (honeycomb.py), so floors are level and a tunnel one slab
 high, with steps of one slab, can be walked both ways.
 
 Ships fly: a step slides on all three axes, and a blocked horizontal one
-tries a STEP_UP.
+tries a MOTION.step_up.
 
 Positions are rounded to 1/QUANTUM of a cube (an exact binary fraction),
 so the effects that carry them are short and replay exactly.
@@ -31,27 +31,21 @@ from typing import Any
 
 from .fractal import solid_leaf_at
 from .world import World
+from .config import MOTION
 
 Position = tuple[float, float, float]
 Box = tuple[Position, Position]
 """(lowest corner, highest corner)."""
 
 QUANTUM = 64
-DRONE_RADIUS = 0.42
-"""A worker: nearly a slab high and across, so it needs a hole as big."""
-SHIP_RADIUS = 0.45
-STEP_UP = 0.4
-"""How high a ship's blocked step may climb."""
-CLIMB = 1.0
-"""How high a worker's blocked step may climb: one slab."""
-LIFTS = (CLIMB / 4, CLIMB / 2, CLIMB * 3 / 4, CLIMB)
-"""The lifts a climb tries, least first."""
-FALL = 0.5
-"""The furthest a worker falls in a step."""
-SUPPORT = 3 / QUANTUM
-"""How far under a worker's feet what holds it up is looked for."""
-PROBE_MARGIN = 0.05
-"""How much further than a body's radius a digger looks for what blocks it."""
+
+
+def lifts() -> tuple[float, ...]:
+    """The heights a worker's blocked step tries to climb, least first,
+    to MOTION.climb."""
+    return tuple(MOTION.climb * k / 4 for k in (1, 2, 3, 4))
+
+
 DIAGONAL = math.sqrt(0.5)
 PROBES: tuple[Position, ...] = (
     (0, 0, 0),
@@ -149,8 +143,8 @@ def slide(
         if is_free(world, state, moved, radius, top):
             point = moved
         elif axis != 1 and not climbed:
-            raised = quantize((point[0], point[1] + STEP_UP, point[2]))
-            lifted = quantize((moved[0], moved[1] + STEP_UP, moved[2]))
+            raised = quantize((point[0], point[1] + MOTION.step_up, point[2]))
+            lifted = quantize((moved[0], moved[1] + MOTION.step_up, moved[2]))
             if is_free(world, state, raised, radius, top) and is_free(
                 world, state, lifted, radius, top
             ):
@@ -164,12 +158,12 @@ def slide(
 
 def is_supported(world: World, state: dict, point: Position, radius: float) -> bool:
     """Whether something holds a worker up at `point`: it can't sink
-    SUPPORT lower, or there's a solid piece, a tower or a building just
+    MOTION.support lower, or there's a solid piece, a tower or a building just
     under its feet."""
     x, y, z = point
-    if not is_free(world, state, (x, y - SUPPORT, z), radius, math.inf):
+    if not is_free(world, state, (x, y - MOTION.support, z), radius, math.inf):
         return True  # it can't go down: it's resting on something
-    foot_y = y - radius - SUPPORT
+    foot_y = y - radius - MOTION.support
     boxes = [tower_box(t) for t in state["towers"].values()]
     boxes += [building_box(b) for b in state.get("buildings", {}).values()]
     for fx, fz in FEET:
@@ -205,11 +199,11 @@ def drop(
 def landing(
     world: World, state: dict, here: Position, radius: float, top: float
 ) -> Position | None:
-    """Where a worker that isn't held up falls to in a step (FALL, or
+    """Where a worker that isn't held up falls to in a step (MOTION.fall, or
     less if it lands first); None if it's held up, or can't fall."""
     if is_supported(world, state, here, radius):
         return None
-    fallen = drop(world, state, here, radius, top, FALL)
+    fallen = drop(world, state, here, radius, top, MOTION.fall)
     return fallen if fallen[1] < here[1] else None
 
 
@@ -222,9 +216,9 @@ def climb(
     top: float,
 ) -> Position | None:
     """Up onto what blocks a step from `point` to `moved`: lifted the
-    least of LIFTS (to a CLIMB) that has room there and over it, and
+    least of lifts() (to MOTION.climb) that has room there and over it, and
     landed on it; None if none has room and footing."""
-    for lift in LIFTS:
+    for lift in lifts():
         raised = quantize((point[0], point[1] + lift, point[2]))
         lifted = quantize((moved[0], moved[1] + lift, moved[2]))
         if not (

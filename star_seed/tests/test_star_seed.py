@@ -10,12 +10,10 @@ import urllib.request
 
 import pytest
 
-from star_seed.controls import SHIP_SPEED, find_ray_hit, ship_effects
+from star_seed.controls import find_ray_hit, ship_effects
 from star_seed.economy import (
     CRYSTAL_SHARDS,
     SEGMENT,
-    SHIP_CAPACITY,
-    TOWER_GOAL,
     level_cost,
     level_power,
 )
@@ -35,7 +33,6 @@ from star_seed.fractal import (
     LEAF,
     MAX_LEVEL,
     SPLIT,
-    ROCK_LEVEL,
     blast_sphere,
     carved_of_root,
     cell_at,
@@ -70,7 +67,7 @@ from star_seed.honeycomb import (
     tet,
     volume_of,
 )
-from star_seed.motion import DRONE_RADIUS, SHIP_RADIUS, is_free, slide
+from star_seed.motion import is_free, slide
 from star_seed.net import Remote, batch_since, certified_clock, pull_from
 from star_seed.noise import hash_ints, hash_unit
 from star_seed.peer import make_peer, queue_input, start_peer, step_peer
@@ -113,6 +110,7 @@ from star_seed.world import (
     generate_world,
     start_column,
 )
+from star_seed.config import BREAKING, CONTROLS, ECONOMY, MOTION
 
 SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
 
@@ -377,7 +375,9 @@ def test_crystal_splits_until_the_last_level_then_is_gathered(world):
 def test_rock_and_soil_come_away_whole(world):
     marks = {}
     root = solid_cell(world)
-    assert base_material(world, root) not in (CRYSTAL, BLOOM) and ROCK_LEVEL == 0
+    assert (
+        base_material(world, root) not in (CRYSTAL, BLOOM) and BREAKING.rock_level == 0
+    )
     assert strike_leaf(world, marks, root) == base_material(world, root)
     assert presence_of(world, marks, root) == EMPTY
     assert marks == {cell_key(root): "gone"}
@@ -502,21 +502,23 @@ def test_peers_agree_at_every_certified_point():
 def test_ships_slide_along_what_they_bump(world):
     state = empty_state()
     above = (8.5, 20.0, 8.5)
-    assert is_free(world, state, above, SHIP_RADIUS, 24)
-    assert not is_free(world, state, (8.5, 0.5, 8.5), SHIP_RADIUS, 24)
+    assert is_free(world, state, above, MOTION.ship_radius, 24)
+    assert not is_free(world, state, (8.5, 0.5, 8.5), MOTION.ship_radius, 24)
     fallen = above
     for _ in range(80):  # down until the land stops it
-        fallen = slide(world, state, fallen, (0.1, -0.4, 0.0), SHIP_RADIUS, 24)
+        fallen = slide(world, state, fallen, (0.1, -0.4, 0.0), MOTION.ship_radius, 24)
     assert fallen[0] > above[0]  # still sliding across
     assert solid_leaf_at(world, {}, (fallen[0], fallen[1] - 0.6, fallen[2]))
-    assert is_free(world, state, fallen, SHIP_RADIUS, 24)
+    assert is_free(world, state, fallen, MOTION.ship_radius, 24)
 
 
 def test_a_tower_rises_a_level_at_a_time_from_its_bank_and_power(world):
     ledger = make_peer("bot-1", world, flies_ship=False).ledger
     ledger.write(found_effect("bot-1", (10, 12, 10)))
     state = ledger.state
-    assert not is_free(world, state, (10.5, 12.5, 10.5), DRONE_RADIUS, 24)  # its column
+    assert not is_free(
+        world, state, (10.5, 12.5, 10.5), MOTION.drone_radius, 24
+    )  # its column
     ledger.write(raise_effect("bot-1"))  # nothing in the bank
     assert ledger.state["towers"]["bot-1"]["levels"] == 0
     stock_tower(ledger.state, "bot-1", 1)
@@ -537,10 +539,10 @@ def test_the_first_tower_to_the_goal_wins(world):
     for owner, x in (("bot-1", 4), ("bot-2", 20)):
         ledger.write(found_effect(owner, (x, 18, 10)))
     for owner in ("bot-2", "bot-1"):
-        stock_tower(ledger.state, owner, TOWER_GOAL + 1)
-        for _ in range(TOWER_GOAL + 1):  # one too many: it stops at the goal
+        stock_tower(ledger.state, owner, ECONOMY.tower_goal + 1)
+        for _ in range(ECONOMY.tower_goal + 1):  # one too many: it stops at the goal
             ledger.write(raise_effect(owner))
-    assert ledger.state["towers"]["bot-1"]["levels"] == TOWER_GOAL
+    assert ledger.state["towers"]["bot-1"]["levels"] == ECONOMY.tower_goal
     assert ledger.state["winner"] == "bot-2"
 
 
@@ -624,7 +626,9 @@ def test_ship_inputs_become_effects(world):
     moved = ship_effects(world, state, YOU, {"move": 1, "yaw": 80}, 5)
     kind, _, x, y, z, yaw = moved[0]
     assert kind == "fly" and yaw == 80 and y == 20.5
-    assert math.isclose(math.dist((x, z), (16.5, 16.5)), SHIP_SPEED, abs_tol=0.02)
+    assert math.isclose(
+        math.dist((x, z), (16.5, 16.5)), CONTROLS.ship_speed, abs_tol=0.02
+    )
     assert x > 16.5  # mostly toward +x, its heading
     _, _, x, y, z, yaw = ship_effects(world, state, YOU, {"strafe": 1}, 5)[0]
     assert yaw == 90 and z > 16.5 and math.isclose(x, 16.5, abs_tol=0.02)  # right of +x
@@ -641,7 +645,7 @@ def test_ship_inputs_become_effects(world):
     )
     assert ship_effects(world, state, YOU, {"dock": True}, 5) == [
         deposit_effect(YOU),
-        charge_effect(YOU, YOU + ".tower", SHIP_CAPACITY),
+        charge_effect(YOU, YOU + ".tower", ECONOMY.ship_capacity),
     ]
     assert ship_effects(world, state, "nobody", {"move": 1}, 5) == []
 
@@ -783,7 +787,9 @@ def test_a_peer_serves_its_changes_and_frames_over_http(world, tmp_path):
             urllib.request.urlopen(f"{url}/sync?since=0", timeout=5)
         frame = entity_frame(peer, game.certified, game.isolated)
         assert frame["isolated"] and frame["colonies"]["bot-1"]["drones"] == 1
-        assert frame["towers"][0][:1] == ["bot-1"] and frame["goal"] == TOWER_GOAL
+        assert (
+            frame["towers"][0][:1] == ["bot-1"] and frame["goal"] == ECONOMY.tower_goal
+        )
     finally:
         server.shutdown()
         server.server_close()

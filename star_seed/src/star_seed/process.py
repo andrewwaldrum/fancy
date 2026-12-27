@@ -10,8 +10,8 @@
     POST /input     a control message (see controls.py), or
                     {"isolate": true} to cut this peer off, or reconnect it
 
-Three threads: the game loop (TICKS_PER_SECOND), the sync loop (pulls
-from every other peer each SYNC_SECONDS), and the HTTP server. They
+Three threads: the game loop (RUNTIME.ticks_per_second), the sync loop (pulls
+from every other peer each RUNTIME.sync_seconds), and the HTTP server. They
 share the game behind one lock; fetching over the network happens
 outside it.
 """
@@ -51,10 +51,9 @@ from .store import (
     store_of,
 )
 from .world import generate_world
+from .config import RUNTIME
 
 PAGE = Path(__file__).parent / "web" / "index.html"
-TICKS_PER_SECOND = 10
-SYNC_SECONDS = 0.5
 
 
 class Isolated(Exception):
@@ -97,7 +96,7 @@ class PeerGame:
         self.new_frame.notify_all()
 
     def tick_forever(self) -> None:
-        period, next_tick = 1 / TICKS_PER_SECOND, time.monotonic()
+        period, next_tick = 1 / RUNTIME.ticks_per_second, time.monotonic()
         while True:
             with self.lock:
                 step_peer(self.peer)
@@ -107,7 +106,7 @@ class PeerGame:
 
     def sync_forever(self) -> None:
         while True:
-            time.sleep(SYNC_SECONDS)
+            time.sleep(RUNTIME.sync_seconds)
             if self.isolated:
                 continue
             for remote in self.remotes:

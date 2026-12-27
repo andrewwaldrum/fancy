@@ -21,7 +21,7 @@ be added before: the state there is final, and peers that agree on
 history have the same digest there. See `certified_clock`.
 
 Keyframes (fancy_types' horizon.py has the reasoning). Below its certified
-clock a peer marks a keyframe every KEYFRAME_EVERY clocks: the state
+clock a peer marks a keyframe every RUNTIME.keyframe_every clocks: the state
 there, and its digest. Marks ride on every batch. The latest clock that
 every peer has marked with the same digest is agreed: each peer holds all
 of history up to it, so each forgets that history (`keep_keyframes`) and
@@ -55,6 +55,7 @@ from fancy_types.squash import Keyframe
 
 from .codec import change_line, change_of_line
 from .ledger import Ledger
+from .config import RUNTIME
 
 Batch = dict[str, Any]
 Marked = tuple[int, ...]
@@ -65,14 +66,6 @@ Fetch = Callable[[int, Marked], Batch]
 Raises:
     OSError: If it can't be reached.
 """
-
-BATCH_LIMIT = 2000
-CERTIFY_EVERY = 40
-"""Certified states are kept at clocks that are multiples of this, so
-peers compare digests at the same points."""
-KEYFRAME_EVERY = 400
-"""Keyframes are marked at clocks that are multiples of this (about every
-15 seconds of play)."""
 
 
 class SyncError(OSError):
@@ -95,11 +88,11 @@ class Remote:
 
 
 def batch_since(ledger: Ledger, epoch: str, cursor: int, marked: Marked = ()) -> Batch:
-    """The changes after `cursor` in arrival order (at most BATCH_LIMIT),
+    """The changes after `cursor` in arrival order (at most RUNTIME.batch_limit),
     with this ledger's marks, and its base if `cursor` is before it: as a
     digest if the puller `marked` it too, else whole."""
     start = max(cursor, ledger.arrivals_start)
-    changes = ledger.arrivals_from(start, BATCH_LIMIT)
+    changes = ledger.arrivals_from(start, RUNTIME.batch_limit)
     batch = {
         "epoch": epoch,
         "clock": ledger.latest_clock(),
@@ -181,15 +174,15 @@ def certified_clock(ledger: Ledger, remotes: list[Remote]) -> int:
 
 
 def certified_point(clock: int) -> int:
-    """The latest multiple of CERTIFY_EVERY at or before `clock`."""
-    return snap_to(clock, CERTIFY_EVERY)
+    """The latest multiple of RUNTIME.certify_every at or before `clock`."""
+    return snap_to(clock, RUNTIME.certify_every)
 
 
 def keep_keyframes(ledger: Ledger, remotes: list[Remote]) -> bool:
     """Marks a keyframe below the certified clock, and rebases onto the
     one every peer agrees on, if that's newer. Returns whether it rebased
     (so the store can forget too)."""
-    point = snap_to(certified_clock(ledger, remotes), KEYFRAME_EVERY)
+    point = snap_to(certified_clock(ledger, remotes), RUNTIME.keyframe_every)
     if point > ledger.base_clock and point not in ledger.marks:
         ledger.mark_keyframe(point)
     agreed = agreed_clock(ledger.marks, [r.marks for r in remotes])

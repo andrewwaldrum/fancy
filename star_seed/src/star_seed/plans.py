@@ -5,7 +5,7 @@ A strategy is a build order: steps, done in turn. A step is done while
 what it asks for stands, so the colony works on the first step that
 isn't, and a later step never undoes an earlier one.
 
-    workers:N      N workers (its tower builds one per WORKER_EVERY pulses)
+    workers:N      N workers (its tower builds one per ECONOMY.worker_every pulses)
     factory:N      N factories
     solar:N        N solar panels (a factory makes their cells)
     lines          every building joined to the tower by power lines
@@ -14,7 +14,7 @@ isn't, and a later step never undoes an earlier one.
     tower          raise the tower to the goal (done only when it's won)
 
 Strategies mix and match steps. As text, steps are separated by spaces,
-"workers:2 factory:1 solar:2 lines tower"; STRATEGIES names a few:
+"workers:2 factory:1 solar:2 lines tower"; PLANS.strategies names a few:
 
     grid       panels early, all wired: power flows to where it's spent
     couriers   no lines: workers carry power from the panels by hand
@@ -32,18 +32,13 @@ from dataclasses import dataclass
 
 from .economy import (
     ADDONS,
-    BUILDINGS,
     CELL,
     CRYSTAL_SHARDS,
     FACTORY,
-    LINE_COST,
-    PART_RECIPES,
     PARTS,
     RESOURCES,
     SEGMENT,
     SOLAR,
-    TOWER_GOAL,
-    WORKER_COST,
     Cost,
     Good,
     expand_parts,
@@ -53,7 +48,6 @@ from .economy import (
     level_power,
 )
 from .effects import (
-    BUILD_REACH,
     Effect,
     GameState,
     HolderId,
@@ -72,6 +66,7 @@ from .effects import (
 )
 from .motion import position_of
 from .world import World
+from .config import ECONOMY, PLANS, RULES
 
 # region strategies
 
@@ -103,14 +98,6 @@ class Strategy:
     steps: tuple[Step, ...]
 
 
-STRATEGIES: dict[str, str] = {
-    "grid": "workers:2 factory:1 solar:2 lines workers:3 solar:4 lines tower",
-    "couriers": "workers:3 factory:1 solar:3 workers:4 addon:battery solar:5 tower",
-    "drills": "workers:2 factory:1 solar:1 lines addon:drill solar:3 lines tower",
-    "swarm": "workers:5 factory:1 solar:3 lines workers:6 tower",
-}
-
-
 def step_of_text(text: str) -> Step:
     """One step, from its text ("solar:2", "lines", "addon:drill").
 
@@ -132,14 +119,14 @@ def step_of_text(text: str) -> Step:
 
 
 def strategy_of_text(text: str) -> Strategy:
-    """A strategy by name (see STRATEGIES), or as steps.
+    """A strategy by name (see PLANS.strategies), or as steps.
 
     Raises:
         ValueError: If a step is malformed, a step needs a factory that
             no earlier step builds, or there's no tower step at the end.
     """
     name = text.strip()
-    steps = tuple(step_of_text(t) for t in STRATEGIES.get(name, name).split())
+    steps = tuple(step_of_text(t) for t in PLANS.strategies.get(name, name).split())
     if not steps or steps[-1].kind != TOWER:
         raise ValueError(f"a strategy ends with the tower step: {text!r}")
     built_factory = False
@@ -148,9 +135,6 @@ def strategy_of_text(text: str) -> Strategy:
         if step.kind in NEEDS_A_FACTORY and not built_factory:
             raise ValueError(f"{step} needs a factory step before it: {text!r}")
     return Strategy(name, steps)
-
-
-DEFAULT_STRATEGY = "grid"
 
 
 # endregion
@@ -198,7 +182,7 @@ def is_step_done(state: GameState, owner: Owner, step: Step) -> bool:
     if step.kind == ADDON:
         drones = state["drones"]
         return all(step.target in drones[d]["addons"] for d in drones_of(state, owner))
-    return state["towers"][owner]["levels"] >= TOWER_GOAL
+    return state["towers"][owner]["levels"] >= ECONOMY.tower_goal
 
 
 def current_step(state: GameState, owner: Owner, strategy: Strategy) -> Step | None:
@@ -216,11 +200,13 @@ def step_cost(state: GameState, owner: Owner, step: Step | None) -> Cost:
     if step is None:
         return {}
     if step.kind == WORKERS:
-        return dict(WORKER_COST)
+        return dict(ECONOMY.worker_cost)
     if step.kind in (FACTORIES, SOLARS):
-        return dict(BUILDINGS[FACTORY if step.kind == FACTORIES else SOLAR].cost)
+        return dict(
+            ECONOMY.buildings[FACTORY if step.kind == FACTORIES else SOLAR].cost
+        )
     if step.kind == LINES:
-        return dict(LINE_COST)
+        return dict(ECONOMY.line_cost)
     if step.kind == ADDON:
         return {str(step.target): 1}
     return level_cost(state["towers"][owner]["levels"])
@@ -311,7 +297,7 @@ def decide_colony_effects(
         if state["buildings"][f]["making"] is None
     ]
     for part in parts_wanted(state, owner, step):
-        recipe = PART_RECIPES[part]
+        recipe = ECONOMY.part_recipes[part]
         if idle and is_covered(bank, recipe.cost):
             for good, n in recipe.cost.items():
                 bank[good] -= n
@@ -320,7 +306,7 @@ def decide_colony_effects(
         for drone in drones_of(state, owner):
             found = state["drones"][drone]
             if bank[addon] > 0 and addon not in found["addons"]:
-                if is_near_tower(tower, position_of(found), BUILD_REACH):
+                if is_near_tower(tower, position_of(found), RULES.build_reach):
                     bank[addon] -= 1
                     effects.append(fit_effect(owner, drone, addon))
     return effects

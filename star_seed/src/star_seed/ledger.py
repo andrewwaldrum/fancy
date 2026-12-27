@@ -35,6 +35,7 @@ from fancy_types.squash import Keyframe
 from fancy_types.versioned import Versioned
 
 from .codec import decode_effect, encode_effect
+from .config import RUNTIME
 
 State = Any
 Effect = Any
@@ -46,11 +47,6 @@ Journal = Callable[[Change], None]
 OrderedChange = tuple[int, str, Hash, Change]
 """(clock, replica, hash, change): sorts as Versioned orders changes. The
 hash is unique, so a Change itself is never compared."""
-
-CHECKPOINT_EVERY = 256
-"""Applied changes between kept copies of the state."""
-MARKS_KEPT = 4
-"""Keyframes kept (with their states) until one is agreed."""
 
 
 class Ledger:
@@ -213,7 +209,7 @@ class Ledger:
         state = self.state_at_clock(clock)
         self._frames[clock] = state
         self.marks[clock] = json_hash(state)
-        for old in sorted(self.marks)[:-MARKS_KEPT]:
+        for old in sorted(self.marks)[: -RUNTIME.marks_kept]:
             del self.marks[old]
             self._frames.pop(old, None)
         return self.marks[clock]
@@ -298,5 +294,5 @@ class Ledger:
             change = self._sorted[self._applied][3]
             self._state = self._apply(self._state, decode_effect(change.payload))
             self._applied += 1
-            if self._applied % CHECKPOINT_EVERY == 0:
+            if self._applied % RUNTIME.checkpoint_every == 0:
                 self._checkpoints.append((self._applied, copy.deepcopy(self._state)))

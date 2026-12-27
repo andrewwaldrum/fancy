@@ -14,7 +14,7 @@ and a cube in the way that isn't open it digs out first: dearer, so a
 worker keeps to the open and to the tunnels already dug, and the tunnels
 it digs are straight and its stairs one slab up a slab across.
 
-`plan_path` is A* over those moves (weighted, and as far as PLAN_BUDGET
+`plan_path` is A* over those moves (weighted, and as far as PATHS.plan_budget
 cubes; short of the goal, it goes as near as it got, and plans on from
 there). A cube is open when its sample points are all out of solid
 pieces; bedrock, towers, buildings and the slab each stands on can't be
@@ -34,40 +34,11 @@ from .fractal import base_material, solid_leaf_at
 from .honeycomb import Cell, Point, cell_of_key, centre_of, corners_of
 from .motion import Position, building_box, is_in_box, tower_box
 from .world import BEDROCK, World
+from .config import PATHS
 
 # region cubes
 
-SAMPLES: tuple[tuple[float, float, float], ...] = (
-    (0.5, 0.15, 0.5),
-    (0.5, 0.5, 0.5),
-    (0.5, 0.85, 0.5),
-    (0.15, 0.5, 0.5),
-    (0.85, 0.5, 0.5),
-    (0.5, 0.5, 0.15),
-    (0.5, 0.5, 0.85),
-)
-"""Where in a cube (from its low corner) solid pieces are looked for."""
 SIDES: tuple[tuple[int, int], ...] = ((1, 0), (-1, 0), (0, 1), (0, -1))
-DIG_COST = 4.0
-"""What a cube to dig out costs, against a cube's walk."""
-CLIMB_COST = 1.5
-FALL_COST = 0.25
-"""A slab's fall."""
-MOST_FALL = 8
-"""The furthest a path falls at once."""
-PLAN_BUDGET = 800
-"""The most cubes a plan looks at."""
-GREED = 1.5
-"""How much a plan favours heading straight for its goal (over the cheapest)."""
-ARRIVED = 1.5
-"""A plan's done at a cube this near its goal."""
-STUCK_TURNS = 4
-"""Turns a worker can't walk on along its path before it plans again."""
-GOAL_SLACK = 2.0
-"""A path's kept while its goal stays this near where it was planned to."""
-AT_ACROSS = 0.55
-AT_UP = 1.05
-"""How near a cube of its path (across, and up or down) a body is at it."""
 
 Cube = Point
 """A unit cube, by its low corner."""
@@ -144,7 +115,8 @@ def cube_solids(world: World, marks: dict, cube: Cube) -> list[Cell]:
     """The solid pieces at a cube's sample points."""
     x, y, z = cube
     found = (
-        solid_leaf_at(world, marks, (x + dx, y + dy, z + dz)) for dx, dy, dz in SAMPLES
+        solid_leaf_at(world, marks, (x + dx, y + dy, z + dz))
+        for dx, dy, dz in PATHS.samples
     )
     return [cell for cell in found if cell is not None]
 
@@ -232,14 +204,14 @@ def dig_cost(
         found = look_at(world, state, survey, cube)
         if found is None:
             return None
-        cost += 0.0 if found else DIG_COST
+        cost += 0.0 if found else PATHS.dig_cost
     return cost
 
 
 def landing_of(world: World, state: dict, survey: Survey, cube: Cube) -> Cube | None:
     """Where a body that walks into `cube` comes to rest: there, or as
-    far as MOST_FALL under it (None: further)."""
-    for _ in range(MOST_FALL + 1):
+    far as PATHS.most_fall under it (None: further)."""
+    for _ in range(PATHS.most_fall + 1):
         if is_footing(world, state, survey, cube):
             return cube
         cube = (cube[0], cube[1] - 1, cube[2])
@@ -258,17 +230,17 @@ def moves_from(
         if cost is not None:
             landed = landing_of(world, state, survey, beside)
             if landed is not None:
-                fall = (y - landed[1]) * FALL_COST
+                fall = (y - landed[1]) * PATHS.fall_cost
                 moves.append((landed, 1.0 + cost + fall))
         if look_at(world, state, survey, beside) is False:
             up = (x + dx, y + 1, z + dz)  # onto `beside`, as a step
             cost = dig_cost(world, state, survey, [(x, y + 1, z), up])
             if cost is not None:
-                moves.append((up, CLIMB_COST + cost))
+                moves.append((up, PATHS.climb_cost + cost))
         down = (x + dx, y - 1, z + dz)
         cost = dig_cost(world, state, survey, [beside, down])
         if cost is not None and is_footing(world, state, survey, down):
-            moves.append((down, CLIMB_COST + cost))
+            moves.append((down, PATHS.climb_cost + cost))
     return moves
 
 
@@ -282,7 +254,7 @@ def plan_path(
 ) -> list[Cube]:
     """The cubes from `start` toward `goal` (see above), by what `survey`
     has found (and finds) of `state`: the first is `start`; the last is
-    within ARRIVED of the goal, or as near as the plan got."""
+    within PATHS.arrived of the goal, or as near as the plan got."""
     survey_state(survey, state)
 
     def distance(cube: Cube) -> float:
@@ -291,15 +263,15 @@ def plan_path(
     came: dict[Cube, Cube | None] = {start: None}
     spent = {start: 0.0}
     order = itertools.count()
-    frontier = [(GREED * distance(start), next(order), start)]
+    frontier = [(PATHS.greed * distance(start), next(order), start)]
     best = start
-    for _ in range(PLAN_BUDGET):
+    for _ in range(PATHS.plan_budget):
         if not frontier:
             break
         _, _, cube = heapq.heappop(frontier)
         if distance(cube) < distance(best):
             best = cube
-        if distance(cube) <= ARRIVED:
+        if distance(cube) <= PATHS.arrived:
             best = cube
             break
         for nxt, cost in moves_from(world, state, survey, cube):
@@ -307,7 +279,7 @@ def plan_path(
             if total < spent.get(nxt, math.inf):
                 spent[nxt], came[nxt] = total, cube
                 heapq.heappush(
-                    frontier, (total + GREED * distance(nxt), next(order), nxt)
+                    frontier, (total + PATHS.greed * distance(nxt), next(order), nxt)
                 )
     path = [best]
     while (before := came[path[-1]]) is not None:
@@ -332,9 +304,9 @@ def is_at(here: Position, cube: Cube, radius: float) -> bool:
     level with the cube's, so a body may stand a little high or low)."""
     x, y, z = cube_centre(cube, radius)
     return (
-        abs(here[0] - x) <= AT_ACROSS
-        and abs(here[2] - z) <= AT_ACROSS
-        and abs(here[1] - y) <= AT_UP
+        abs(here[0] - x) <= PATHS.at_across
+        and abs(here[2] - z) <= PATHS.at_across
+        and abs(here[1] - y) <= PATHS.at_up
     )
 
 
@@ -348,17 +320,17 @@ def path_ahead(
     radius: float,
 ) -> list[Cube]:
     """The rest of a worker's path to `goal` from where it is: its own,
-    if its goal's much the same (GOAL_SLACK) and it's at one of the
+    if its goal's much the same (PATHS.goal_slack) and it's at one of the
     path's next cubes (and not at the end of a plan that fell short);
     else a new plan."""
     path = paths.ways.get(drone)
-    if path is not None and math.dist(path.goal, goal) <= GOAL_SLACK:
+    if path is not None and math.dist(path.goal, goal) <= PATHS.goal_slack:
         reached = [i for i, c in enumerate(path.cubes[:3]) if is_at(here, c, radius)]
         if reached:
             if reached[-1]:
                 path.stuck = 0  # on along it
             del path.cubes[: reached[-1]]
-            if len(path.cubes) > 1 or math.dist(here, goal) <= ARRIVED + 1:
+            if len(path.cubes) > 1 or math.dist(here, goal) <= PATHS.arrived + 1:
                 return path.cubes  # (at a plan's end short of the goal: plan on)
     cubes = plan_path(world, state, paths.survey, cube_of(here, radius), goal, radius)
     paths.ways[drone] = Path(goal, cubes)
@@ -367,12 +339,12 @@ def path_ahead(
 
 def is_path_stuck(paths: Paths, drone: str) -> bool:
     """Count a turn a worker couldn't walk on along its path: whether
-    that's STUCK_TURNS in a row."""
+    that's PATHS.give_up_turns in a row."""
     path = paths.ways.get(drone)
     if path is None:
         return True
     path.stuck += 1
-    return path.stuck >= STUCK_TURNS
+    return path.stuck >= PATHS.give_up_turns
 
 
 def forget_path(paths: Paths, drone: str) -> None:

@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import fcntl
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import IO
@@ -44,8 +44,8 @@ from fancy_types.squash import Keyframe
 from .codec import change_line, change_of_line
 from .effects import RULES_VERSION, apply_effect, empty_state
 from .ledger import Journal, Ledger
-from .plans import DEFAULT_STRATEGY
 from .world import World, WorldSpec, generate_world
+from .config import PLANS, shared_digest
 
 RECIPE_FILE = "recipe.json"
 CHANGES_FILE = "changes.txt"
@@ -76,8 +76,11 @@ class Recipe:
     spec: WorldSpec
     flies_ship: bool
     rules: int = RULES_VERSION
-    strategy: str = DEFAULT_STRATEGY
+    strategy: str = field(default_factory=lambda: PLANS.default_strategy)
     """Its colony's strategy (plans.py): a name, or steps."""
+    numbers: str = field(default_factory=shared_digest)
+    """The digest of the config's shared numbers (config.shared_digest):
+    a log made under others replays to another game, as for `rules`."""
 
 
 def recipe_json(recipe: Recipe) -> dict:
@@ -90,7 +93,8 @@ def recipe_of_json(data: dict) -> Recipe:
         WorldSpec(**data["spec"]),
         bool(data["flies_ship"]),
         int(data.get("rules", 1)),  # from before rules had versions
-        str(data.get("strategy", DEFAULT_STRATEGY)),
+        str(data.get("strategy", PLANS.default_strategy)),
+        str(data.get("numbers", "")),  # from before the config
     )
 
 
@@ -245,11 +249,18 @@ def replay_stores(stores: list[Path]) -> tuple[World, Ledger]:
     """The world and every change in the stores, replayed.
 
     Raises:
-        StoreError: If a path isn't a store, or they're for different worlds.
+        StoreError: If a path isn't a store, they're for different worlds,
+            or one was made under other shared numbers than the config's
+            in use (replay it with its own --config).
     """
     groups = stores_by_world(stores)
     if len(groups) != 1:
         raise StoreError(f"not stores of one world: {[str(s) for s in stores]}")
+    numbers = shared_digest()
+    for store in stores:
+        made_under = read_recipe(store).numbers
+        if made_under and made_under != numbers:
+            raise StoreError(f"made under other shared numbers ({made_under}): {store}")
     [spec] = groups
     world = generate_world(spec)
     ledger = make_ledger(world, "replay")

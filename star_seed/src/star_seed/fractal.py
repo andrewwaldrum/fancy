@@ -13,8 +13,8 @@ A cell's presence follows from its own mark and its ancestors':
     EMPTY    air, or gone
 
 Striking a crystal leaf splits it, until pieces are MAX_LEVEL fine; a
-finest piece is gathered (gone). Bloom splits once (BLOOM_LEVEL), and
-plain rock and soil come away whole (ROCK_LEVEL), so digging a tunnel is
+finest piece is gathered (gone). Bloom splits once (BREAKING.bloom_level), and
+plain rock and soil come away whole (BREAKING.rock_level), so digging a tunnel is
 quick and gathering is slow. Bedrock never breaks: it's the world's
 floor. A blast removes the pieces inside its sphere and splits the
 ones its edge crosses, down to MAX_LEVEL, so craters have fractal edges.
@@ -59,6 +59,7 @@ from .world import (
     base_material,
     level0_cells_of_chunk,
 )
+from .config import BREAKING
 
 Mark = str
 SPLIT_MARK: Mark = "split"
@@ -75,13 +76,18 @@ SOLID_PRESENCES = frozenset({LEAF, INSIDE})
 
 MAX_LEVEL = 2
 """The finest pieces: a level-0 cell breaks down twice."""
-ROCK_LEVEL = 0
-"""Struck rock and soil come away whole."""
-BLOOM_LEVEL = 1
-"""Struck bloom splits once, then its pieces are picked."""
-FINEST: dict[Material, int] = {CRYSTAL: MAX_LEVEL, BLOOM: BLOOM_LEVEL}
-"""The level each material's pieces come away at (the rest: ROCK_LEVEL)."""
 UNBREAKABLE: frozenset[Material] = frozenset({BEDROCK})
+
+
+def finest_level(material: Material) -> int:
+    """The level a material's struck pieces come away at: crystal at the
+    finest, bloom and the rest as BREAKING says."""
+    if material == CRYSTAL:
+        return MAX_LEVEL
+    if material == BLOOM:
+        return BREAKING.bloom_level
+    return BREAKING.rock_level
+
 
 CIRCUMRADII = {
     TET: math.sqrt(3) / 2,
@@ -144,14 +150,14 @@ def strike_leaf(
     world: World, marks: MutableMapping[str, Mark], cell: Cell
 ) -> Material | None:
     """Breaks a leaf: it splits, or, at its material's finest level
-    (see FINEST), it's removed. Returns the removed piece's material;
+    (see finest_level), it's removed. Returns the removed piece's material;
     None if it only split, wasn't a leaf, or can't break."""
     if presence_of(world, marks, cell) != LEAF:
         return None
     material = base_material(world, cell)
     if material in UNBREAKABLE:
         return None
-    finest = FINEST.get(material, ROCK_LEVEL)
+    finest = finest_level(material)
     if cell.level < finest:
         split_cell(marks, cell)
         return None

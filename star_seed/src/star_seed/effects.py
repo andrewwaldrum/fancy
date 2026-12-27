@@ -14,12 +14,12 @@ the same everywhere: the seed plus the log is the whole game.
 
 The economy (economy.py): carriers gather crystal and bloom and take them
 home to their tower's bank. Everything spends power, and holds a finite
-amount of it. A colony's tower builds workers (one per WORKER_EVERY
+amount of it. A colony's tower builds workers (one per ECONOMY.worker_every
 pulses, of resources and its own power); its workers erect solar panels
 (power) and factories (parts) and string power lines between them; its
 factories make tower segments, solar cells and worker add-ons; its tower
 spends segments, crystal and power on each level. The first tower to
-TOWER_GOAL levels wins.
+ECONOMY.tower_goal levels wins.
 
 A colony's clock is its pulse, one a second, written by its own peer. A
 pulse is when its tower and panels generate, its lines even out, its
@@ -52,34 +52,10 @@ from typing import Any
 
 from .economy import (
     ADDONS,
-    BLAST_POWER,
-    BUILDINGS,
     DRILL,
-    DRILL_YIELD,
     FACTORY,
-    FACTORY_POWER,
-    FLY_POWER,
-    LINE_COST,
-    LINE_POWER,
-    LINE_RATE,
-    LINE_REACH,
-    WORKER_TRICKLE,
-    MAX_WORKERS,
-    MOVE_POWER,
-    PART_RECIPES,
     RESOURCES,
-    SHIP_CAPACITY,
-    SHIP_GENERATION,
     SOLAR,
-    STRIKE_POWER,
-    TOWER_CAPACITY,
-    TOWER_GENERATION,
-    TOWER_GOAL,
-    TOWER_START_POWER,
-    WORKER_CAPACITY,
-    WORKER_COST,
-    WORKER_EVERY,
-    WORKER_POWER,
     BuildingKind,
     Good,
     Power,
@@ -97,8 +73,6 @@ from .economy import (
 from .fractal import blast_sphere, solid_leaf_at, strike_leaf
 from .honeycomb import Point, cell_of_key, centre_of
 from .motion import (
-    DRONE_RADIUS,
-    SHIP_RADIUS,
     Position,
     is_free,
     is_in_box,
@@ -108,6 +82,7 @@ from .motion import (
     is_walk_legal,
 )
 from .world import BLOOM, CRYSTAL, Material, World
+from .config import ECONOMY, MOTION, RULES
 
 RULES_VERSION = 5
 """Which rules these are: a log replays the same only under its own."""
@@ -130,37 +105,7 @@ Task = str
 forage and pick (bloom), dig, home, roam, charge, courier, build."""
 RESOURCE_OF: dict[Material, Good] = {CRYSTAL: "crystal", BLOOM: "bloom"}
 
-REACH = 2.5
-"""How far from a worker's centre it can strike a piece's centre."""
-BUILD_REACH = 2.5
-"""How near a worker must be to the middle of what it builds, wires,
-charges from, or shares with (and a tower's column)."""
-SHIP_REACH = 5.0
-"""The same, for a ship."""
-DRONE_MOVE = 1.2
-"""The longest legal worker step: a walking step and a CLIMB of a slab."""
-SHIP_MOVE = 1.0
-BLAST_RADIUS = 2.6
-BLAST_REACH = 24.0
-"""How far from its ship a blast can land."""
-BLAST_YIELD = 50
-"""Shards a blast gathers per cube of ore it takes (striking crystal
-gets ~100, bloom ~10)."""
-BLASTS_KEPT = 8
-CEILING = 12
-"""How far above the world ships may fly."""
 TOWER_SUFFIX = ".tower"
-BUILD_SPOTS: tuple[Position, ...] = (
-    (1.0, 0.0, 0.0),
-    (-1.0, 0.0, 0.0),
-    (0.0, 0.0, 1.0),
-    (0.0, 0.0, -1.0),
-    (0.0, 1.0, 0.0),
-)
-"""Where a new worker appears, from the middle of its tower's top
-level: the first spot that's free."""
-CUBE_RADIUS = 0.45
-"""How much room a building's cube needs (just under half a cube)."""
 
 
 def empty_state() -> GameState:
@@ -284,11 +229,11 @@ def drone_top(world: World) -> float:
 
 
 def ship_top(world: World) -> float:
-    return world.spec.height + CEILING
+    return world.spec.height + RULES.ceiling
 
 
 def is_drone_free(world: World, state: GameState, point: Position) -> bool:
-    return is_free(world, state, point, DRONE_RADIUS, drone_top(world))
+    return is_free(world, state, point, MOTION.drone_radius, drone_top(world))
 
 
 def tower_centre(tower: dict) -> Position:
@@ -328,15 +273,17 @@ def holder_of(state: GameState, name: HolderId) -> Holder | None:
         drone = state["drones"][name]
         return Holder(drone, worker_capacity(drone), drone["owner"], "drone")
     if name in state["ships"]:
-        return Holder(state["ships"][name], SHIP_CAPACITY, name, "ship")
+        return Holder(state["ships"][name], ECONOMY.ship_capacity, name, "ship")
     if name in state["buildings"]:
         building = state["buildings"][name]
-        spec = BUILDINGS[building["kind"]]
+        spec = ECONOMY.buildings[building["kind"]]
         return Holder(building, spec.capacity, building["owner"], building["kind"])
     if name.endswith(TOWER_SUFFIX):
         owner = name[: -len(TOWER_SUFFIX)]
         if owner in state["towers"]:
-            return Holder(state["towers"][owner], TOWER_CAPACITY, owner, "tower")
+            return Holder(
+                state["towers"][owner], ECONOMY.tower_capacity, owner, "tower"
+            )
     return None
 
 
@@ -360,9 +307,9 @@ def carrier_of(state: GameState, name: str) -> tuple[dict, Owner, float] | None:
     """A drone or ship that carries shards: (it, its owner, its reach)."""
     if name in state["drones"]:
         drone = state["drones"][name]
-        return drone, drone["owner"], BUILD_REACH
+        return drone, drone["owner"], RULES.build_reach
     if name in state["ships"]:
-        return state["ships"][name], name, SHIP_REACH
+        return state["ships"][name], name, RULES.ship_reach
     return None
 
 
@@ -377,11 +324,11 @@ def is_open_spot(
     if not (0 <= x < spec.width and 1 <= y < spec.height - 1 and 0 <= z < spec.depth):
         return False
     centre = (x + 0.5, y + 0.5, z + 0.5)
-    if not is_free(world, state, centre, CUBE_RADIUS, spec.height):
+    if not is_free(world, state, centre, RULES.cube_radius, spec.height):
         return False
     box = ((x, y, z), (x + 1, y + 1, z + 1))
     bodies = [*state["drones"].values(), *state["ships"].values()]
-    if any(is_in_box(position_of(b), box, SHIP_RADIUS) for b in bodies):
+    if any(is_in_box(position_of(b), box, MOTION.ship_radius) for b in bodies):
         return False  # nothing is built on anyone
     if solid_leaf_at(world, state["cells"], (x + 0.5, y - 0.25, z + 0.5)) is None:
         return False
@@ -395,11 +342,11 @@ def is_open_spot(
 
 
 def build_spot(world: World, state: GameState, tower: dict) -> Position | None:
-    """Where a tower's new worker would appear (see BUILD_SPOTS), if any
+    """Where a tower's new worker would appear (see RULES.build_spots), if any
     spot is free."""
     x, _, z = tower_centre(tower)
     top = tower_top(tower) - 0.5
-    for dx, dy, dz in BUILD_SPOTS:
+    for dx, dy, dz in RULES.build_spots:
         spot = quantize((x + dx, top + dy, z + dz))
         if is_drone_free(world, state, spot):
             return spot
@@ -409,11 +356,14 @@ def build_spot(world: World, state: GameState, tower: dict) -> Position | None:
 def can_build_worker(state: GameState, owner: Owner) -> bool:
     """Whether a tower may build a worker now (but for room beside it)."""
     tower = state["towers"].get(owner)
-    if tower is None or len(drones_of(state, owner)) >= MAX_WORKERS:
+    if tower is None or len(drones_of(state, owner)) >= ECONOMY.max_workers:
         return False
-    if pulses_of(state, owner) - tower["built_at"] < WORKER_EVERY:
+    if pulses_of(state, owner) - tower["built_at"] < ECONOMY.worker_every:
         return False
-    return is_covered(tower, WORKER_COST) and tower["power"] >= WORKER_POWER
+    return (
+        is_covered(tower, ECONOMY.worker_cost)
+        and tower["power"] >= ECONOMY.worker_power
+    )
 
 
 def lines_of(state: GameState, holder: HolderId) -> list[HolderId]:
@@ -435,7 +385,7 @@ def apply_found(world, state, owner, x, y, z) -> None:
     """A tower's base, once per owner."""
     if owner not in state["towers"]:
         tower = {"x": x, "y": y, "z": z, "levels": 0, **empty_goods()}
-        tower.update(power=TOWER_START_POWER, built_at=-WORKER_EVERY)
+        tower.update(power=ECONOMY.tower_start_power, built_at=-ECONOMY.worker_every)
         state["towers"][owner] = tower
 
 
@@ -458,7 +408,7 @@ def apply_spawn(world, state, drone, owner, x, y, z) -> None:
     if drones_of(state, owner) or drone in state["drones"]:
         return
     if is_drone_free(world, state, (x, y, z)):
-        state["drones"][drone] = new_drone(owner, (x, y, z), WORKER_CAPACITY)
+        state["drones"][drone] = new_drone(owner, (x, y, z), ECONOMY.worker_capacity)
 
 
 def apply_pulse(world, state, owner) -> None:
@@ -467,15 +417,15 @@ def apply_pulse(world, state, owner) -> None:
     state["pulses"][owner] = pulses_of(state, owner) + 1
     tower = state["towers"].get(owner)
     if tower is not None:
-        add_power(tower, TOWER_GENERATION, TOWER_CAPACITY)
+        add_power(tower, ECONOMY.tower_generation, ECONOMY.tower_capacity)
     if owner in state["ships"]:
-        add_power(state["ships"][owner], SHIP_GENERATION, SHIP_CAPACITY)
+        add_power(state["ships"][owner], ECONOMY.ship_generation, ECONOMY.ship_capacity)
     for name in drones_of(state, owner):
         found = state["drones"][name]
-        add_power(found, WORKER_TRICKLE, worker_capacity(found))
+        add_power(found, ECONOMY.worker_trickle, worker_capacity(found))
     for name in buildings_of(state, owner):
         building = state["buildings"][name]
-        spec = BUILDINGS[building["kind"]]
+        spec = ECONOMY.buildings[building["kind"]]
         add_power(building, spec.generation, spec.capacity)
     for a, b in state["lines"]:
         ends = holder_of(state, a), holder_of(state, b)
@@ -485,7 +435,7 @@ def apply_pulse(world, state, owner) -> None:
                 ends[0].capacity,
                 ends[1].thing,
                 ends[1].capacity,
-                LINE_RATE,
+                ECONOMY.line_rate,
             )
     for name in buildings_of(state, owner, FACTORY):
         work_factory(state, owner, state["buildings"][name])
@@ -495,18 +445,18 @@ def work_factory(state: GameState, owner: Owner, factory: dict) -> None:
     """A pulse of work on what a factory makes, if it has the power; the
     part goes into its colony's bank when it's done."""
     part = factory["making"]
-    if part is None or factory["power"] < FACTORY_POWER:
+    if part is None or factory["power"] < ECONOMY.factory_power:
         return
-    factory["power"] -= FACTORY_POWER
+    factory["power"] -= ECONOMY.factory_power
     factory["progress"] += 1
-    if factory["progress"] >= PART_RECIPES[part].pulses:
+    if factory["progress"] >= ECONOMY.part_recipes[part].pulses:
         state["towers"][owner][part] += 1
         factory.update(making=None, progress=0)
 
 
 def apply_build(world, state, owner, drone) -> None:
     """A tower builds a worker beside its top: resources from its bank,
-    power from itself, and not sooner than WORKER_EVERY pulses after the
+    power from itself, and not sooner than ECONOMY.worker_every pulses after the
     last."""
     if drone in state["drones"] or not str(drone).startswith(owner + "."):
         return
@@ -515,17 +465,17 @@ def apply_build(world, state, owner, drone) -> None:
     tower = state["towers"][owner]
     spot = build_spot(world, state, tower)
     if spot is not None:
-        spend(tower, WORKER_COST)
-        tower["power"] -= WORKER_POWER
+        spend(tower, ECONOMY.worker_cost)
+        tower["power"] -= ECONOMY.worker_power
         tower["built_at"] = pulses_of(state, owner)
-        state["drones"][drone] = new_drone(owner, spot, WORKER_POWER)
+        state["drones"][drone] = new_drone(owner, spot, ECONOMY.worker_power)
 
 
 def apply_order(world, state, owner, factory_name, part) -> None:
     """An idle factory starts on a part, taking its goods from the bank."""
     factory = state["buildings"].get(factory_name)
     tower = state["towers"].get(owner)
-    recipe = PART_RECIPES.get(part)
+    recipe = ECONOMY.part_recipes.get(part)
     if factory is None or tower is None or recipe is None:
         return
     if factory["owner"] != owner or factory["kind"] != FACTORY or factory["making"]:
@@ -543,16 +493,16 @@ def apply_fit(world, state, owner, drone_name, addon) -> None:
         return
     if addon not in ADDONS or addon in drone["addons"] or tower[addon] < 1:
         return
-    if is_near_tower(tower, position_of(drone), BUILD_REACH):
+    if is_near_tower(tower, position_of(drone), RULES.build_reach):
         tower[addon] -= 1
         drone["addons"] = sorted([*drone["addons"], addon])
 
 
 def apply_raise(world, state, owner) -> None:
     """A tower gains a level, of segments and crystal from its bank and
-    its own power; the first to TOWER_GOAL wins."""
+    its own power; the first to ECONOMY.tower_goal wins."""
     tower = state["towers"].get(owner)
-    if tower is None or tower["levels"] >= TOWER_GOAL:
+    if tower is None or tower["levels"] >= ECONOMY.tower_goal:
         return
     levels = tower["levels"]
     if not is_covered(tower, level_cost(levels)) or tower["power"] < level_power(
@@ -562,7 +512,7 @@ def apply_raise(world, state, owner) -> None:
     spend(tower, level_cost(levels))
     tower["power"] -= level_power(levels)
     tower["levels"] += 1
-    if tower["levels"] >= TOWER_GOAL and state["winner"] is None:
+    if tower["levels"] >= ECONOMY.tower_goal and state["winner"] is None:
         state["winner"] = owner
 
 
@@ -572,29 +522,35 @@ def apply_raise(world, state, owner) -> None:
 
 def apply_move(world, state, drone, x, y, z, task) -> None:
     found = state["drones"].get(drone)
-    if not found or found["power"] < MOVE_POWER:
+    if not found or found["power"] < ECONOMY.move_power:
         return
     here = position_of(found)
     if is_walk_legal(
-        world, state, here, (x, y, z), DRONE_RADIUS, drone_top(world), DRONE_MOVE
+        world,
+        state,
+        here,
+        (x, y, z),
+        MOTION.drone_radius,
+        drone_top(world),
+        RULES.drone_move,
     ):
         found.update(x=x, y=y, z=z, task=str(task))
-        found["power"] -= MOVE_POWER
+        found["power"] -= ECONOMY.move_power
 
 
 def apply_strike(world, state, drone, key, task) -> None:
     """Breaks the piece if it's in reach: split, or gathered."""
     found = state["drones"].get(drone)
-    if not found or found["power"] < STRIKE_POWER:
+    if not found or found["power"] < ECONOMY.strike_power:
         return
     cell = cell_of_key(key)
-    if math.dist(position_of(found), centre_of(cell)) > REACH:
+    if math.dist(position_of(found), centre_of(cell)) > RULES.reach:
         return
     found["task"] = str(task)
-    found["power"] -= STRIKE_POWER
+    found["power"] -= ECONOMY.strike_power
     resource = RESOURCE_OF.get(strike_leaf(world, state["cells"], cell))
     if resource is not None:
-        shards = DRILL_YIELD if is_drilled(found) else 1
+        shards = ECONOMY.drill_yield if is_drilled(found) else 1
         gather(state, found, found["owner"], resource, shards)
 
 
@@ -626,7 +582,7 @@ def apply_erect(world, state, drone, kind, building, x, y, z) -> None:
     """A worker raises a building beside it: goods from its colony's
     bank, power from itself."""
     found = state["drones"].get(drone)
-    spec = BUILDINGS.get(kind)
+    spec = ECONOMY.buildings.get(kind)
     if found is None or spec is None:
         return
     owner = found["owner"]
@@ -637,7 +593,7 @@ def apply_erect(world, state, drone, kind, building, x, y, z) -> None:
         return
     cube = (int(x), int(y), int(z))
     centre = (cube[0] + 0.5, cube[1] + 0.5, cube[2] + 0.5)
-    if math.dist(position_of(found), centre) > BUILD_REACH:
+    if math.dist(position_of(found), centre) > RULES.build_reach:
         return
     if not is_covered(tower, spec.cost) or found["power"] < spec.power:
         return
@@ -668,16 +624,20 @@ def apply_wire(world, state, drone, a, b) -> None:
     pair = sorted([a, b])
     if pair in state["lines"]:
         return
-    if math.dist(holder_centre(ends[0]), holder_centre(ends[1])) > LINE_REACH:
+    if math.dist(holder_centre(ends[0]), holder_centre(ends[1])) > ECONOMY.line_reach:
         return
     here = position_of(found)
-    if not any(is_near_holder(e, here, BUILD_REACH) for e in ends):
+    if not any(is_near_holder(e, here, RULES.build_reach) for e in ends):
         return
     tower = state["towers"].get(owner)
-    if tower is None or not is_covered(tower, LINE_COST) or found["power"] < LINE_POWER:
+    if (
+        tower is None
+        or not is_covered(tower, ECONOMY.line_cost)
+        or found["power"] < ECONOMY.line_power
+    ):
         return
-    spend(tower, LINE_COST)
-    found["power"] -= LINE_POWER
+    spend(tower, ECONOMY.line_cost)
+    found["power"] -= ECONOMY.line_power
     found["task"] = "build"
     state["lines"] = sorted([*state["lines"], pair])
 
@@ -691,7 +651,7 @@ def apply_charge(world, state, carrier_name, source_name, amount) -> None:
         return
     if source.kind in ("drone", "ship") or source.owner != carrier.owner:
         return
-    reach = SHIP_REACH if carrier.kind == "ship" else BUILD_REACH
+    reach = RULES.ship_reach if carrier.kind == "ship" else RULES.build_reach
     if not isinstance(amount, int) or not is_near_holder(
         source, position_of(carrier.thing), reach
     ):
@@ -714,7 +674,7 @@ def apply_share(world, state, drone, target_name, amount) -> None:
         return
     if target.owner != giver["owner"] or not isinstance(amount, int):
         return
-    if not is_near_holder(target, position_of(giver), BUILD_REACH):
+    if not is_near_holder(target, position_of(giver), RULES.build_reach):
         return
     amount = min(amount, giver["power"], target.capacity - target.thing["power"])
     if amount > 0:
@@ -729,45 +689,51 @@ def apply_share(world, state, drone, target_name, amount) -> None:
 
 def apply_launch(world, state, ship, x, y, z, yaw) -> None:
     if ship not in state["ships"] and is_free(
-        world, state, (x, y, z), SHIP_RADIUS, ship_top(world)
+        world, state, (x, y, z), MOTION.ship_radius, ship_top(world)
     ):
         state["ships"][ship] = {"x": x, "y": y, "z": z, "yaw": yaw % 360}
-        state["ships"][ship].update(empty_cargo(), power=SHIP_CAPACITY)
+        state["ships"][ship].update(empty_cargo(), power=ECONOMY.ship_capacity)
 
 
 def apply_fly(world, state, ship, x, y, z, yaw) -> None:
     found = state["ships"].get(ship)
-    if not found or found["power"] < FLY_POWER:
+    if not found or found["power"] < ECONOMY.fly_power:
         return
     here = position_of(found)
     if is_step_free(
-        world, state, here, (x, y, z), SHIP_RADIUS, ship_top(world), SHIP_MOVE
+        world,
+        state,
+        here,
+        (x, y, z),
+        MOTION.ship_radius,
+        ship_top(world),
+        RULES.ship_move,
     ):
         found.update(x=x, y=y, z=z, yaw=yaw % 360)
-        found["power"] -= FLY_POWER
+        found["power"] -= ECONOMY.fly_power
 
 
 def apply_blast(world, state, ship, x, y, z, tick) -> None:
     """Breaks the land in a sphere; the ore it takes is gathered."""
     found = state["ships"].get(ship)
-    if not found or found["power"] < BLAST_POWER:
+    if not found or found["power"] < ECONOMY.blast_power:
         return
-    if math.dist(position_of(found), (x, y, z)) > BLAST_REACH:
+    if math.dist(position_of(found), (x, y, z)) > RULES.blast_reach:
         return
-    found["power"] -= BLAST_POWER
-    taken = blast_sphere(world, state["cells"], (x, y, z), BLAST_RADIUS)
+    found["power"] -= ECONOMY.blast_power
+    taken = blast_sphere(world, state["cells"], (x, y, z), RULES.blast_radius)
     for material, resource in RESOURCE_OF.items():
-        shards = int(taken.get(material, 0.0) * BLAST_YIELD)
+        shards = int(taken.get(material, 0.0) * RULES.blast_yield)
         if shards:
             gather(state, found, ship, resource, shards)
-    state["blasts"] = [*state["blasts"], [x, y, z, tick]][-BLASTS_KEPT:]
+    state["blasts"] = [*state["blasts"], [x, y, z, tick]][-RULES.blasts_kept :]
 
 
 # endregion
 # region applying
 
 
-RULES: dict[str, Callable[..., None]] = {
+RULE_OF_KIND: dict[str, Callable[..., None]] = {
     "found": apply_found,
     "spawn": apply_spawn,
     "pulse": apply_pulse,
@@ -792,7 +758,7 @@ def apply_effect(world: World, state: GameState, effect: Effect) -> GameState:
     """Applies one effect to `state`, in place, and returns it. An unknown,
     illegal, or malformed effect changes nothing."""
     kind, *args = effect
-    rule = RULES.get(kind)
+    rule = RULE_OF_KIND.get(kind)
     if rule is not None:
         try:
             rule(world, state, *args)

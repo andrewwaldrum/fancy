@@ -2,6 +2,8 @@
 power. The game's state is shared between peer processes as a
 fancy_types Versioned log of effects.
 
+    config     the game's numbers (game_config.json, and a custom file's),
+               read once at startup
     noise      integer hashing and value noise, the same on every machine
     honeycomb  the tetrahedral-octahedral honeycomb in level slabs (octahedra on
                whole heights are two pyramids), and its fractal split

@@ -13,14 +13,10 @@ import pytest
 
 from fancy_types.change import Change
 from star_seed.bots import (
-    CARRY,
-    STUCK_TURNS,
-    WANDER_TURNS,
     COURIER,
     ERECT,
     FIT,
     GATHERING,
-    SOURCE_MIN,
     WIRE,
     ColonyMemory,
     Job,
@@ -49,36 +45,15 @@ from star_seed.codec import (
 from star_seed.economy import (
     ADDONS,
     BATTERY,
-    BATTERY_CAPACITY,
     BLOOM_SHARDS,
-    BUILDINGS,
     CELL,
     CRYSTAL_SHARDS,
     DRILL,
-    DRILL_YIELD,
     FACTORY,
-    FACTORY_POWER,
     GOODS,
-    LINE_COST,
-    LINE_POWER,
-    LINE_RATE,
-    MAX_WORKERS,
-    MOVE_POWER,
-    PART_RECIPES,
     RESOURCES,
     SEGMENT,
-    SHIP_CAPACITY,
     SOLAR,
-    STRIKE_POWER,
-    TOWER_CAPACITY,
-    TOWER_GENERATION,
-    TOWER_GOAL,
-    TOWER_START_POWER,
-    WORKER_CAPACITY,
-    WORKER_COST,
-    WORKER_EVERY,
-    WORKER_POWER,
-    WORKER_TRICKLE,
     add_power,
     cargo_of,
     empty_goods,
@@ -92,11 +67,7 @@ from star_seed.economy import (
     worker_capacity,
 )
 from star_seed.effects import (
-    BUILD_REACH,
-    DRONE_MOVE,
-    REACH,
     RULES_VERSION,
-    SHIP_MOVE,
     apply_effect,
     build_effect,
     build_spot,
@@ -125,7 +96,6 @@ from star_seed.effects import (
     wire_effect,
 )
 from star_seed.fractal import (
-    BLOOM_LEVEL,
     LEAF,
     leaves_of,
     presence_of,
@@ -134,11 +104,6 @@ from star_seed.fractal import (
 )
 from star_seed.honeycomb import cell_key, cells_of_cube, centre_of, children_of
 from star_seed.motion import (
-    CLIMB,
-    DRONE_RADIUS,
-    FALL,
-    SHIP_RADIUS,
-    STEP_UP,
     is_free,
     is_supported,
     is_walk_legal,
@@ -148,7 +113,6 @@ from star_seed.motion import (
     walk,
 )
 from star_seed.paths import (
-    ARRIVED,
     Paths,
     Survey,
     survey_of,
@@ -160,8 +124,6 @@ from star_seed.paths import (
     plan_path,
 )
 from star_seed.plans import (
-    DEFAULT_STRATEGY,
-    STRATEGIES,
     Step,
     current_step,
     decide_colony_effects,
@@ -174,12 +136,11 @@ from star_seed.plans import (
     wanted_resources,
 )
 from star_seed.render import entity_frame
-from star_seed.session import COLONIES, STRATEGY_OF, YOU, start_session, step_session
+from star_seed.session import COLONIES, YOU, start_session, step_session
 from star_seed.store import Recipe, StoreError, open_store, recipe_of_json, store_of
 from star_seed.world import (
     AIR,
     BLOOM,
-    BLOOM_DEPTH,
     CRYSTAL,
     World,
     WorldSpec,
@@ -188,6 +149,7 @@ from star_seed.world import (
     height_at,
     level0_cells_of_chunk,
 )
+from star_seed.config import BOTS, BREAKING, ECONOMY, MOTION, PATHS, PLANS, RULES, WORLD
 
 SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
 OWNER = "bot-1"
@@ -249,9 +211,9 @@ def with_building(world, state, kind=SOLAR, name=None, power=0) -> str:
     cube = building_spot(world, state, OWNER, kind)
     assert cube is not None
     tower = state["towers"][OWNER]
-    for good, n in BUILDINGS[kind].cost.items():
+    for good, n in ECONOMY.buildings[kind].cost.items():
         tower[good] += n
-    state["drones"][FIRST]["power"] = WORKER_CAPACITY
+    state["drones"][FIRST]["power"] = ECONOMY.worker_capacity
     beside(state, FIRST, cube_centre(cube), dx=1.6)
     apply_effect(world, state, erect_effect(FIRST, kind, name, cube))
     assert name in state["buildings"]
@@ -277,7 +239,7 @@ def test_bloom_grows_only_in_the_top_layer_of_the_land(world):
     for cell in blooms:
         x, y, z = centre_of(cell)
         ground = height_at(world, round(2 * x), round(2 * z))
-        assert ground - BLOOM_DEPTH <= y < ground
+        assert ground - WORLD.bloom_depth <= y < ground
         assert ground >= SMALL.sea_level + 1
 
 
@@ -304,7 +266,9 @@ def test_bloom_is_picked_in_one_split(world):
     root = ore_cells(world, BLOOM)[0]
     assert strike_leaf(world, marks, root) is None
     piece = children_of(root)[0]
-    assert piece.level == BLOOM_LEVEL and presence_of(world, marks, piece) == LEAF
+    assert (
+        piece.level == BREAKING.bloom_level and presence_of(world, marks, piece) == LEAF
+    )
     assert strike_leaf(world, marks, piece) == BLOOM
 
 
@@ -331,7 +295,7 @@ def test_covering_spending_and_lacking():
 
 
 def test_levels_cost_more_as_the_tower_rises():
-    for levels in range(TOWER_GOAL - 1):
+    for levels in range(ECONOMY.tower_goal - 1):
         low, high = level_cost(levels), level_cost(levels + 1)
         assert high[CRYSTAL_SHARDS] > low[CRYSTAL_SHARDS] > 0
         assert high[SEGMENT] >= low[SEGMENT] >= 1
@@ -341,12 +305,12 @@ def test_levels_cost_more_as_the_tower_rises():
 def test_parts_expand_to_what_must_be_gathered():
     assert expand_parts({}) == {}
     assert expand_parts({CRYSTAL_SHARDS: 3}) == {CRYSTAL_SHARDS: 3}
-    segment = PART_RECIPES[SEGMENT].cost
+    segment = ECONOMY.part_recipes[SEGMENT].cost
     assert expand_parts({SEGMENT: 2, CRYSTAL_SHARDS: 1}) == {
         CRYSTAL_SHARDS: 2 * segment[CRYSTAL_SHARDS] + 1,
         BLOOM_SHARDS: 2 * segment[BLOOM_SHARDS],
     }
-    for kind, spec in BUILDINGS.items():
+    for kind, spec in ECONOMY.buildings.items():
         assert set(expand_parts(spec.cost)) <= set(RESOURCES), kind
 
 
@@ -355,9 +319,12 @@ def test_power_is_added_only_to_capacity():
     assert add_power(holder, 30, 100) == 10 and holder["power"] == 100
     assert add_power(holder, 5, 100) == 0
     assert add_power(holder, -5, 200) == 0 and holder["power"] == 100  # never taken
-    assert worker_capacity({"addons": []}) == WORKER_CAPACITY
-    assert worker_capacity({"addons": [BATTERY]}) == WORKER_CAPACITY + BATTERY_CAPACITY
-    assert worker_capacity({"addons": [DRILL]}) == WORKER_CAPACITY
+    assert worker_capacity({"addons": []}) == ECONOMY.worker_capacity
+    assert (
+        worker_capacity({"addons": [BATTERY]})
+        == ECONOMY.worker_capacity + ECONOMY.battery_capacity
+    )
+    assert worker_capacity({"addons": [DRILL]}) == ECONOMY.worker_capacity
 
 
 @pytest.mark.parametrize(
@@ -386,9 +353,9 @@ def test_evening_out_settles_and_stays_settled():
         cap_a, cap_b = rng.randint(1, 500), rng.randint(1, 500)
         a, b = {"power": rng.randint(0, cap_a)}, {"power": rng.randint(0, cap_b)}
         for _ in range(200):
-            if even_out(a, cap_a, b, cap_b, LINE_RATE) == 0:
+            if even_out(a, cap_a, b, cap_b, ECONOMY.line_rate) == 0:
                 break
-        assert even_out(a, cap_a, b, cap_b, LINE_RATE) == 0
+        assert even_out(a, cap_a, b, cap_b, ECONOMY.line_rate) == 0
         assert 0 <= a["power"] <= cap_a and 0 <= b["power"] <= cap_b
 
 
@@ -400,8 +367,8 @@ def test_evening_out_settles_and_stays_settled():
 def test_a_colony_starts_with_a_powered_tower_and_one_full_worker_once(world):
     state = colony(world)
     tower = state["towers"][OWNER]
-    assert tower["power"] == TOWER_START_POWER and tower["levels"] == 0
-    assert state["drones"][FIRST]["power"] == WORKER_CAPACITY
+    assert tower["power"] == ECONOMY.tower_start_power and tower["levels"] == 0
+    assert state["drones"][FIRST]["power"] == ECONOMY.worker_capacity
     assert unchanged(world, state, found_effect(OWNER, (2, 9, 2)))
     assert unchanged(world, state, spawn_effect("bot-1.9", OWNER, (5.5, 22.5, 5.5)))
 
@@ -411,12 +378,12 @@ def test_a_pulse_generates_trickles_and_counts(world):
     state["towers"][OWNER]["power"] = 0
     state["drones"][FIRST]["power"] = 0
     apply_effect(world, state, pulse_effect(OWNER))
-    assert state["towers"][OWNER]["power"] == TOWER_GENERATION
-    assert state["drones"][FIRST]["power"] == WORKER_TRICKLE
+    assert state["towers"][OWNER]["power"] == ECONOMY.tower_generation
+    assert state["drones"][FIRST]["power"] == ECONOMY.worker_trickle
     assert pulses_of(state, OWNER) == 1
-    state["towers"][OWNER]["power"] = TOWER_CAPACITY
+    state["towers"][OWNER]["power"] = ECONOMY.tower_capacity
     apply_effect(world, state, pulse_effect(OWNER))
-    assert state["towers"][OWNER]["power"] == TOWER_CAPACITY  # full
+    assert state["towers"][OWNER]["power"] == ECONOMY.tower_capacity  # full
     apply_effect(world, state, pulse_effect("nobody"))  # no tower: only counted
     assert pulses_of(state, "nobody") == 1
 
@@ -425,13 +392,13 @@ def test_panels_generate_lines_carry_and_factories_work(world):
     state = colony(world)
     solar = with_building(world, state, SOLAR)
     factory = with_building(world, state, FACTORY)
-    state["buildings"][solar]["power"] = BUILDINGS[SOLAR].capacity
+    state["buildings"][solar]["power"] = ECONOMY.buildings[SOLAR].capacity
     state["lines"] = [sorted([solar, factory])]
-    bank(state, **PART_RECIPES[SEGMENT].cost)
+    bank(state, **ECONOMY.part_recipes[SEGMENT].cost)
     apply_effect(world, state, order_effect(OWNER, factory, SEGMENT))
     assert state["buildings"][factory]["making"] == SEGMENT
     assert state["towers"][OWNER][CRYSTAL_SHARDS] == 0
-    for _ in range(PART_RECIPES[SEGMENT].pulses):
+    for _ in range(ECONOMY.part_recipes[SEGMENT].pulses):
         apply_effect(world, state, pulse_effect(OWNER))
     assert state["towers"][OWNER][SEGMENT] == 1
     assert state["buildings"][factory]["making"] is None
@@ -441,20 +408,22 @@ def test_panels_generate_lines_carry_and_factories_work(world):
 def test_a_factory_without_power_waits(world):
     state = colony(world)
     factory = with_building(world, state, FACTORY)
-    bank(state, **PART_RECIPES[CELL].cost)
+    bank(state, **ECONOMY.part_recipes[CELL].cost)
     apply_effect(world, state, order_effect(OWNER, factory, CELL))
     for _ in range(10):
         apply_effect(world, state, pulse_effect(OWNER))
     assert state["buildings"][factory]["progress"] == 0
-    state["buildings"][factory]["power"] = FACTORY_POWER * PART_RECIPES[CELL].pulses
-    for _ in range(PART_RECIPES[CELL].pulses):
+    state["buildings"][factory]["power"] = (
+        ECONOMY.factory_power * ECONOMY.part_recipes[CELL].pulses
+    )
+    for _ in range(ECONOMY.part_recipes[CELL].pulses):
         apply_effect(world, state, pulse_effect(OWNER))
     assert state["towers"][OWNER][CELL] == 1
 
 
 def ready_to_build(world) -> dict:
     state = colony(world)
-    bank(state, **WORKER_COST)
+    bank(state, **ECONOMY.worker_cost)
     return state
 
 
@@ -464,8 +433,8 @@ def test_a_tower_builds_a_worker_from_its_bank_and_power(world):
     apply_effect(world, state, build_effect(OWNER, "bot-1.1"))
     tower = state["towers"][OWNER]
     assert "bot-1.1" in state["drones"]
-    assert state["drones"]["bot-1.1"]["power"] == WORKER_POWER
-    assert tower["power"] == TOWER_START_POWER - WORKER_POWER
+    assert state["drones"]["bot-1.1"]["power"] == ECONOMY.worker_power
+    assert tower["power"] == ECONOMY.tower_start_power - ECONOMY.worker_power
     assert not any(tower[r] for r in RESOURCES)
     assert tower["built_at"] == pulses_of(state, OWNER)
 
@@ -473,8 +442,8 @@ def test_a_tower_builds_a_worker_from_its_bank_and_power(world):
 def test_a_tower_builds_one_worker_every_worker_every_pulses(world):
     state = ready_to_build(world)
     apply_effect(world, state, build_effect(OWNER, "bot-1.1"))
-    bank(state, **WORKER_COST, power=TOWER_CAPACITY)
-    for _ in range(WORKER_EVERY - 1):
+    bank(state, **ECONOMY.worker_cost, power=ECONOMY.tower_capacity)
+    for _ in range(ECONOMY.worker_every - 1):
         apply_effect(world, state, pulse_effect(OWNER))
     assert unchanged(world, state, build_effect(OWNER, "bot-1.2"))  # too soon
     apply_effect(world, state, pulse_effect(OWNER))
@@ -485,16 +454,20 @@ def test_a_tower_builds_one_worker_every_worker_every_pulses(world):
 @pytest.mark.parametrize(
     "why, setup, name",
     [
-        ("poor", lambda s: bank(s, crystal=WORKER_COST[CRYSTAL_SHARDS] - 1), "bot-1.1"),
+        (
+            "poor",
+            lambda s: bank(s, crystal=ECONOMY.worker_cost[CRYSTAL_SHARDS] - 1),
+            "bot-1.1",
+        ),
         ("no bloom", lambda s: bank(s, bloom=0), "bot-1.1"),
-        ("low power", lambda s: bank(s, power=WORKER_POWER - 1), "bot-1.1"),
+        ("low power", lambda s: bank(s, power=ECONOMY.worker_power - 1), "bot-1.1"),
         ("too soon", lambda s: bank(s, built_at=0), "bot-1.1"),
         (
             "full",
             lambda s: s["drones"].update(
                 {
                     f"bot-1.{n}": dict(s["drones"][FIRST], y=99)
-                    for n in range(1, MAX_WORKERS)
+                    for n in range(1, ECONOMY.max_workers)
                 }
             ),
             "bot-1.9",
@@ -513,7 +486,7 @@ def test_a_tower_refuses_a_build(world, why, setup, name):
 def test_a_buried_tower_has_nowhere_to_build(world):
     state = empty_state()
     apply_effect(world, state, found_effect(OWNER, (16, 2, 16)))  # deep in rock
-    tower = bank(state, **WORKER_COST)
+    tower = bank(state, **ECONOMY.worker_cost)
     assert build_spot(world, state, tower) is None
     assert unchanged(world, state, build_effect(OWNER, "bot-1.1"))
 
@@ -523,19 +496,22 @@ def test_moving_and_striking_spend_power(world):
     drone = state["drones"][FIRST]
     x, y, z = drone["x"], drone["y"], drone["z"]
     apply_effect(world, state, move_effect(FIRST, (x, y - 0.25, z), "roam"))  # falling
-    assert drone["power"] == WORKER_CAPACITY - MOVE_POWER and drone["y"] == y - 0.25
-    drone["power"] = MOVE_POWER - 1
+    assert (
+        drone["power"] == ECONOMY.worker_capacity - ECONOMY.move_power
+        and drone["y"] == y - 0.25
+    )
+    drone["power"] = ECONOMY.move_power - 1
     assert unchanged(world, state, move_effect(FIRST, (x, y, z), "roam"))
     cell = ore_cells(world, CRYSTAL)[0]
     beside(state, FIRST, centre_of(cell), dx=0.0)
-    drone["power"] = STRIKE_POWER - 1
+    drone["power"] = ECONOMY.strike_power - 1
     assert unchanged(world, state, strike_effect(FIRST, cell_key(cell), "mine"))
-    drone["power"] = STRIKE_POWER
+    drone["power"] = ECONOMY.strike_power
     apply_effect(world, state, strike_effect(FIRST, cell_key(cell), "mine"))
     assert drone["power"] == 0
 
 
-@pytest.mark.parametrize("addons, each", [([], 1), ([DRILL], DRILL_YIELD)])
+@pytest.mark.parametrize("addons, each", [([], 1), ([DRILL], ECONOMY.drill_yield)])
 @pytest.mark.parametrize("ore, resource", [(CRYSTAL, "crystal"), (BLOOM, "bloom")])
 def test_striking_ore_gathers_its_resource(world, ore, resource, addons, each):
     state = colony(world)
@@ -560,10 +536,10 @@ def test_a_blast_gathers_both_resources_and_spends_the_ships_power(world):
     bloom = ore_cells(world, BLOOM)[0]
     x, y, z = centre_of(bloom)
     apply_effect(world, state, launch_effect(YOU, (x, 22.0, z), 0))
-    assert state["ships"][YOU]["power"] == SHIP_CAPACITY
+    assert state["ships"][YOU]["power"] == ECONOMY.ship_capacity
     apply_effect(world, state, ["blast", YOU, x, y, z, 1])
     assert state["ships"][YOU]["bloom"] > 0
-    assert state["ships"][YOU]["power"] < SHIP_CAPACITY
+    assert state["ships"][YOU]["power"] < ECONOMY.ship_capacity
     assert set(state["gathered"][YOU]) == set(RESOURCES)
     state["ships"][YOU]["power"] = 0
     assert unchanged(world, state, ["blast", YOU, x, y - 1, z, 2])
@@ -598,14 +574,17 @@ def test_a_level_takes_segments_crystal_and_power(world):
 def test_a_worker_erects_a_building_from_the_bank_and_its_power(world):
     state = colony(world)
     cube = building_spot(world, state, OWNER, FACTORY)
-    bank(state, **BUILDINGS[FACTORY].cost)
+    bank(state, **ECONOMY.buildings[FACTORY].cost)
     beside(state, FIRST, cube_centre(cube), dx=1.6)
     apply_effect(world, state, erect_effect(FIRST, FACTORY, "bot-1.factory0", cube))
     made = state["buildings"]["bot-1.factory0"]
     assert (made["kind"], made["owner"], made["power"]) == (FACTORY, OWNER, 0)
     assert (made["x"], made["y"], made["z"]) == cube and made["making"] is None
-    assert state["drones"][FIRST]["power"] == WORKER_CAPACITY - BUILDINGS[FACTORY].power
-    assert not any(state["towers"][OWNER][g] for g in BUILDINGS[FACTORY].cost)
+    assert (
+        state["drones"][FIRST]["power"]
+        == ECONOMY.worker_capacity - ECONOMY.buildings[FACTORY].power
+    )
+    assert not any(state["towers"][OWNER][g] for g in ECONOMY.buildings[FACTORY].cost)
     assert not is_drone_free(world, state, cube_centre(cube))  # solid now
     assert not is_open_spot(world, state, cube, SOLAR)
 
@@ -623,7 +602,9 @@ def test_a_worker_erects_a_building_from_the_bank_and_its_power(world):
         ("poor", lambda s, e: bank(s, cell=0)),
         (
             "low power",
-            lambda s, e: s["drones"][FIRST].update(power=BUILDINGS[SOLAR].power - 1),
+            lambda s, e: s["drones"][FIRST].update(
+                power=ECONOMY.buildings[SOLAR].power - 1
+            ),
         ),
         ("in the land", lambda s, e: e.__setitem__(5, 2)),
         ("nobody", lambda s, e: e.__setitem__(1, "bot-1.7")),
@@ -632,7 +613,7 @@ def test_a_worker_erects_a_building_from_the_bank_and_its_power(world):
 def test_erecting_is_refused(world, why, change):
     state = colony(world)
     cube = building_spot(world, state, OWNER, SOLAR)
-    bank(state, **BUILDINGS[SOLAR].cost)
+    bank(state, **ECONOMY.buildings[SOLAR].cost)
     beside(state, FIRST, cube_centre(cube), dx=1.6)
     effect = erect_effect(FIRST, SOLAR, "bot-1.solar0", cube)
     change(state, effect)
@@ -657,13 +638,13 @@ def test_a_worker_wires_two_of_its_colonys_holders(world):
     state = colony(world)
     solar = with_building(world, state, SOLAR)
     beside_tower(state, FIRST)
-    bank(state, **LINE_COST)
+    bank(state, **ECONOMY.line_cost)
     power = state["drones"][FIRST]["power"]
     apply_effect(world, state, wire_effect(FIRST, TOWER, solar))
     assert state["lines"] == [sorted([TOWER, solar])]
-    assert state["drones"][FIRST]["power"] == power - LINE_POWER
+    assert state["drones"][FIRST]["power"] == power - ECONOMY.line_power
     assert is_connected(state, solar, OWNER) and is_fed_by_solar(state, TOWER)
-    bank(state, **LINE_COST)
+    bank(state, **ECONOMY.line_cost)
     assert unchanged(world, state, wire_effect(FIRST, solar, TOWER))  # already joined
 
 
@@ -678,7 +659,7 @@ def test_a_worker_wires_two_of_its_colonys_holders(world):
         (
             "tired",
             (TOWER, "SOLAR"),
-            lambda s: s["drones"][FIRST].update(power=LINE_POWER - 1),
+            lambda s: s["drones"][FIRST].update(power=ECONOMY.line_power - 1),
         ),
         ("far from both", (TOWER, "SOLAR"), lambda s: s["drones"][FIRST].update(y=99)),
     ],
@@ -688,7 +669,7 @@ def test_wiring_is_refused(world, why, ends, setup):
     solar = with_building(world, state, SOLAR)
     apply_effect(world, state, found_effect("bot-2", (4, 9, 4)))
     beside_tower(state, FIRST)
-    bank(state, **LINE_COST)
+    bank(state, **ECONOMY.line_cost)
     if setup:
         setup(state)
     a, b = (solar if e == "SOLAR" else e for e in ends)
@@ -707,7 +688,7 @@ def test_a_line_reaches_only_so_far(world):
         "power": 0,
     }
     beside_tower(state, FIRST)
-    bank(state, **LINE_COST)
+    bank(state, **ECONOMY.line_cost)
     assert unchanged(world, state, wire_effect(FIRST, TOWER, far))
 
 
@@ -717,10 +698,10 @@ def test_charging_takes_what_was_asked_up_to_room_and_supply(world):
     drone, tower = state["drones"][FIRST], state["towers"][OWNER]
     drone["power"] = 100
     apply_effect(world, state, charge_effect(FIRST, TOWER, 50))
-    assert (drone["power"], tower["power"]) == (150, TOWER_START_POWER - 50)
+    assert (drone["power"], tower["power"]) == (150, ECONOMY.tower_start_power - 50)
     assert drone["task"] == "charge"
     apply_effect(world, state, charge_effect(FIRST, TOWER, 10**6))
-    assert drone["power"] == WORKER_CAPACITY  # its room
+    assert drone["power"] == ECONOMY.worker_capacity  # its room
     drone["power"], tower["power"] = 0, 30
     apply_effect(world, state, charge_effect(FIRST, TOWER, 10**6))
     assert (drone["power"], tower["power"]) == (30, 0)  # the tower's all
@@ -762,8 +743,8 @@ def test_a_ship_docks_from_further_off(world):
     state["ships"][YOU].update(
         x=x + 4, y=y + 2, z=z, power=0
     )  # beyond a worker's reach
-    apply_effect(world, state, charge_effect(YOU, tower_id(YOU), SHIP_CAPACITY))
-    assert state["ships"][YOU]["power"] == TOWER_START_POWER
+    apply_effect(world, state, charge_effect(YOU, tower_id(YOU), ECONOMY.ship_capacity))
+    assert state["ships"][YOU]["power"] == ECONOMY.tower_start_power
 
 
 def test_a_worker_shares_power_with_its_colony(world):
@@ -775,9 +756,9 @@ def test_a_worker_shares_power_with_its_colony(world):
     assert state["buildings"][factory]["power"] == 100 and giver["power"] == 200
     assert giver["task"] == "courier"
     beside(state, "bot-1.1", (giver["x"], giver["y"], giver["z"]), dx=0.5)
-    state["drones"]["bot-1.1"]["power"] = WORKER_CAPACITY - 10
+    state["drones"]["bot-1.1"]["power"] = ECONOMY.worker_capacity - 10
     apply_effect(world, state, share_effect(FIRST, "bot-1.1", 100))
-    assert state["drones"]["bot-1.1"]["power"] == WORKER_CAPACITY  # its room
+    assert state["drones"]["bot-1.1"]["power"] == ECONOMY.worker_capacity  # its room
     assert giver["power"] == 190
     assert unchanged(world, state, share_effect(FIRST, FIRST, 10))  # itself
     assert unchanged(world, state, share_effect(FIRST, "bot-2.tower", 10))
@@ -872,14 +853,16 @@ def test_malformed_effects_change_nothing(world, effect):
 
 
 def test_every_named_strategy_reads():
-    for name, text in STRATEGIES.items():
+    for name, text in PLANS.strategies.items():
         strategy = strategy_of_text(name)
         assert strategy.name == name
         assert " ".join(map(str, strategy.steps)) == text
         assert strategy.steps[-1] == Step("tower")
-    assert DEFAULT_STRATEGY in STRATEGIES
-    assert set(STRATEGY_OF) == {YOU, *COLONIES}
-    assert len(set(STRATEGY_OF.values())) == len(STRATEGY_OF)  # each plays its own
+    assert PLANS.default_strategy in PLANS.strategies
+    assert set(PLANS.strategy_of) == {YOU, *COLONIES}
+    assert len(set(PLANS.strategy_of.values())) == len(
+        PLANS.strategy_of
+    )  # each plays its own
 
 
 def test_a_strategy_may_be_written_out():
@@ -941,7 +924,7 @@ def test_a_colony_works_through_its_steps_in_order(world):
     state["lines"] = sorted([*state["lines"], sorted([solars[0], solars[1]])])
     assert is_step_done(state, OWNER, Step("lines"))
     assert current_step(state, OWNER, GRID) == Step("workers", 3)
-    state["towers"][OWNER]["levels"] = TOWER_GOAL
+    state["towers"][OWNER]["levels"] = ECONOMY.tower_goal
     assert is_step_done(state, OWNER, Step("tower"))
     assert current_step(empty_state(), OWNER, GRID) is None  # no colony
 
@@ -951,14 +934,14 @@ def test_workers_gather_what_the_step_lacks_most(world):
     assert set(wanted_resources(state, OWNER, GRID)) == set(
         RESOURCES
     )  # lacks all of both
-    bank(state, crystal=WORKER_COST[CRYSTAL_SHARDS] - 10)
+    bank(state, crystal=ECONOMY.worker_cost[CRYSTAL_SHARDS] - 10)
     assert wanted_resources(state, OWNER, GRID) == [BLOOM_SHARDS, CRYSTAL_SHARDS]
-    bank(state, crystal=WORKER_COST[CRYSTAL_SHARDS])
+    bank(state, crystal=ECONOMY.worker_cost[CRYSTAL_SHARDS])
     assert wanted_resources(state, OWNER, GRID) == [BLOOM_SHARDS]
     bank(
         state,
-        crystal=WORKER_COST[CRYSTAL_SHARDS],
-        bloom=WORKER_COST[CRYSTAL_SHARDS] + 5,
+        crystal=ECONOMY.worker_cost[CRYSTAL_SHARDS],
+        bloom=ECONOMY.worker_cost[CRYSTAL_SHARDS] + 5,
     )  # covered: the scarcer next
     assert wanted_resources(state, OWNER, GRID) == [CRYSTAL_SHARDS, BLOOM_SHARDS]
     assert wanted_resources(empty_state(), OWNER, GRID) == [CRYSTAL_SHARDS]
@@ -993,7 +976,7 @@ def test_the_tower_builds_raises_orders_and_fits(world):
         segment=level_cost(0)[SEGMENT],
         crystal=100,
         bloom=100,
-        power=TOWER_CAPACITY,
+        power=ECONOMY.tower_capacity,
     )
     bank(state, drill=1)
     beside_tower(state, FIRST)
@@ -1038,7 +1021,7 @@ def test_jobs_hand_out_one_builder_couriers_and_fits(world):
     state = colony(world, drones=3)
     memory = ColonyMemory()
     factory_first = strategy_of_text("factory:1 tower")
-    bank(state, **BUILDINGS[FACTORY].cost)
+    bank(state, **ECONOMY.buildings[FACTORY].cost)
     jobs = assign_jobs(world, state, OWNER, factory_first, memory)
     assert [j.kind for j in jobs.values()] == [ERECT]
     state["drones"]["bot-1.2"]["power"] = 0  # flat: a courier comes
@@ -1053,15 +1036,15 @@ def test_jobs_hand_out_one_builder_couriers_and_fits(world):
 def test_a_tower_keeps_power_for_its_next_worker_or_level(world):
     state = colony(world)
     tower = state["towers"][OWNER]
-    assert tower_reserve(tower) == max(WORKER_POWER, level_power(0))
+    assert tower_reserve(tower) == max(ECONOMY.worker_power, level_power(0))
     tower["power"] = tower_reserve(tower) + 5
     assert spare_power(state, TOWER) == 5
-    assert power_sources(state, OWNER) == []  # under SOURCE_MIN to spare
-    tower["power"] = tower_reserve(tower) + SOURCE_MIN
+    assert power_sources(state, OWNER) == []  # under BOTS.source_min to spare
+    tower["power"] = tower_reserve(tower) + BOTS.source_min
     assert power_sources(state, OWNER) == [TOWER]
     assert power_sources(state, OWNER, exclude=TOWER) == []
-    solar = with_building(world, state, SOLAR, power=SOURCE_MIN)
-    assert spare_power(state, solar) == SOURCE_MIN  # a panel gives its all
+    solar = with_building(world, state, SOLAR, power=BOTS.source_min)
+    assert spare_power(state, solar) == BOTS.source_min  # a panel gives its all
     assert spare_power(state, "bot-1.solar9") == 0
 
 
@@ -1071,7 +1054,9 @@ def test_a_worker_is_low_when_it_could_not_get_back(world):
     beside_tower(state, FIRST)
     here = (drone["x"], drone["y"], drone["z"])
     assert not is_low(state, drone, here)
-    drone["power"] = power_to_get_back(state, here, OWNER) + WORKER_CAPACITY // 5
+    drone["power"] = (
+        power_to_get_back(state, here, OWNER) + ECONOMY.worker_capacity // 5
+    )
     assert not is_low(state, drone, here)
     far = (2.5, 22.5, 2.5)
     assert power_to_get_back(state, far, OWNER) > power_to_get_back(state, here, OWNER)
@@ -1144,40 +1129,48 @@ def test_the_rock_row_is_solid(world):
 def test_a_worker_needs_a_hole_its_size(world):
     state = carved_state(world, [(4, 4, ROCK_Z)])
     assert is_free(
-        world, state, standing_centre((4, 4, ROCK_Z), DRONE_RADIUS), DRONE_RADIUS, 24
+        world,
+        state,
+        standing_centre((4, 4, ROCK_Z), MOTION.drone_radius),
+        MOTION.drone_radius,
+        24,
     )
     narrow = empty_state()
     piece = next(iter(cells_of_cube((4, 4, ROCK_Z))))  # one piece out: too small
     narrow["cells"][cell_key(piece)] = "gone"
-    assert not is_free(world, narrow, centre_of(piece), DRONE_RADIUS, 24)
+    assert not is_free(world, narrow, centre_of(piece), MOTION.drone_radius, 24)
     assert is_free(world, narrow, centre_of(piece), 0.05, 24)  # a speck fits
 
 
 def test_a_worker_over_nothing_falls_straight_down(world):
     state = empty_state()
     high = (5.5, 22.0, 5.5)
-    assert not is_supported(world, state, high, DRONE_RADIUS)
-    fallen = landing(world, state, high, DRONE_RADIUS, 24)
-    assert fallen == (5.5, 22.0 - FALL, 5.5)
-    assert walk(world, state, high, (0.4, 0.0), DRONE_RADIUS, 24) == fallen
-    assert is_walk_legal(world, state, high, fallen, DRONE_RADIUS, 24, DRONE_MOVE)
+    assert not is_supported(world, state, high, MOTION.drone_radius)
+    fallen = landing(world, state, high, MOTION.drone_radius, 24)
+    assert fallen == (5.5, 22.0 - MOTION.fall, 5.5)
+    assert walk(world, state, high, (0.4, 0.0), MOTION.drone_radius, 24) == fallen
+    assert is_walk_legal(
+        world, state, high, fallen, MOTION.drone_radius, 24, RULES.drone_move
+    )
     for sideways in ((5.9, 22.0, 5.5), (5.9, 21.8, 5.5), (5.5, 22.3, 5.5)):
         assert not is_walk_legal(
-            world, state, high, sideways, DRONE_RADIUS, 24, DRONE_MOVE
+            world, state, high, sideways, MOTION.drone_radius, 24, RULES.drone_move
         )
 
 
 def test_a_falling_worker_lands_on_the_land(world):
     state, here = empty_state(), (20.5, 22.0, 20.5)
     for _ in range(100):
-        fallen = landing(world, state, here, DRONE_RADIUS, 24)
+        fallen = landing(world, state, here, MOTION.drone_radius, 24)
         if fallen is None:
             break
         here = fallen
-    assert is_supported(world, state, here, DRONE_RADIUS)
-    assert solid_leaf_at(world, {}, (here[0], here[1] - DRONE_RADIUS - 0.1, here[2]))
+    assert is_supported(world, state, here, MOTION.drone_radius)
+    assert solid_leaf_at(
+        world, {}, (here[0], here[1] - MOTION.drone_radius - 0.1, here[2])
+    )
     land = height_at(world, 41, 41)  # (half units: x 20.5, z 20.5)
-    assert land - 1 <= here[1] - DRONE_RADIUS <= land + 1
+    assert land - 1 <= here[1] - MOTION.drone_radius <= land + 1
 
 
 def test_the_rules_let_workers_walk_but_not_fly(world):
@@ -1195,27 +1188,31 @@ def tunnel(x0: int, x1: int, y: int) -> list:
 
 def walk_on(world, state, here, delta, steps: int):
     for _ in range(steps):
-        there = walk(world, state, here, delta, DRONE_RADIUS, 24)
-        assert is_walk_legal(world, state, here, there, DRONE_RADIUS, 24, DRONE_MOVE)
+        there = walk(world, state, here, delta, MOTION.drone_radius, 24)
+        assert is_walk_legal(
+            world, state, here, there, MOTION.drone_radius, 24, RULES.drone_move
+        )
         here = there
     return here
 
 
 def test_a_worker_walks_a_tunnel_to_its_end(world):
     state = carved_state(world, tunnel(3, 8, 4))
-    start = standing_centre((3, 4, ROCK_Z), DRONE_RADIUS)
+    start = standing_centre((3, 4, ROCK_Z), MOTION.drone_radius)
     end = walk_on(world, state, start, (0.4, 0.0), 30)
     assert 8 < end[0] < 9.5 and math.isclose(end[1], start[1], abs_tol=0.6)
-    assert walk(world, state, end, (0.4, 0.0), DRONE_RADIUS, 24) == end  # the wall
+    assert (
+        walk(world, state, end, (0.4, 0.0), MOTION.drone_radius, 24) == end
+    )  # the wall
 
 
 def test_a_worker_climbs_a_slab_but_not_two(world):
     step = carved_state(
         world, [(3, 4, ROCK_Z), (3, 5, ROCK_Z), (4, 5, ROCK_Z), (5, 5, ROCK_Z)]
     )
-    start = standing_centre((3, 4, ROCK_Z), DRONE_RADIUS)
+    start = standing_centre((3, 4, ROCK_Z), MOTION.drone_radius)
     up = walk_on(world, step, start, (0.4, 0.0), 10)
-    assert up[0] > 4 and up[1] > start[1] + CLIMB / 2
+    assert up[0] > 4 and up[1] > start[1] + MOTION.climb / 2
     wall = carved_state(
         world,
         [
@@ -1227,19 +1224,23 @@ def test_a_worker_climbs_a_slab_but_not_two(world):
         ],
     )
     stuck = walk_on(world, wall, start, (0.4, 0.0), 10)
-    assert stuck[0] < 4.2 and stuck[1] < start[1] + CLIMB / 2
+    assert stuck[0] < 4.2 and stuck[1] < start[1] + MOTION.climb / 2
 
 
 def test_a_worker_steps_off_an_edge_and_falls(world):
     state = carved_state(world, tunnel(3, 6, 5) + [(6, 4, ROCK_Z), (7, 4, ROCK_Z)])
-    start = standing_centre((3, 5, ROCK_Z), DRONE_RADIUS)
+    start = standing_centre((3, 5, ROCK_Z), MOTION.drone_radius)
     here = start
     for _ in range(30):
-        there = walk(world, state, here, (0.4, 0.0), DRONE_RADIUS, 24)
-        assert is_walk_legal(world, state, here, there, DRONE_RADIUS, 24, DRONE_MOVE)
+        there = walk(world, state, here, (0.4, 0.0), MOTION.drone_radius, 24)
+        assert is_walk_legal(
+            world, state, here, there, MOTION.drone_radius, 24, RULES.drone_move
+        )
         here = there
-    assert here[0] > 6 and here[1] < start[1] - CLIMB / 2  # down in the lower tunnel
-    assert is_supported(world, state, here, DRONE_RADIUS)
+    assert (
+        here[0] > 6 and here[1] < start[1] - MOTION.climb / 2
+    )  # down in the lower tunnel
+    assert is_supported(world, state, here, MOTION.drone_radius)
 
 
 # endregion
@@ -1258,9 +1259,11 @@ def is_path_walkable(path) -> bool:
 def test_a_plan_digs_stairs_down_through_rock(world):
     state = carved_state(world, [(2, 7, ROCK_Z)])
     goal = (10.5, 3.5, ROCK_Z + 0.5)
-    path = plan_path(world, state, Survey(), (2, 7, ROCK_Z), goal, DRONE_RADIUS)
+    path = plan_path(world, state, Survey(), (2, 7, ROCK_Z), goal, MOTION.drone_radius)
     assert path[0] == (2, 7, ROCK_Z) and is_path_walkable(path)
-    assert math.dist(standing_centre(path[-1], DRONE_RADIUS), goal) <= ARRIVED
+    assert (
+        math.dist(standing_centre(path[-1], MOTION.drone_radius), goal) <= PATHS.arrived
+    )
     drops = [a[1] - b[1] for a, b in zip(path, path[1:])]
     assert all(d in (0, 1) for d in drops)  # stairs, a slab a step: no shafts in rock
 
@@ -1269,7 +1272,7 @@ def test_a_plan_keeps_to_a_tunnel_already_dug(world):
     open_way = tunnel(2, 10, 4)
     state = carved_state(world, open_way)
     path = plan_path(
-        world, state, Survey(), (2, 4, ROCK_Z), (10.5, 4.5, 2.5), DRONE_RADIUS
+        world, state, Survey(), (2, 4, ROCK_Z), (10.5, 4.5, 2.5), MOTION.drone_radius
     )
     survey = Survey()
     assert all(look_at(world, state, survey, c) is True for c in path)
@@ -1279,7 +1282,7 @@ def test_a_plan_never_digs_bedrock_or_a_foundation(world):
     state = carved_state(world, [(5, 2, ROCK_Z)])
     survey = Survey()
     path = plan_path(
-        world, state, survey, (5, 2, ROCK_Z), (5.5, -3.0, 2.5), DRONE_RADIUS
+        world, state, survey, (5, 2, ROCK_Z), (5.5, -3.0, 2.5), MOTION.drone_radius
     )
     assert all(c[1] >= 1 and look_at(world, state, survey, c) is not None for c in path)
     colony_state = colony(world)
@@ -1293,10 +1296,14 @@ def test_a_plan_never_digs_bedrock_or_a_foundation(world):
 def test_a_survey_forgets_only_what_changed(world):
     state = empty_state()
     survey = Survey()
-    plan_path(world, state, survey, (2, 7, ROCK_Z), (9.5, 4.5, 2.5), DRONE_RADIUS)
+    plan_path(
+        world, state, survey, (2, 7, ROCK_Z), (9.5, 4.5, 2.5), MOTION.drone_radius
+    )
     known = dict(survey.cubes)
     carve(world, state["cells"], [(6, 5, ROCK_Z)])
-    plan_path(world, state, survey, (2, 7, ROCK_Z), (2.5, 7.5, 2.5), DRONE_RADIUS)
+    plan_path(
+        world, state, survey, (2, 7, ROCK_Z), (2.5, 7.5, 2.5), MOTION.drone_radius
+    )
     assert (6, 5, ROCK_Z) not in survey.cubes or survey.cubes[(6, 5, ROCK_Z)] is True
     kept = [c for c in known if c in survey.cubes]
     assert len(kept) > len(known) // 2  # the rest it still knows
@@ -1305,12 +1312,18 @@ def test_a_survey_forgets_only_what_changed(world):
 
 
 def test_being_at_a_cube_allows_an_uneven_floor():
-    centre = standing_centre((3, 4, 5), DRONE_RADIUS)
-    assert is_at(centre, (3, 4, 5), DRONE_RADIUS)
-    assert is_at((centre[0] + 0.5, centre[1] + 0.9, centre[2]), (3, 4, 5), DRONE_RADIUS)
-    assert not is_at((centre[0] + 0.7, centre[1], centre[2]), (3, 4, 5), DRONE_RADIUS)
-    assert not is_at((centre[0], centre[1] + 1.2, centre[2]), (3, 4, 5), DRONE_RADIUS)
-    assert cube_of(centre, DRONE_RADIUS) == (3, 4, 5)
+    centre = standing_centre((3, 4, 5), MOTION.drone_radius)
+    assert is_at(centre, (3, 4, 5), MOTION.drone_radius)
+    assert is_at(
+        (centre[0] + 0.5, centre[1] + 0.9, centre[2]), (3, 4, 5), MOTION.drone_radius
+    )
+    assert not is_at(
+        (centre[0] + 0.7, centre[1], centre[2]), (3, 4, 5), MOTION.drone_radius
+    )
+    assert not is_at(
+        (centre[0], centre[1] + 1.2, centre[2]), (3, 4, 5), MOTION.drone_radius
+    )
+    assert cube_of(centre, MOTION.drone_radius) == (3, 4, 5)
 
 
 def test_planning_is_quick_enough(world, capsys):
@@ -1319,7 +1332,12 @@ def test_planning_is_quick_enough(world, capsys):
     started = time.perf_counter()
     for _ in range(5):
         plan_path(
-            world, state, Survey(), (2, 7, ROCK_Z), (10.5, 3.5, 2.5), DRONE_RADIUS
+            world,
+            state,
+            Survey(),
+            (2, 7, ROCK_Z),
+            (10.5, 3.5, 2.5),
+            MOTION.drone_radius,
         )
     each = (time.perf_counter() - started) / 5
     with capsys.disabled():
@@ -1335,7 +1353,7 @@ def worker_in(world, cubes, at) -> dict:
     """A colony whose worker stands in a carved cube `at`, with power."""
     state = colony(world)
     carve(world, state["cells"], cubes)
-    x, y, z = standing_centre(at, DRONE_RADIUS)
+    x, y, z = standing_centre(at, MOTION.drone_radius)
     state["drones"][FIRST].update(x=x, y=y, z=z)
     return state
 
@@ -1371,7 +1389,9 @@ def test_a_worker_reaches_ore_through_rock_and_mines_it(world):
     ox, oy, oz = (math.floor(c) for c in centre_of(ore))
     start = (ox - 3, oy, oz)
     state = worker_in(world, [start], start)
-    if not is_free(world, state, position_of(state["drones"][FIRST]), DRONE_RADIUS, 24):
+    if not is_free(
+        world, state, position_of(state["drones"][FIRST]), MOTION.drone_radius, 24
+    ):
         pytest.skip("no room by the ore")
     done = run_worker(world, state, [CRYSTAL_SHARDS], 400)
     assert any(e[0] == "strike" and e[-1] == "mine" for e in done)
@@ -1380,14 +1400,14 @@ def test_a_worker_reaches_ore_through_rock_and_mines_it(world):
 
 def test_a_stuck_worker_goes_wandering_for_a_while():
     memory = ColonyMemory()
-    for _ in range(STUCK_TURNS - 1):
+    for _ in range(BOTS.stuck_turns - 1):
         note_progress(
             memory, FIRST, (1.0, 2.0, 3.0), ["move", FIRST, 1.0, 2.0, 3.1, "roam"]
         )
     assert not is_wandering(memory, FIRST)
     note_progress(memory, FIRST, (1.0, 2.0, 3.0), None)
     assert is_wandering(memory, FIRST)
-    for _ in range(WANDER_TURNS - 1):
+    for _ in range(BOTS.wander_turns - 1):
         assert is_wandering(memory, FIRST)
     assert not is_wandering(memory, FIRST)
     note_progress(memory, FIRST, (1.0, 2.0, 3.0), ["strike", FIRST, "T0:1,2,3", "dig"])
@@ -1404,7 +1424,7 @@ def test_a_slide_climbs_once_so_every_step_is_legal(world):
     state = empty_state()
     for _ in range(3000):
         here = (rng.uniform(1, 31), rng.uniform(6, 16), rng.uniform(1, 31))
-        if not is_free(world, state, here, SHIP_RADIUS, 24):
+        if not is_free(world, state, here, MOTION.ship_radius, 24):
             continue
         angle = rng.uniform(0, 2 * math.pi)
         pitch = rng.uniform(-1, 1)
@@ -1416,9 +1436,9 @@ def test_a_slide_climbs_once_so_every_step_is_legal(world):
                 math.sin(angle) * math.cos(pitch),
             )
         )
-        there = slide(world, state, here, delta, SHIP_RADIUS, 24)
-        assert math.dist(here, there) <= 0.4 + STEP_UP + 1e-6
-        assert math.dist(here, there) <= SHIP_MOVE + 1e-6
+        there = slide(world, state, here, delta, MOTION.ship_radius, 24)
+        assert math.dist(here, there) <= 0.4 + MOTION.step_up + 1e-6
+        assert math.dist(here, there) <= RULES.ship_move + 1e-6
 
 
 # ===================================================================
@@ -1448,13 +1468,13 @@ def test_a_build_names_the_tower_and_the_new_drone():
 
 def test_the_rules_version_and_strategy_name_their_own_store(tmp_path):
     recipe = Recipe(OWNER, SMALL, False)
-    assert recipe.rules == RULES_VERSION and recipe.strategy == DEFAULT_STRATEGY
+    assert recipe.rules == RULES_VERSION and recipe.strategy == PLANS.default_strategy
     older = Recipe(OWNER, SMALL, False, rules=RULES_VERSION - 1)
     other = Recipe(OWNER, SMALL, False, strategy="drills")
     assert len({store_of(tmp_path, r) for r in (recipe, older, other)}) == 3
     data = {"name": OWNER, "spec": vars(SMALL), "flies_ship": False}
     assert recipe_of_json(data).rules == 1  # written before rules had versions
-    assert recipe_of_json(data).strategy == DEFAULT_STRATEGY
+    assert recipe_of_json(data).strategy == PLANS.default_strategy
     open_store(tmp_path / "old", older)
     with pytest.raises(StoreError):
         open_store(tmp_path / "old", recipe)
@@ -1470,18 +1490,21 @@ def test_frames_show_power_buildings_lines_and_each_plan(world):
     state["lines"] = [sorted([TOWER, solar])]
     frame = entity_frame(peer, (0, ""), False)
     own = frame["colonies"][OWNER]
-    assert own["strategy"] == STRATEGY_OF[OWNER] and own["step"]
+    assert own["strategy"] == PLANS.strategy_of[OWNER] and own["step"]
     assert frame["colonies"][YOU]["strategy"] == ""  # only its own plan
-    assert 0 <= own["next_worker"] <= WORKER_EVERY
-    assert frame["goods"] == list(GOODS) and frame["carry"] == CARRY
+    assert 0 <= own["next_worker"] <= ECONOMY.worker_every
+    assert frame["goods"] == list(GOODS) and frame["carry"] == BOTS.carry
     for drone in frame["drones"]:
         assert len(drone) == 10 and len(drone[5]) == len(RESOURCES)
         assert 0 <= drone[7] <= drone[8]
     for tower in frame["towers"]:
         assert len(tower[5]) == len(GOODS) and len(tower[6]) == 3
-        assert 0 <= tower[7] <= tower[8] == TOWER_CAPACITY
+        assert 0 <= tower[7] <= tower[8] == ECONOMY.tower_capacity
     row = next(b for b in frame["buildings"] if b[0] == solar)
-    assert row[1:3] == [SOLAR, OWNER] and row[6:8] == [7, BUILDINGS[SOLAR].capacity]
+    assert row[1:3] == [SOLAR, OWNER] and row[6:8] == [
+        7,
+        ECONOMY.buildings[SOLAR].capacity,
+    ]
     assert len(frame["lines"]) == 1 and frame["lines"][0][-1] == OWNER
 
 
@@ -1505,7 +1528,7 @@ def check_power(state: dict) -> None:
         holder = holder_of(state, name)
         assert 0 <= holder.thing["power"] <= holder.capacity, name
     for owner, tower in state["towers"].items():
-        assert 0 <= tower["power"] <= TOWER_CAPACITY, owner
+        assert 0 <= tower["power"] <= ECONOMY.tower_capacity, owner
         assert all(tower[g] >= 0 for g in GOODS), owner
 
 

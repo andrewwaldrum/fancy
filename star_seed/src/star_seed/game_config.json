@@ -1,0 +1,195 @@
+{
+  "_about": "star_seed's numbers. Sections marked shared change the game itself (the world made from a seed, and the rules every peer replays): every peer must use the same, and they're part of each peer's recipe, so a game under other shared numbers keeps its own store. The rest are each peer's own (its workers' brains, its controls, its timings). A custom config (--config FILE) need only hold what it changes: objects merge key by key onto these.",
+
+  "world": {
+    "_about": "shared: how a world is made from its seed.",
+    "width": 64,
+    "height": 32,
+    "depth": 64,
+    "sea_level": 9,
+    "terrain": {
+      "continent_scale": 40.0,
+      "hills_scale": 14.0,
+      "ridges_scale": 18.0,
+      "base": 4.0,
+      "continent": 9.0,
+      "hills": 5.0,
+      "ridges": 17.0,
+      "mountains_from": 0.45,
+      "mountain_sharpness": 3.5,
+      "below_top": 2.0
+    },
+    "soil_depth": 2.0,
+    "worms_per_chunk": 2,
+    "worm_steps": 36,
+    "worm_radius": [1.1, 1.2],
+    "worm_turn": 0.9,
+    "worm_pitch": 0.6,
+    "crystals_per_chunk": 7,
+    "crystal_radius": [0.9, 1.1],
+    "crystal_depth_bias": 0.7,
+    "spires_per_chunk": 2,
+    "spire_skip": 0.35,
+    "spire_height": [5, 9],
+    "bloom_depth": 1.0,
+    "bloom_patch": 0.55,
+    "bloom_scale": 5.0,
+    "erosion_passes": 4,
+    "fill_above": 5,
+    "wear_below": 7,
+    "settle_passes": 2,
+    "settle_band": [-2, 2]
+  },
+
+  "breaking": {
+    "_about": "shared: the level struck pieces come away at (crystal at the finest, 2).",
+    "rock_level": 0,
+    "bloom_level": 1
+  },
+
+  "motion": {
+    "_about": "shared: bodies' sizes, and how workers walk.",
+    "drone_radius": 0.42,
+    "ship_radius": 0.45,
+    "step_up": 0.4,
+    "climb": 1.0,
+    "fall": 0.5,
+    "support": 0.046875,
+    "probe_margin": 0.05
+  },
+
+  "economy": {
+    "_about": "shared: goods, power, buildings, parts, workers and towers.",
+    "move_power": 1,
+    "strike_power": 1,
+    "fly_power": 1,
+    "blast_power": 40,
+    "worker_capacity": 600,
+    "worker_trickle": 1,
+    "battery_capacity": 600,
+    "ship_capacity": 1500,
+    "ship_generation": 2,
+    "tower_capacity": 1000,
+    "tower_generation": 10,
+    "tower_start_power": 500,
+    "line_cost": {"crystal": 4},
+    "line_power": 10,
+    "line_reach": 10.0,
+    "line_rate": 12,
+    "buildings": {
+      "solar": {"cost": {"cell": 1, "crystal": 6}, "power": 30, "capacity": 120, "generation": 8},
+      "factory": {"cost": {"crystal": 40, "bloom": 20}, "power": 60, "capacity": 240, "generation": 0}
+    },
+    "part_recipes": {
+      "segment": {"cost": {"crystal": 12, "bloom": 6}, "pulses": 4},
+      "cell": {"cost": {"crystal": 8, "bloom": 4}, "pulses": 3},
+      "battery": {"cost": {"crystal": 16, "bloom": 4}, "pulses": 5},
+      "drill": {"cost": {"crystal": 20, "bloom": 6}, "pulses": 5}
+    },
+    "factory_power": 4,
+    "worker_cost": {"crystal": 30, "bloom": 10},
+    "worker_power": 200,
+    "worker_every": 25,
+    "max_workers": 8,
+    "drill_yield": 2,
+    "tower_goal": 12,
+    "level_segments": [1, 3],
+    "level_crystal": [10, 4],
+    "level_power": [40, 10]
+  },
+
+  "rules": {
+    "_about": "shared: reaches, steps and blasts the rules allow.",
+    "reach": 2.5,
+    "build_reach": 2.5,
+    "ship_reach": 5.0,
+    "drone_move": 1.2,
+    "ship_move": 1.0,
+    "blast_radius": 2.6,
+    "blast_reach": 24.0,
+    "blast_yield": 50,
+    "blasts_kept": 8,
+    "ceiling": 12,
+    "cube_radius": 0.45,
+    "build_spots": [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]]
+  },
+
+  "bots": {
+    "_about": "each peer's: how its workers decide.",
+    "sight": 12.0,
+    "carry": 24,
+    "drone_speed": 0.4,
+    "along": 0.25,
+    "min_step": 0.02,
+    "stuck_turns": 40,
+    "stuck_span": 1.0,
+    "wander_turns": 30,
+    "turn_chance": 0.08,
+    "low_power": 0.2,
+    "courier_loaded": 0.6,
+    "courier_keeps": 0.25,
+    "flat": 10,
+    "source_min": 20,
+    "build_ring": [2, 6],
+    "get_back": 4,
+    "beside": 1.3,
+    "reach_margin": 0.2,
+    "roam_ahead": 4.0,
+    "start_search": 8,
+    "job_spare_moves": 4,
+    "factory_short_pulses": 3
+  },
+
+  "paths": {
+    "_about": "each peer's: how its workers plan where to walk and dig.",
+    "samples": [[0.5, 0.15, 0.5], [0.5, 0.5, 0.5], [0.5, 0.85, 0.5], [0.15, 0.5, 0.5], [0.85, 0.5, 0.5], [0.5, 0.5, 0.15], [0.5, 0.5, 0.85]],
+    "dig_cost": 4.0,
+    "climb_cost": 1.5,
+    "fall_cost": 0.25,
+    "most_fall": 8,
+    "plan_budget": 800,
+    "greed": 1.5,
+    "arrived": 1.5,
+    "give_up_turns": 4,
+    "goal_slack": 2.0,
+    "at_across": 0.55,
+    "at_up": 1.05
+  },
+
+  "plans": {
+    "_about": "each peer's: the build orders, and who plays which.",
+    "default_strategy": "grid",
+    "strategies": {
+      "grid": "workers:2 factory:1 solar:2 lines workers:3 solar:4 lines tower",
+      "couriers": "workers:3 factory:1 solar:3 workers:4 addon:battery solar:5 tower",
+      "drills": "workers:2 factory:1 solar:1 lines addon:drill solar:3 lines tower",
+      "swarm": "workers:5 factory:1 solar:3 lines workers:6 tower"
+    },
+    "strategy_of": {"you": "grid", "bot-1": "couriers", "bot-2": "drills"}
+  },
+
+  "controls": {
+    "_about": "each peer's: your ship.",
+    "ship_speed": 0.55,
+    "climb_speed": 0.4,
+    "blast_dive": 0.45,
+    "ray_step": 0.1,
+    "ray_length": 24.0,
+    "ship_altitude": 6
+  },
+
+  "runtime": {
+    "_about": "each peer's: timings, sync and storage.",
+    "ticks_per_second": 10,
+    "drone_step_every": 2,
+    "sync_seconds": 0.5,
+    "sync_every": 5,
+    "batch_limit": 2000,
+    "certify_every": 40,
+    "keyframe_every": 400,
+    "checkpoint_every": 256,
+    "marks_kept": 4,
+    "first_port": 8090,
+    "report_every": 100
+  }
+}

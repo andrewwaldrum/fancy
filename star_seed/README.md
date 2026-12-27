@@ -23,8 +23,21 @@ scripts/star_seed play                 # three peer processes; open http://127.0
 scripts/star_seed play --seed 3        # another world
 scripts/star_seed headless --ticks 600 # the same peers in one process, no view
 scripts/star_seed replay runs/*        # each stored world's final state
+scripts/star_seed play --config mine.json  # your own numbers (any action)
 pytest tests                           # (conftest finds fancy_types beside it)
 ```
+
+The game's numbers are in [`game_config.json`](src/star_seed/game_config.json):
+the world's shape, how pieces break, bodies' sizes, the economy, the
+rules' reaches, the workers' brains and paths, the strategies, your
+ship's controls and the timings. `--config FILE` merges a file onto it
+that need only hold what it changes, say `{"paths": {"plan_budget":
+400}}`; a key the defaults don't have is an error, so a typo can't
+change nothing silently. The world, breaking, motion, economy and rules
+sections are **shared**: every peer must use the same, so their digest
+is part of each peer's recipe, and a game under other shared numbers
+keeps its own store (and `replay` needs the same `--config`). The rest
+are each peer's own. `play` hands its config to its peers.
 
 You start as an **observer**: a free camera with no fog, so the whole
 world shows, and status tags show from far off. **Click** your pane for
@@ -147,8 +160,9 @@ the ground hides show as glowing ghosts.
   level from segments, crystal and power. Anything illegal changes
   nothing. Your ship has no colony; its blasts gather both resources,
   and `dock` deposits and charges. The rules have a version
-  (`RULES_VERSION`), which is part of each peer's recipe, so a log made
-  under older rules keeps its own store.
+  (`RULES_VERSION`), which is part of each peer's recipe with the shared
+  config's digest, so a log made under older rules, or other numbers,
+  keeps its own store.
 - **Strategies** (`plans.py`). A strategy is a build order in text, such
   as `workers:2 factory:1 solar:2 lines workers:3 solar:4 lines tower`.
   The step kinds are `workers:N`, `factory:N`, `solar:N`, `lines` (join

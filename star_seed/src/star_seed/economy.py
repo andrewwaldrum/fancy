@@ -23,7 +23,7 @@ power on the level.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from .config import ECONOMY
 
 # region goods
 
@@ -79,30 +79,6 @@ def cargo_of(carrier: dict) -> int:
 # region power
 
 Power = int
-MOVE_POWER: Power = 1
-STRIKE_POWER: Power = 1
-FLY_POWER: Power = 1
-BLAST_POWER: Power = 40
-
-WORKER_CAPACITY: Power = 600
-WORKER_TRICKLE: Power = 1
-"""What a worker's own small cell gives it a pulse: enough to crawl home."""
-BATTERY_CAPACITY: Power = 600
-"""What a battery adds to a worker's capacity."""
-SHIP_CAPACITY: Power = 1500
-SHIP_GENERATION: Power = 2
-TOWER_CAPACITY: Power = 1000
-TOWER_GENERATION: Power = 10
-"""About what two busy workers spend."""
-TOWER_START_POWER: Power = 500
-
-LINE_COST: Cost = {CRYSTAL_SHARDS: 4}
-LINE_POWER: Power = 10
-"""What a worker spends stringing a line."""
-LINE_REACH = 10.0
-"""The longest line, between the middles of what it joins."""
-LINE_RATE: Power = 12
-"""The most power a line moves in a pulse."""
 
 
 def add_power(holder: dict, amount: Power, capacity: Power) -> Power:
@@ -113,7 +89,9 @@ def add_power(holder: dict, amount: Power, capacity: Power) -> Power:
 
 
 def worker_capacity(drone: dict) -> Power:
-    return WORKER_CAPACITY + (BATTERY_CAPACITY if BATTERY in drone["addons"] else 0)
+    return ECONOMY.worker_capacity + (
+        ECONOMY.battery_capacity if BATTERY in drone["addons"] else 0
+    )
 
 
 def even_out(a: dict, cap_a: Power, b: dict, cap_b: Power, rate: Power) -> Power:
@@ -138,69 +116,24 @@ SOLAR: BuildingKind = "solar"
 FACTORY: BuildingKind = "factory"
 
 
-@dataclass(frozen=True)
-class BuildingSpec:
-    """What a kind of building costs, holds, and makes.
-
-    Attributes:
-        cost: Goods from its colony's bank.
-        power: Power its builder spends.
-        capacity: The most power it holds.
-        generation: Power it makes each pulse.
-    """
-
-    cost: Cost
-    power: Power
-    capacity: Power
-    generation: Power
-
-
-BUILDINGS: dict[BuildingKind, BuildingSpec] = {
-    SOLAR: BuildingSpec({CELL: 1, CRYSTAL_SHARDS: 6}, 30, 120, 8),
-    FACTORY: BuildingSpec({CRYSTAL_SHARDS: 40, BLOOM_SHARDS: 20}, 60, 240, 0),
-}
-
-
-@dataclass(frozen=True)
-class PartRecipe:
-    """What a factory takes to make a part: goods, then `pulses` of work
-    at FACTORY_POWER a pulse."""
-
-    cost: Cost
-    pulses: int
-
-
-PART_RECIPES: dict[Good, PartRecipe] = {
-    SEGMENT: PartRecipe({CRYSTAL_SHARDS: 12, BLOOM_SHARDS: 6}, 4),
-    CELL: PartRecipe({CRYSTAL_SHARDS: 8, BLOOM_SHARDS: 4}, 3),
-    BATTERY: PartRecipe({CRYSTAL_SHARDS: 16, BLOOM_SHARDS: 4}, 5),
-    DRILL: PartRecipe({CRYSTAL_SHARDS: 20, BLOOM_SHARDS: 6}, 5),
-}
-FACTORY_POWER: Power = 4
-"""What a factory spends on each pulse of work."""
-
 # endregion
 # region workers and towers
-
-WORKER_COST: Cost = {CRYSTAL_SHARDS: 30, BLOOM_SHARDS: 10}
-WORKER_POWER: Power = 200
-"""What a tower gives a new worker, from its own power."""
-WORKER_EVERY = 25
-"""Pulses (seconds) between a tower's workers."""
-MAX_WORKERS = 8
-DRILL_YIELD = 2
-"""Shards a drilled piece gathers."""
-TOWER_GOAL = 12
 
 
 def level_cost(levels: int) -> Cost:
     """The goods the next level takes, on a tower `levels` high."""
-    return {SEGMENT: 1 + levels // 3, CRYSTAL_SHARDS: 10 + 4 * levels}
+    first_segments, every = ECONOMY.level_segments
+    first_crystal, more_crystal = ECONOMY.level_crystal
+    return {
+        SEGMENT: first_segments + levels // every,
+        CRYSTAL_SHARDS: first_crystal + more_crystal * levels,
+    }
 
 
 def level_power(levels: int) -> Power:
     """The power the next level takes, from the tower."""
-    return 40 + 10 * levels
+    first, more = ECONOMY.level_power
+    return first + more * levels
 
 
 def expand_parts(cost: Cost) -> Cost:
@@ -208,7 +141,7 @@ def expand_parts(cost: Cost) -> Cost:
     resources a colony must gather for it."""
     resources: Cost = {}
     for good, count in cost.items():
-        recipe = PART_RECIPES.get(good)
+        recipe = ECONOMY.part_recipes.get(good)
         for r, n in (recipe.cost.items() if recipe else [(good, 1)]):
             resources[r] = resources.get(r, 0) + n * count
     return resources

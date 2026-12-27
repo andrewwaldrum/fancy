@@ -22,14 +22,10 @@ from .net import (
 )
 from .peer import Peer, PeerName, make_peer, start_peer, step_peer
 from .world import World, WorldSpec, generate_world
+from .config import PLANS, RUNTIME
 
 YOU: PeerName = "you"
 COLONIES: tuple[PeerName, ...] = ("bot-1", "bot-2")
-STRATEGY_OF: dict[PeerName, str] = {YOU: "grid", "bot-1": "couriers", "bot-2": "drills"}
-"""Each peer's strategy (plans.py): three ways to the same tower."""
-SYNC_EVERY = 5
-"""Ticks between syncs (at 10 ticks a second: twice a second)."""
-TICKS_PER_SECOND = 10
 
 
 @dataclass
@@ -53,7 +49,7 @@ def start_session(spec: WorldSpec) -> Session:
     """A new world: a colony for each peer, and your ship."""
     world = generate_world(spec)
     peers = {
-        name: make_peer(name, world, name == YOU, strategy=STRATEGY_OF[name])
+        name: make_peer(name, world, name == YOU, strategy=PLANS.strategy_of[name])
         for name in (YOU, *COLONIES)
     }
     for peer in peers.values():
@@ -90,7 +86,7 @@ def sync_session(session: Session) -> None:
 def step_session(session: Session) -> None:
     for peer in session.peers.values():
         step_peer(peer)
-    if session.peers[YOU].tick % SYNC_EVERY == 0:
+    if session.peers[YOU].tick % RUNTIME.sync_every == 0:
         sync_session(session)
 
 

@@ -11,9 +11,8 @@ import pytest
 from fancy_types.change import Change
 from fancy_types.squash import Keyframe
 from star_seed.effects import found_effect
-from star_seed.ledger import MARKS_KEPT, Ledger
+from star_seed.ledger import Ledger
 from star_seed.net import (
-    KEYFRAME_EVERY,
     Remote,
     batch_since,
     diverged_from,
@@ -42,6 +41,7 @@ from star_seed.store import (
     replay_stores,
 )
 from star_seed.world import WorldSpec
+from star_seed.config import RUNTIME
 
 SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
 
@@ -106,9 +106,11 @@ def test_a_mark_is_the_state_there():
 
 def test_only_the_latest_marks_are_kept():
     ledger = played_ledger()
-    for clock in range(40, 40 * (MARKS_KEPT + 3), 40):
+    for clock in range(40, 40 * (RUNTIME.marks_kept + 3), 40):
         ledger.mark_keyframe(clock)
-    assert sorted(ledger.marks) == list(range(40, 40 * (MARKS_KEPT + 3), 40))[-4:]
+    assert (
+        sorted(ledger.marks) == list(range(40, 40 * (RUNTIME.marks_kept + 3), 40))[-4:]
+    )
 
 
 def test_rebasing_to_a_mark_keeps_the_state_and_forgets_before_it():
@@ -220,7 +222,7 @@ def test_nothing_is_forgotten_until_every_peer_marks_the_same():
 def test_every_peer_forgets_and_still_agrees(played):
     session, everything = played
     ledgers = [p.ledger for p in session.peers.values()]
-    assert all(ledger.base_clock >= KEYFRAME_EVERY for ledger in ledgers)
+    assert all(ledger.base_clock >= RUNTIME.keyframe_every for ledger in ledgers)
     assert len({ledger.base_clock for ledger in ledgers}) == 1
     assert len({ledger.digest() for ledger in ledgers}) == 1
     assert all(ledger.state == ledger.log.value for ledger in ledgers)
@@ -312,7 +314,7 @@ def test_a_store_without_a_keyframe_loads_as_before(tmp_path):
 def test_rebasing_is_quick(played):
     session, _ = played
     ledger = session.peers[YOU].ledger
-    clock = ledger.latest_clock() // KEYFRAME_EVERY * KEYFRAME_EVERY
+    clock = ledger.latest_clock() // RUNTIME.keyframe_every * RUNTIME.keyframe_every
     start = time.perf_counter()
     ledger.mark_keyframe(clock)
     ledger.rebase_to_mark(clock)

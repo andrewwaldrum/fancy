@@ -44,6 +44,7 @@ from .honeycomb import (
     root_of,
 )
 from .noise import fractal_noise_2d, hash_ints, hash_unit, ridged_noise_2d
+from .config import WORLD
 
 Material = int
 AIR: Material = 0
@@ -70,23 +71,6 @@ CHUNK = 16
 BUCKET = 8
 """The side of the boxes ore is indexed by, for drones to find it."""
 
-SOIL_DEPTH = 2.0
-WORMS_PER_CHUNK = 2
-WORM_STEPS = 36
-CRYSTALS_PER_CHUNK = 7
-SPIRES_PER_CHUNK = 2
-BLOOM_DEPTH = 1.0
-"""How far down from the land's top bloom grows."""
-BLOOM_PATCH = 0.55
-"""Bloom grows where its patch noise is above this (about one column
-in six)."""
-BLOOM_SCALE = 5.0
-"""The size of bloom patches, in cubes."""
-EROSION_PASSES = 4
-FILL_ABOVE = 5
-"""A height with at least this many of its 8 neighbours above it rises."""
-WEAR_BELOW = 7
-"""A height with at least this many of its 8 neighbours below it falls."""
 HEIGHT_NEIGHBOURS: tuple[tuple[int, int], ...] = (
     (1, 1),
     (1, -1),
@@ -99,9 +83,6 @@ HEIGHT_NEIGHBOURS: tuple[tuple[int, int], ...] = (
 )
 """On the half-unit grid: the columns around a cell's column (the
 pyramids' columns are at even points, the tetrahedra's at odd ones)."""
-SETTLE_PASSES = 2
-SETTLE_BAND = (-2, 2)
-"""The heights, about the land's top, that settling looks at."""
 SETTLED: frozenset[Material] = frozenset({STONE, SOIL, BLOOM})
 """What settling may drop: not bedrock, spires, or ore."""
 
@@ -111,10 +92,10 @@ class WorldSpec:
     """Everything the world is made from: the same spec, the same world."""
 
     seed: int
-    width: int = 64
-    height: int = 32
-    depth: int = 64
-    sea_level: int = 9
+    width: int = field(default_factory=lambda: WORLD.width)
+    height: int = field(default_factory=lambda: WORLD.height)
+    depth: int = field(default_factory=lambda: WORLD.depth)
+    sea_level: int = field(default_factory=lambda: WORLD.sea_level)
 
 
 Chunk = tuple[int, int]
@@ -155,12 +136,23 @@ class World:
 def terrain_height(seed: int, x: float, z: float, top: int) -> float:
     """The land's height at (x, z): hills everywhere, ridged mountains
     where the continental noise is high."""
-    continent = fractal_noise_2d(seed, x / 40, z / 40, 3)
-    hills = fractal_noise_2d(seed + 10, x / 14, z / 14, 4)
-    mountainous = min(1.0, max(0.0, (continent - 0.45) * 3.5))
-    ridges = ridged_noise_2d(seed + 20, x / 18, z / 18, 4)
-    height = 4 + continent * 9 + hills * 5 + mountainous * ridges * 17
-    return min(height, top - 2)
+    shape = WORLD.terrain
+    continent = fractal_noise_2d(
+        seed, x / shape.continent_scale, z / shape.continent_scale, 3
+    )
+    hills = fractal_noise_2d(seed + 10, x / shape.hills_scale, z / shape.hills_scale, 4)
+    rise = (continent - shape.mountains_from) * shape.mountain_sharpness
+    mountainous = min(1.0, max(0.0, rise))
+    ridges = ridged_noise_2d(
+        seed + 20, x / shape.ridges_scale, z / shape.ridges_scale, 4
+    )
+    height = (
+        shape.base
+        + continent * shape.continent
+        + hills * shape.hills
+        + mountainous * ridges * shape.ridges
+    )
+    return min(height, top - shape.below_top)
 
 
 def is_cell_column(x2: int, z2: int) -> bool:
@@ -187,7 +179,7 @@ def level_heights(spec: WorldSpec) -> list[list[int]]:
         ]
         for x2 in range(2 * spec.width + 1)
     ]
-    for _ in range(EROSION_PASSES):
+    for _ in range(WORLD.erosion_passes):
         levels = erode(levels, spec.sea_level)
     width, depth = len(levels), len(levels[0])
     for x2 in range(width):
@@ -218,9 +210,9 @@ def erode(levels: list[list[int]], floor: int) -> list[list[int]]:
                 for dx, dz in HEIGHT_NEIGHBOURS
                 if 0 <= x2 + dx < width and 0 <= z2 + dz < depth
             ]
-            if sum(h > here for h in around) >= FILL_ABOVE:
+            if sum(h > here for h in around) >= WORLD.fill_above:
                 here += 1
-            elif sum(h < here for h in around) >= WEAR_BELOW:
+            elif sum(h < here for h in around) >= WORLD.wear_below:
                 here = max(floor, here - 1)
             row.append(here)
         eroded.append(row)
@@ -267,11 +259,12 @@ def carve_worm(world: World, chunk: Chunk, number: int) -> None:
     z = (chunk[1] + pick(1)) * CHUNK
     y = 2 + pick(2) * (height_at(world, round(2 * x), round(2 * z)) - 3)
     yaw, pitch = pick(3) * 2 * math.pi, (pick(4) - 0.5) * 0.8
-    for step in range(WORM_STEPS):
-        radius = 1.1 + 1.2 * pick(5, step)
+    for step in range(WORLD.worm_steps):
+        radius = WORLD.worm_radius[0] + WORLD.worm_radius[1] * pick(5, step)
         mark_ball(world.carved_cubes, world.carved_points, (x, y, z), radius)
-        yaw += (pick(6, step) - 0.5) * 0.9
-        pitch = max(-0.6, min(0.6, pitch + (pick(7, step) - 0.5) * 0.5))
+        yaw += (pick(6, step) - 0.5) * WORLD.worm_turn
+        steepest = WORLD.worm_pitch
+        pitch = max(-steepest, min(steepest, pitch + (pick(7, step) - 0.5) * 0.5))
         x += math.cos(yaw) * math.cos(pitch)
         z += math.sin(yaw) * math.cos(pitch)
         y = max(1.5, y + math.sin(pitch))
@@ -284,8 +277,8 @@ def grow_crystal(world: World, chunk: Chunk, number: int) -> None:
     x = (chunk[0] + pick(0)) * CHUNK
     z = (chunk[1] + pick(1)) * CHUNK
     ground = height_at(world, round(2 * x), round(2 * z))
-    y = 1.5 + pick(2) ** 0.7 * (ground - 1)
-    radius = 0.9 + 1.1 * pick(3)
+    y = 1.5 + pick(2) ** WORLD.crystal_depth_bias * (ground - 1)
+    radius = WORLD.crystal_radius[0] + WORLD.crystal_radius[1] * pick(3)
     mark_ball(world.crystal_cubes, world.crystal_points, (x, y, z), radius)
 
 
@@ -296,9 +289,10 @@ def raise_spire(world: World, chunk: Chunk, number: int) -> None:
     x = chunk[0] * CHUNK + int(pick(0) * CHUNK)
     z = chunk[1] * CHUNK + int(pick(1) * CHUNK)
     ground = height_at(world, 2 * x + 1, 2 * z + 1)
-    if ground < world.spec.sea_level + 1 or pick(2) < 0.35:
+    if ground < world.spec.sea_level + 1 or pick(2) < WORLD.spire_skip:
         return
-    top = min(world.spec.height, int(ground) + 5 + int(pick(3) * 9))
+    least, more = WORLD.spire_height
+    top = min(world.spec.height, int(ground) + least + int(pick(3) * more))
     for y in range(int(ground), top):
         world.spire_cubes.add((x, y, z))
 
@@ -308,11 +302,11 @@ def generate_world(spec: WorldSpec) -> World:
     world = World(spec)
     world.levels = level_heights(spec)
     for chunk in world.chunks:
-        for n in range(WORMS_PER_CHUNK):
+        for n in range(WORLD.worms_per_chunk):
             carve_worm(world, chunk, n)
-        for n in range(CRYSTALS_PER_CHUNK):
+        for n in range(WORLD.crystals_per_chunk):
             grow_crystal(world, chunk, n)
-        for n in range(SPIRES_PER_CHUNK):
+        for n in range(WORLD.spires_per_chunk):
             raise_spire(world, chunk, n)
     settle_surface(world)
     index_ores(world)
@@ -334,7 +328,9 @@ def bloom_candidates(world: World) -> list[Cell]:
                 if not is_bloom_column(world, cx, cz):
                     continue
                 ground = height_at(world, round(2 * cx), round(2 * cz))
-                for y in range(max(0, int(ground - BLOOM_DEPTH) - 1), int(ground) + 2):
+                for y in range(
+                    max(0, int(ground - WORLD.bloom_depth) - 1), int(ground) + 2
+                ):
                     if kinds == (TET,) or (x + y + z) % 2:
                         cells += [Cell(kind, 0, x, y, z) for kind in kinds]
     return cells
@@ -396,9 +392,9 @@ def is_carved(world: World, cell: Cell) -> bool:
 def land_material(world: World, cell: Cell, ground: float) -> Material:
     """What the land is at a level-0 cell, under ground at `ground`."""
     cx, cy, cz = centre_of(cell)
-    if cy >= ground - BLOOM_DEPTH and is_bloom_column(world, cx, cz):
+    if cy >= ground - WORLD.bloom_depth and is_bloom_column(world, cx, cz):
         return BLOOM
-    return SOIL if cy >= ground - SOIL_DEPTH else STONE
+    return SOIL if cy >= ground - WORLD.soil_depth else STONE
 
 
 def is_bloom_column(world: World, x: float, z: float) -> bool:
@@ -407,8 +403,10 @@ def is_bloom_column(world: World, x: float, z: float) -> bool:
     spec = world.spec
     if height_at(world, round(2 * x), round(2 * z)) < spec.sea_level + 1:
         return False
-    patch = fractal_noise_2d(spec.seed + 30, x / BLOOM_SCALE, z / BLOOM_SCALE, 2)
-    return patch > BLOOM_PATCH
+    patch = fractal_noise_2d(
+        spec.seed + 30, x / WORLD.bloom_scale, z / WORLD.bloom_scale, 2
+    )
+    return patch > WORLD.bloom_patch
 
 
 def base_material(world: World, cell: Cell) -> Material:
@@ -426,8 +424,8 @@ def base_material(world: World, cell: Cell) -> Material:
 
 
 def surface_band(world: World) -> list[Cell]:
-    """The level-0 cells about the land's top (SETTLE_BAND), in the world."""
-    spec, low, high = world.spec, SETTLE_BAND[0], SETTLE_BAND[1]
+    """The level-0 cells about the land's top (WORLD.settle_band), in the world."""
+    spec, low, high = world.spec, WORLD.settle_band[0], WORLD.settle_band[1]
     cells = []
     for x in range(spec.width + 1):
         for z in range(spec.depth + 1):
@@ -450,7 +448,7 @@ def settle_surface(world: World) -> None:
     band = surface_band(world)
     for cell in band:
         base_material(world, cell)
-    for _ in range(SETTLE_PASSES):
+    for _ in range(WORLD.settle_passes):
         changes = {}
         for cell in band:
             material = world.materials[cell]

@@ -20,9 +20,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from .economy import SHIP_CAPACITY
 from .effects import (
-    SHIP_MOVE,
     Effect,
     GameState,
     blast_effect,
@@ -33,16 +31,9 @@ from .effects import (
     tower_id,
 )
 from .fractal import solid_leaf_at
-from .motion import SHIP_RADIUS, Position, position_of, slide
+from .motion import Position, position_of, slide
 from .world import World
-
-SHIP_SPEED = 0.55
-CLIMB_SPEED = 0.4
-BLAST_DIVE = 0.45
-"""How steeply below the nose "ahead" aims (in radians)."""
-RAY_STEP = 0.1
-RAY_LENGTH = 24.0
-assert math.hypot(SHIP_SPEED, CLIMB_SPEED) <= SHIP_MOVE
+from .config import CONTROLS, ECONOMY, MOTION
 
 
 def sign_of(value: Any) -> int:
@@ -60,13 +51,13 @@ def find_ray_hit(
 ) -> Position | None:
     """Where a ray first meets a solid piece, or the sea.
 
-    None if it meets nothing within RAY_LENGTH, or leaves the world.
+    None if it meets nothing within CONTROLS.ray_length, or leaves the world.
     """
     spec = world.spec
     length = math.sqrt(sum(d * d for d in direction)) or 1.0
-    step = tuple(d / length * RAY_STEP for d in direction)
+    step = tuple(d / length * CONTROLS.ray_step for d in direction)
     point = origin
-    for _ in range(int(RAY_LENGTH / RAY_STEP)):
+    for _ in range(int(CONTROLS.ray_length / CONTROLS.ray_step)):
         point = tuple(p + s for p, s in zip(point, step))  # type: ignore[assignment]
         if not (0 <= point[0] < spec.width and 0 <= point[2] < spec.depth):
             return None
@@ -101,14 +92,14 @@ def fly_step(
         return None
     dx, dz = heading_of(yaw)
     across = math.hypot(move, strafe) or 1.0
-    step = SHIP_SPEED / across
+    step = CONTROLS.ship_speed / across
     delta = (
         (dx * move - dz * strafe) * step,
-        climb * CLIMB_SPEED,
+        climb * CONTROLS.climb_speed,
         (dz * move + dx * strafe) * step,
     )
     here = position_of(found)
-    there = slide(world, state, here, delta, SHIP_RADIUS, ship_top(world))
+    there = slide(world, state, here, delta, MOTION.ship_radius, ship_top(world))
     return fly_effect(ship, there, yaw)
 
 
@@ -129,9 +120,9 @@ def ship_effects(
             dx, dz = heading_of(found["yaw"])
             origin = position_of(found)
             direction = (
-                dx * math.cos(BLAST_DIVE),
-                -math.sin(BLAST_DIVE),
-                dz * math.cos(BLAST_DIVE),
+                dx * math.cos(CONTROLS.blast_dive),
+                -math.sin(CONTROLS.blast_dive),
+                dz * math.cos(CONTROLS.blast_dive),
             )
         else:
             origin, direction = tuple(target[:3]), tuple(target[3:6])
@@ -141,6 +132,6 @@ def ship_effects(
     if message.get("dock"):
         effects += [
             deposit_effect(ship),
-            charge_effect(ship, tower_id(ship), SHIP_CAPACITY),
+            charge_effect(ship, tower_id(ship), ECONOMY.ship_capacity),
         ]
     return effects

@@ -5,6 +5,10 @@ python -m star_seed play --seed 3        another world (its own store)
 python -m star_seed peer NAME --port P --peer NAME=URL ...   one peer
 python -m star_seed headless --ticks 600 the peers in one process, no view
 python -m star_seed replay runs/*        each stored world's final state
+
+Each takes --config FILE: settings merged onto game_config.json (see
+config.py). Its shared sections (the world, the rules) must be every
+peer's, so `play` gives its peers its own.
 """
 
 from __future__ import annotations
@@ -16,10 +20,9 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from .effects import TOWER_GOAL, drones_of
+from .effects import drones_of
 from .session import (
     COLONIES,
-    STRATEGY_OF,
     YOU,
     certified_digest,
     start_session,
@@ -27,24 +30,27 @@ from .session import (
 )
 from .store import Recipe, StoreError, replay_stores, store_of, stores_by_world
 from .world import WorldSpec
+from .config import ECONOMY, PLANS, RUNTIME, ConfigError, use_config_file
 
-FIRST_PORT = 8090
 RUNS = Path("runs")
-REPORT_EVERY = 100
 
 
 def recipe_of(seed: int, name: str) -> Recipe:
-    return Recipe(name, WorldSpec(seed), name == YOU, strategy=STRATEGY_OF[name])
+    return Recipe(name, WorldSpec(seed), name == YOU, strategy=PLANS.strategy_of[name])
 
 
-def play(seed: int) -> None:
+def play(seed: int, config: Path | None) -> None:
     """You and two colonies, each its own process, linked over HTTP."""
     names = [YOU, *COLONIES]
-    urls = {n: f"http://127.0.0.1:{FIRST_PORT + i}" for i, n in enumerate(names)}
+    urls = {
+        n: f"http://127.0.0.1:{RUNTIME.first_port + i}" for i, n in enumerate(names)
+    }
     children = []
     for i, name in enumerate(names):
         argv = [sys.executable, "-m", "star_seed", "peer", name]
-        argv += ["--port", str(FIRST_PORT + i), "--seed", str(seed)]
+        argv += ["--port", str(RUNTIME.first_port + i), "--seed", str(seed)]
+        if config is not None:
+            argv += ["--config", str(config.resolve())]
         for other in names:
             if other != name:
                 argv += ["--peer", f"{other}={urls[other]}"]
@@ -79,7 +85,7 @@ def report_line(session) -> str:
     state = session.peers[YOU].ledger.state
     colonies = "  ".join(
         f"{n}: {len(drones_of(state, n))} drones "
-        f"tower {state['towers'].get(n, {}).get('levels', 0)}/{TOWER_GOAL}"
+        f"tower {state['towers'].get(n, {}).get('levels', 0)}/{ECONOMY.tower_goal}"
         for n in COLONIES
     )
     if state["winner"]:
@@ -102,7 +108,7 @@ def run_headless(seed: int, ticks: int) -> None:
     session = start_session(WorldSpec(seed))
     for _ in range(ticks):
         step_session(session)
-        if session.peers[YOU].tick % REPORT_EVERY == 0:
+        if session.peers[YOU].tick % RUNTIME.report_every == 0:
             print(report_line(session), flush=True)
 
 
@@ -136,23 +142,41 @@ def build_parser() -> argparse.ArgumentParser:
     actions = parser.add_subparsers(dest="action", required=True)
     sub = actions.add_parser("play", help="run you and two colonies as processes")
     sub.add_argument("--seed", type=int, default=7)
+    add_config_argument(sub)
     sub = actions.add_parser("peer", help="run one peer")
     sub.add_argument("name")
     sub.add_argument("--port", type=int, required=True)
     sub.add_argument("--seed", type=int, default=7)
     sub.add_argument("--peer", action="append", default=[], help="NAME=URL")
+    add_config_argument(sub)
     sub = actions.add_parser("headless", help="all peers in one process, no view")
     sub.add_argument("--ticks", type=int, default=600)
     sub.add_argument("--seed", type=int, default=7)
+    add_config_argument(sub)
     sub = actions.add_parser("replay", help="a stored game's final state")
     sub.add_argument("stores", nargs="+", type=Path)
+    add_config_argument(sub)
     return parser
+
+
+def add_config_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="a JSON file of settings, merged onto game_config.json",
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    try:
+        use_config_file(args.config)
+    except ConfigError as error:
+        print(f"star_seed: {error}", file=sys.stderr)
+        return 1
     if args.action == "play":
-        play(args.seed)
+        play(args.seed, args.config)
     elif args.action == "peer":
         run_one_peer(args)
     elif args.action == "headless":
