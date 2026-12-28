@@ -21,19 +21,21 @@ Two ways to hold declarations:
                          between replicas. Each domain is its own edit:
                          concurrent edits to different domains both land,
                          and to the same domain, the later one wins.
+
+The rules (names, paths, the line format, configurations and their ids)
+are the Rust core's (`fancy_core::domains`), the reference. The kinds a
+layer registers, how they show, and how values are computed stay Python.
 """
 
 from __future__ import annotations
 
-import json
-import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, replace
-from pathlib import PurePosixPath
 from typing import Any
 
 from fancy_types.change import OrderKey, clock_order
-from fancy_types.hashing import Hash, canonical, object_id
+from fancy_types import _core
+from fancy_types.hashing import Hash, canonical
 from fancy_types.lists import as_list
 from fancy_types.value import Value
 
@@ -86,8 +88,6 @@ def rule_of(kind: Kind) -> KindRule:
 
 JSON = Any
 """A JSON value: a domain's value."""
-
-NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 
 
 class DomainError(ValueError):
@@ -143,66 +143,64 @@ Configuration = tuple[Equation, ...]
 # ===================================================================
 
 
+def as_tuple(domain: Domain) -> tuple:
+    """A domain as the core takes it."""
+    return (domain.name, domain.kind, domain.path, domain.source, domain.value)
+
+
+def rules_table() -> dict[Kind, tuple[bool, bool]]:
+    """The kind rules as the core takes them: {kind: (path, valued)}."""
+    return {kind: (rule.path, rule.valued) for kind, rule in KIND_RULES.items()}
+
+
 def check_path(path: str) -> str:
     """Returns a normalized relative path ("." for the whole tree).
 
     Raises:
         DomainError: If it's absolute or leaves the work tree.
     """
-    pure = PurePosixPath(path)
-    if pure.is_absolute() or ".." in pure.parts:
-        raise DomainError(f"path must be inside the work tree: {path!r}")
-    return pure.as_posix()
+    try:
+        return _core.check_path(path)
+    except ValueError as error:
+        raise DomainError(str(error)) from None
 
 
 def check(domain: Domain) -> Domain:
     """Returns `domain` if it's well formed, with its path normalized.
 
+    A name or kind is a letter or digit, then letters, digits, or `._/-`.
+
     Raises:
         DomainError: If it isn't.
     """
-    if not NAME.match(domain.name):
-        raise DomainError(f"invalid domain name: {domain.name!r}")
-    if not NAME.match(domain.kind):
-        raise DomainError(f"invalid kind: {domain.kind!r}")
-    rule = rule_of(domain.kind)
-    if rule.path and not domain.path:
-        raise DomainError(f"a {domain.kind} domain needs a path")
-    if not rule.path and domain.path and domain.kind in KIND_RULES:
-        raise DomainError(f"a {domain.kind} domain has no path")
-    if not rule.valued and domain.value is not None:
-        raise DomainError(f"a {domain.kind} domain has no value to set")
-    return replace(domain, path=check_path(domain.path)) if domain.path else domain
+    try:
+        return Domain(*_core.check_domain(as_tuple(domain), rules_table()))
+    except (ValueError, TypeError) as error:
+        raise DomainError(str(error)) from None
 
 
 def to_line(domain: Domain) -> str:
-    fields = {k: v for k, v in asdict(domain).items() if v is not None}
-    return canonical(fields).decode()
+    """A declaration as one line: the canonical JSON of its fields."""
+    return _core.domain_line(as_tuple(domain))
 
 
 def parse(text: str, origin: str = "domains") -> list[Domain]:
-    """Reads declarations, one JSON object per line. Blank lines are skipped.
-    `origin` names where they came from, in errors.
+    """Reads declarations, one JSON object per line (lines end at "\n").
+    Blank lines are skipped. `origin` names where they came from, in errors.
 
     Raises:
         DomainError: If a line isn't a valid declaration.
     """
-    found = []
-    for number, line in enumerate(text.splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            fields = json.loads(line)
-            found.append(check(Domain(**fields)))
-        except (ValueError, TypeError) as error:
-            raise DomainError(f"{origin} line {number}: {error}") from None
-    return found
+    try:
+        found = _core.parse_domains(text, origin, rules_table())
+    except ValueError as error:
+        raise DomainError(str(error)) from None
+    return [Domain(*fields) for fields in found]
 
 
 def dump(domains: Iterable[Domain]) -> str:
-    """Writes declarations, sorted by name, one per line."""
-    lines = sorted(to_line(d) for d in domains)
-    return "".join(f"{line}\n" for line in lines)
+    """Writes declarations, sorted, one per line."""
+    return _core.dump_domains([as_tuple(d) for d in domains])
 
 
 def by_name(domains: Iterable[Domain]) -> dict[str, list[Domain]]:
@@ -278,16 +276,12 @@ def configure(
         value_of: A domain's value. Defaults to the declared one; a value
             can also be computed (the vcs hashes a folder's files).
     """
-    equations = []
-    for name, declared in sorted(by_name(domains).items()):
-        values = []
-        for domain in declared:
-            value = value_of(domain)
-            if value not in values:
-                values.append(value)
-        candidates = tuple(values) if len(values) > 1 else ()
-        equations.append(Equation(name, declared[0].kind, values[0], candidates))
-    return tuple(equations)
+    compute = None if value_of is declared_value else lambda t: value_of(Domain(*t))
+    found = _core.configure([as_tuple(d) for d in domains], compute)
+    return tuple(
+        Equation(name, kind, value, tuple(candidates))
+        for name, kind, value, candidates in found
+    )
 
 
 def as_dict(configuration: Configuration) -> dict[str, JSON]:
@@ -299,7 +293,9 @@ def as_dict(configuration: Configuration) -> dict[str, JSON]:
 
 def configuration_id(configuration: Configuration) -> Hash:
     """The configuration's content id: equal equations, equal ids."""
-    return object_id("configuration", canonical(as_dict(configuration)))
+    return _core.configuration_id(
+        [(e.domain, e.kind, e.value, list(e.candidates)) for e in configuration]
+    )
 
 
 def equation_text(equation: Equation) -> str:
@@ -330,12 +326,7 @@ def parse_value(text: str) -> JSON:
     """Reads a value typed on the command line: JSON objects, lists,
     strings, true, false, and null are read as JSON; anything else,
     numbers included (versions like 1.2 aren't numbers), is a string."""
-    if text[:1] in '{["' or text in ("true", "false", "null"):
-        try:
-            return json.loads(text)
-        except ValueError:
-            pass
-    return text
+    return _core.parse_value(text)
 
 
 def lookup(configuration: Configuration) -> Mapping[str, Equation]:

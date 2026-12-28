@@ -4,7 +4,11 @@
 //! float (finite), str, list and tuple, dict with str keys.
 
 mod change;
+mod dependent;
+mod domains;
+mod horizon;
 mod log;
+mod value;
 
 use fancy_core::recipe::{self, Digest, Kind, MAX_DEPTH};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -14,7 +18,7 @@ use serde_json::{Map, Number, Value};
 
 // region: Python values to JSON values
 
-fn json_of(object: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
+pub(crate) fn json_of(object: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
     if object.is_none() {
         return Ok(Value::Null);
     }
@@ -154,11 +158,29 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_DEPTH", MAX_DEPTH)?;
     module.add_class::<change::PyChange>()?;
     module.add_class::<log::PyLog>()?;
+    module.add_class::<value::PyValueLog>()?;
     module.add_function(wrap_pyfunction!(canonical_json, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_of_text, module)?)?;
     module.add_function(wrap_pyfunction!(hash_value, module)?)?;
     module.add_function(wrap_pyfunction!(hash_bytes, module)?)?;
     module.add_function(wrap_pyfunction!(hash_change, module)?)?;
     module.add_function(wrap_pyfunction!(recipe_of, module)?)?;
+    module.add_function(wrap_pyfunction!(log::required_changes, module)?)?;
+    module.add_function(wrap_pyfunction!(dependent::digest_of, module)?)?;
+    module.add_function(wrap_pyfunction!(dependent::components, module)?)?;
+    module.add_function(wrap_pyfunction!(dependent::component_hash, module)?)?;
+    module.add_function(wrap_pyfunction!(dependent::plan, module)?)?;
+    module.add_function(wrap_pyfunction!(domains::check_path, module)?)?;
+    module.add_function(wrap_pyfunction!(domains::check_domain, module)?)?;
+    module.add_function(wrap_pyfunction!(domains::domain_line, module)?)?;
+    module.add_function(wrap_pyfunction!(domains::parse_domains, module)?)?;
+    module.add_function(wrap_pyfunction!(domains::dump_domains, module)?)?;
+    module.add_function(wrap_pyfunction!(domains::configure, module)?)?;
+    module.add_function(wrap_pyfunction!(domains::configuration_id, module)?)?;
+    module.add_function(wrap_pyfunction!(domains::parse_value, module)?)?;
+    module.add_function(wrap_pyfunction!(horizon::horizon_of, module)?)?;
+    module.add_function(wrap_pyfunction!(horizon::snap_to, module)?)?;
+    module.add_function(wrap_pyfunction!(horizon::agreed_clock, module)?)?;
+    module.add_function(wrap_pyfunction!(horizon::diverged_clocks, module)?)?;
     Ok(())
 }

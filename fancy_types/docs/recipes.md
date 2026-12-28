@@ -83,7 +83,8 @@ The body is the bytes as given.
 
 | kind | recipe | body | used by |
 |------|--------|------|---------|
-| `value` | `fj1` | any value (`json_hash`) | dependents, domains, star_seed states and recipes |
+| `value` | `fj1` | any value (`json_hash`); a dependent's digest is the value `{"content": content, "depends": its pinned versions, sorted}`, a cycle's component hash the value of its members' digests, sorted | dependents, star_seed states and recipes |
+| `configuration` | `fb1` | the canonical JSON of a configuration as `{domain: value}`, a conflict as its list of candidates (`configuration_id`) | domains |
 | `blob` | `fb1` | file content (`content_hash`, conflux blobs) | conflux, pedigree |
 | `change` | `fb1` | see below | every log |
 | `instance` | `fb1` | a conflux instance: files to blob ids, as canonical JSON | conflux |

@@ -6,11 +6,14 @@ with a Lamport clock and its replica's name and named by its hash.
 Replicas holding the same changes hold the same value, whatever order the
 changes arrived in. conflux (cit, pedigree) and star_seed are built on it.
 
-It is moving to a Rust core, which is the reference, with Python as a
-binding over it (`docs/design.md`). The core does the recipes digests are
-taken under (`docs/recipes.md`), `Change`, and the log under `Versioned`
-(apply order, the cached state, checkpoints). The rest is still Python.
-The package needs the core built: run `scripts/build_core` first.
+It runs on a Rust core, which is the reference, with Python as a binding
+over it (`docs/design.md`). The core does the recipes digests are taken
+under (`docs/recipes.md`), `Change`, the log under `Versioned` (apply
+order, the cached state, checkpoints), `Value`'s persistent state and
+edits, `required` and `drop_redundant`, horizons, the dependent graph and
+the domain rules. Python keeps the extension points (the functions you
+pass) and the classes over the core. The package needs the core built:
+run `scripts/build_core` first.
 
 ```
 fancy_types/
@@ -23,7 +26,8 @@ fancy_types/
   src/fancy_types/dependent.py    Dependent: a Value pinning what a thing depends on
   src/fancy_types/domains.py      Domain, Domains: named parts and their versions
   src/fancy_types/lists.py        as_list: one value or many, as a list
-  crates/fancy_core/              the Rust core: recipes, Change, the log, the corpus checker
+  crates/fancy_core/              the Rust core: recipes, Change, the log, values, required, horizon,
+                                  dependent graphs, domains, the corpus checker
   crates/fancy_py/                its Python binding, fancy_types._core
   corpus/                         golden cases pinning every recipe, byte for byte
   bench/                          benchmarks; docs/baseline.md has the numbers
@@ -78,6 +82,10 @@ log.rebase(log.keyframe(through=clock))                # forget it: start from t
 
 - `drop_redundant` keeps only the changes the state needs. It makes no new
   change, so each replica drops its own, and it never takes them back.
+  For a `Value` it costs about what the writes did (an overwritten key
+  costs the edits to it in between); for other states, a change that's
+  overwritten is found quickly, and one that never is (a counter's) costs
+  a replay.
 - `combine_with(diff)` writes one change that does the run's work and
   *covers* it (`Change.covers`). Wherever that change arrives, the
   originals are dropped, so the squash spreads by ordinary sync.

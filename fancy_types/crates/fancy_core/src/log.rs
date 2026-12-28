@@ -20,11 +20,11 @@
 //! of the state, and going back to a checkpoint replays about one copy's
 //! worth of steps. Timing changes only when copies are made, never a state.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use crate::change::Change;
-use crate::recipe::Digest;
+use crate::recipe::{Digest, DigestMap, DigestSet};
 
 /// The fewest applied changes between two checkpoints.
 pub const CHECKPOINT_EVERY: usize = 64;
@@ -120,9 +120,9 @@ pub struct Log<R: Rules> {
     initial: R::State,
     base: Option<u64>,
     clock: u64,
-    entries: HashMap<Digest, Entry<R::Key>>,
+    entries: DigestMap<Entry<R::Key>>,
     order: BTreeSet<(R::Key, Digest)>,
-    retired: HashMap<Digest, u64>,
+    retired: DigestMap<u64>,
     undos: usize,
     cache: Cache<R::State>,
 }
@@ -136,9 +136,9 @@ impl<R: Rules> Log<R> {
             initial,
             base: None,
             clock: 0,
-            entries: HashMap::new(),
+            entries: DigestMap::default(),
             order: BTreeSet::new(),
-            retired: HashMap::new(),
+            retired: DigestMap::default(),
             undos: 0,
             cache: Cache::empty(),
         }
@@ -312,7 +312,7 @@ impl<R: Rules> Log<R> {
     /// The digests undos cancel, undos among them. An undo cancels an
     /// earlier change unless a later undo cancels it, so undoing an undo
     /// redoes the change.
-    pub fn undone(&self) -> HashSet<Digest> {
+    pub fn undone(&self) -> DigestSet {
         self.cancelled_among(
             self.order
                 .iter()
@@ -322,12 +322,12 @@ impl<R: Rules> Log<R> {
         )
     }
 
-    fn cancelled_among(&self, ordered: &[Digest]) -> HashSet<Digest> {
-        let mut found = HashSet::new();
+    fn cancelled_among(&self, ordered: &[Digest]) -> DigestSet {
+        let mut found = DigestSet::default();
         if self.undos == 0 {
             return found;
         }
-        let mut seen = HashSet::new();
+        let mut seen = DigestSet::default();
         for digest in ordered.iter().rev() {
             seen.insert(*digest);
             let target = self.entries[digest].undoes;
@@ -611,11 +611,11 @@ mod tests {
             .write("a", format!("undo {}", five.digest()).as_bytes())
             .unwrap();
         assert_eq!(value(&mut log), 1);
-        assert_eq!(log.undone(), HashSet::from([five.digest()]));
+        assert_eq!(log.undone(), DigestSet::from_iter([five.digest()]));
         log.write("a", format!("undo {}", undo.digest()).as_bytes())
             .unwrap();
         assert_eq!(value(&mut log), 6);
-        assert_eq!(log.undone(), HashSet::from([undo.digest()]));
+        assert_eq!(log.undone(), DigestSet::from_iter([undo.digest()]));
     }
 
     #[test]

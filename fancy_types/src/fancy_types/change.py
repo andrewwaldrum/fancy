@@ -10,6 +10,7 @@ from collections.abc import Callable, Hashable, Iterable, Mapping, MutableMappin
 from functools import reduce
 from typing import Any, TypeVar
 
+from fancy_types import _core
 from fancy_types._core import Change
 from fancy_types.hashing import Hash
 
@@ -207,14 +208,18 @@ def required(
     The target is the state that `held` plus all of `offered` replays to.
     Each offered change, in apply order, is dropped if the target is still
     reached without it. The result is irredundant (no single kept change can
-    be dropped) but not always the smallest such set. This costs one replay
-    per offered change.
+    be dropped) but not always the smallest such set.
+
+    The core computes it: each trial replays only the changes after the one
+    on trial, and stops once its state equals the state with the change
+    kept. States that compare equal must step alike. Worst case (a state
+    that never converges, like a counter): one replay per offered change.
 
     Args:
-        initial: The state to start from.
+        initial: The state to start from. It is copied, never modified.
         held: Changes the receiver already has, by hash.
         offered: Changes the receiver could take, by hash.
-        step: Applies one change to a state.
+        step: Applies one change to a state. It may change the state.
         order: The sort key that decides apply order.
         view: Projects a state to the part that must match. Defaults to the
             whole state.
@@ -222,15 +227,14 @@ def required(
     Returns:
         The offered changes to take, in apply order.
     """
-    target = view(replay(initial, ordered({**held, **offered}, order), step))
-
-    def keep_if_needed(kept: dict[Hash, Change], change: Change) -> dict[Hash, Change]:
-        trial = without(kept, change.digest())
-        reached = same_state(initial, {**held, **trial}, step, target, order, view)
-        return trial if reached else kept
-
-    kept = reduce(keep_if_needed, ordered(offered, order), dict(offered))
-    return ordered(kept, order)
+    return _core.required(
+        initial,
+        list(held.values()),
+        list(offered.values()),
+        step,
+        key=None if order is clock_order else order,
+        view=None if view is identity else view,
+    )
 
 
 # ===================================================================

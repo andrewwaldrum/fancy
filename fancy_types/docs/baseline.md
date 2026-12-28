@@ -96,3 +96,56 @@ faster than the baseline.
   keeps sync on the Rust side.
 - star_seed: 3.4 ms a tick, as before (its ledger keeps its own state);
   fancy_types' Python is 0.1% of a tick, from 4%.
+
+## After phase 2
+
+`Value` runs on the core's persistent values, and `required`,
+`drop_redundant`, horizon, the dependent graph and the domain rules are
+the core's (`docs/design.md`, "Phase 2"). Same machine, same benchmark,
+with four rows added (`bench/phase2_python.json`). In brackets, how many
+times faster than the baseline, then than phase 1. The phase 1 numbers for
+the added rows were measured afterwards, by running this benchmark against
+the phase 1 commit (`bench/phase1_python_extra.json`).
+
+| operation | n=1,000 | n=10,000 | n=100,000 |
+|---|---|---|---|
+| write changes | 1.4 ms (2×; phase 1: 1.7) | 14.3 ms (2×; phase 1: 14.4) | 146.3 ms (2×; phase 1: 158.8) |
+| Value.append | 2.0 ms (1526×; phase 1: 3×) | 21.0 ms (phase 1: 5×) | 222.0 ms (phase 1: 3×) |
+| read value (replay) | 0.3 ms (16×; phase 1: 0.3) | 3.0 ms (15×; phase 1: 3.1) | 42.5 ms (12×; phase 1: 50.9) |
+| merge into a new replica | 0.3 ms (8×; phase 1: 0.4) | 2.0 ms (11×; phase 1: 2.6) | 22.7 ms (10×; phase 1: 31.3) |
+| sync two replicas (n/2 each) | 1.8 ms (was 2.5; phase 1: 2.1) | 27.2 ms (was 23.7; phase 1: 28.0) | 269.1 ms (was 286.0; phase 1: 267.3) |
+| Versioned.sync (n/2 each) | 0.2 ms (phase 1: 15×) | 3.3 ms (phase 1: 13×) | 75.6 ms (phase 1: 7×) |
+| digest every change | 0.7 ms (3×; phase 1: 0.6) | 6.7 ms (3×; phase 1: 6.5) | 66.2 ms (3×; phase 1: 65.8) |
+| squash, drop_redundant | 209.8 ms (2×; phase 1: 3×) | 21,348.1 ms (3×; phase 1: 3×) | — |
+| squash, combine_with | 5.9 ms (was 11.1; phase 1: 5.6) | 56.6 ms (2×; phase 1: 56.8) | 600.3 ms (2×; phase 1: 633.9) |
+| keyframe + rebase | 0.5 ms (15×; phase 1: 0.6) | 5.6 ms (12×; phase 1: 7.0) | 103.1 ms (7×; phase 1: 112.7) |
+| hash a state, json + sha256 (n nodes) | 0.2 ms (was 0.1; phase 1: 0.1) | 1.0 ms (was 0.9; phase 1: 1.0) | 9.6 ms (was 9.2; phase 1: 9.2) |
+| hash a state, core (n nodes) | 0.1 ms (was 0.1; phase 1: 0.1) | 0.7 ms (was 0.7; phase 1: 0.8) | 7.9 ms (was 6.7; phase 1: 7.2) |
+| replace a big Value (n nodes) | 0.1 ms (4×; phase 1: 4×) | 1.2 ms (3×; phase 1: 4×) | 23.8 ms (was 44.0; phase 1: 2×) |
+| Value.set_in, 100 keys | 2.0 ms (phase 1: 3.3) | 18.6 ms (phase 1: 33.4) | 194.1 ms (phase 1: 344.5) |
+| Value merge into a new replica | 1.5 ms (phase 1: 2×) | 15.7 ms (phase 1: 2×) | 181.8 ms (phase 1: 2×) |
+| Value squash, drop_redundant (100 keys) | 55.0 ms (phase 1: 19×) | 83.1 ms (phase 1: 1302×) | 900.4 ms (phase 1: over budget) |
+- **`Value` is native.** Its edits are decoded and applied in Rust, on
+  persistent maps and vectors, so checkpoints and keyframes cost a pointer
+  copy. Appends and `set_in` are 2–5× faster than phase 1, and replacing a
+  big value is 2× faster.
+- **`drop_redundant` on a Value is near linear:** 100,000 writes over 100
+  keys squash in 0.9 s; phase 1 took 108 s for 10,000. A trial replays
+  only the edits in paths related to the change on trial, and stops when
+  the two states agree. (The 55 ms at n=1,000 is a pause from objects left
+  by earlier rows: on its own it takes 8 ms.)
+- **`drop_redundant` on a counter is still quadratic**, though 3× faster:
+  21 s for 10,000 changes. A counter never converges, so every trial runs
+  to the end. That's inherent to the greedy rule (keep a change unless the
+  state is reached without it) for rules the core can't see into. A Python
+  state that is overwritten converges early: 2,000 writes over 20 keys
+  squash in about 0.2 s.
+- **`Versioned.sync` compares the two logs natively** (`lacking_from`), so
+  no digest strings are made: 75.6 ms at 100,000 changes, 7× faster than
+  phase 1 and 3.8× faster than the baseline's hash-exchange sync. The
+  "sync two replicas" row exchanges digest strings, as over a network,
+  and is where it was: the time is in making 100,000 Python strings and
+  sets.
+- Digests now hash by eight of their own bytes (`DigestHasher`), not
+  SipHash; that halved the cost of comparing logs.
+- star_seed: 3.4 ms a tick, unchanged, with the same final digest.

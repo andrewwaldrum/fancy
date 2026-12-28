@@ -7,6 +7,7 @@ use std::cmp::Ordering;
 use fancy_core::change::{Change, ClockOrder};
 use fancy_core::log::{Log, LogError, Rules};
 use fancy_core::recipe::{self, Digest, Kind};
+use fancy_core::required::required as required_by_trial;
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PySet;
@@ -22,7 +23,7 @@ thread_local! {
     static KEY_ERROR: RefCell<Option<PyErr>> = const { RefCell::new(None) };
 }
 
-fn raise_key_error() -> PyResult<()> {
+pub(crate) fn raise_key_error() -> PyResult<()> {
     match KEY_ERROR.with(|slot| slot.borrow_mut().take()) {
         Some(error) => Err(error),
         None => Ok(()),
@@ -119,7 +120,7 @@ impl Rules for PyRules {
     }
 }
 
-fn py_error(error: LogError<PyErr>) -> PyErr {
+pub(crate) fn py_error(error: LogError<PyErr>) -> PyErr {
     match error {
         LogError::Rule(error) => error,
         LogError::OlderThanBase { keyframe, base } => PyValueError::new_err(format!(
@@ -129,12 +130,95 @@ fn py_error(error: LogError<PyErr>) -> PyErr {
 }
 
 /// Raises a rule's error, or else a sort key's.
-fn done<T>(result: Result<T, LogError<PyErr>>) -> PyResult<T> {
+pub(crate) fn done<T>(result: Result<T, LogError<PyErr>>) -> PyResult<T> {
     let value = result.map_err(py_error);
     let key_error = raise_key_error();
     let value = value?;
     key_error?;
     Ok(value)
+}
+
+// endregion
+
+// region: required
+
+/// The changes in an iterable of Changes.
+pub(crate) fn changes_from(changes: &Bound<'_, PyAny>) -> PyResult<Vec<Change>> {
+    changes
+        .try_iter()?
+        .map(|change| Ok(change?.cast::<PyChange>()?.get().inner.clone()))
+        .collect()
+}
+
+/// Python's `==`.
+fn same_in_python(a: &Py<PyAny>, b: &Py<PyAny>) -> PyResult<bool> {
+    Python::attach(|py| a.bind(py).eq(b.bind(py)))
+}
+
+/// `required` over Python states. With a view, a trial reaches the target
+/// when `view(trial) == view(target)`.
+fn required_in_python(
+    rules: &PyRules,
+    initial: &Py<PyAny>,
+    held: &[Change],
+    offered: &[Change],
+    view: Option<Py<PyAny>>,
+) -> PyResult<Vec<PyChange>> {
+    let target_view: RefCell<Option<Py<PyAny>>> = RefCell::new(None);
+    let reaches = |trial: &Py<PyAny>, target: &Py<PyAny>| -> PyResult<bool> {
+        let Some(view) = &view else {
+            return same_in_python(trial, target);
+        };
+        Python::attach(|py| {
+            if target_view.borrow().is_none() {
+                *target_view.borrow_mut() = Some(view.call1(py, (target,))?);
+            }
+            let seen = view.call1(py, (trial,))?;
+            seen.bind(py)
+                .eq(target_view.borrow().as_ref().expect("viewed").bind(py))
+        })
+    };
+    let kept = required_by_trial(rules, initial, held, offered, &same_in_python, &reaches);
+    let key_error = raise_key_error();
+    let kept = kept?;
+    key_error?;
+    Ok(changes_of(kept))
+}
+
+/// The offered changes needed to reach the state that `held` and all of
+/// `offered` replay to, in apply order (see fancy_types.change.required).
+///
+/// Args:
+///     initial: The state to start from. It is copied, never changed.
+///     held, offered: Changes.
+///     step: `step(state, change) -> state`. It may change `state`.
+///     key: `key(change) -> sort key`; None sorts by (clock, replica).
+///     view: `view(state)`, the part that must match; None: all of it.
+#[pyfunction]
+#[pyo3(name = "required", signature = (initial, held, offered, step, key = None, view = None))]
+pub(crate) fn required_changes(
+    py: Python<'_>,
+    initial: Py<PyAny>,
+    held: &Bound<'_, PyAny>,
+    offered: &Bound<'_, PyAny>,
+    step: Py<PyAny>,
+    key: Option<Py<PyAny>>,
+    view: Option<Py<PyAny>>,
+) -> PyResult<Vec<PyChange>> {
+    let snapshot = py.import("copy")?.getattr("deepcopy")?.unbind();
+    let rules = PyRules {
+        key,
+        undoes: None,
+        step,
+        snapshot,
+    };
+    required_in_python(
+        &rules,
+        &initial,
+        &changes_from(held)?,
+        &changes_from(offered)?,
+        view,
+    )
 }
 
 // endregion
@@ -152,19 +236,202 @@ pub struct PyLog {
     log: Log<PyRules>,
 }
 
-fn changes_of(changes: impl IntoIterator<Item = Change>) -> Vec<PyChange> {
+pub(crate) fn changes_of(changes: impl IntoIterator<Item = Change>) -> Vec<PyChange> {
     changes.into_iter().map(PyChange::of).collect()
 }
 
-fn set_of<'py>(
+pub(crate) fn set_of<'py>(
     py: Python<'py>,
     digests: impl Iterator<Item = Digest>,
 ) -> PyResult<Bound<'py, PySet>> {
     PySet::new(py, digests.map(|digest| digest.to_string()))
 }
 
-#[pymethods]
-impl PyLog {
+/// A log class's methods for writing and reading changes, which every log
+/// shares, then the class's own methods (`$own`), in one `#[pymethods]`.
+/// Each class has `log` and a `changed(&mut self)` called after a write.
+macro_rules! log_methods {
+    ($class:ty, { $($own:tt)* }) => {
+        #[pymethods]
+        impl $class {
+            // region: writing
+
+            fn write(&mut self, replica: &str, payload: &[u8]) -> PyResult<PyChange> {
+                let written = done(self.log.write(replica, payload)).map(PyChange::of);
+                self.changed();
+                written
+            }
+
+            fn merge(&mut self, changes: &Bound<'_, PyAny>) -> PyResult<()> {
+                let mut taken = Vec::new();
+                for change in changes.try_iter()? {
+                    taken.push(change?.cast::<PyChange>()?.get().inner.clone());
+                }
+                let merged = done(self.log.merge(taken));
+                self.changed();
+                merged
+            }
+
+            fn see(&mut self, clock: u64) {
+                self.log.see(clock);
+            }
+
+            /// Moves the clock past some changes, kept or not.
+            fn see_changes(&mut self, changes: &Bound<'_, PyAny>) -> PyResult<()> {
+                let mut latest = 0;
+                for change in changes.try_iter()? {
+                    latest = latest.max(change?.cast::<PyChange>()?.get().inner.clock());
+                }
+                self.log.see(latest);
+                Ok(())
+            }
+
+            fn retire(&mut self, digest: &str, clock: u64) -> PyResult<()> {
+                if let Ok(digest) = digest.parse() {
+                    self.log.retire(digest, clock);
+                }
+                self.changed();
+                raise_key_error()
+            }
+
+            // endregion
+
+            // region: reading
+
+            #[getter]
+            fn clock(&self) -> u64 {
+                self.log.clock()
+            }
+
+            #[getter]
+            fn base(&self) -> Option<u64> {
+                self.log.base()
+            }
+
+            fn __len__(&self) -> usize {
+                self.log.len()
+            }
+
+            fn holds(&self, digest: &str) -> bool {
+                digest.parse().is_ok_and(|digest| self.log.holds(&digest))
+            }
+
+            fn changes(&self) -> Vec<PyChange> {
+                changes_of(self.log.changes().cloned())
+            }
+
+            #[pyo3(signature = (through = None))]
+            fn changes_through(&self, through: Option<u64>) -> Vec<PyChange> {
+                changes_of(self.log.changes_through(through))
+            }
+
+            fn active(&self) -> Vec<PyChange> {
+                changes_of(self.log.active())
+            }
+
+            fn undone<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+                set_of(py, self.log.undone().into_iter())
+            }
+
+            fn hashes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+                set_of(py, self.log.digests().copied())
+            }
+
+            fn retired<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+                set_of(py, self.log.retired().copied())
+            }
+
+            /// The offered digests this log neither holds nor retired.
+            fn missing<'py>(
+                &self,
+                py: Python<'py>,
+                offered: &Bound<'py, PyAny>,
+            ) -> PyResult<Bound<'py, PySet>> {
+                let missing = PySet::empty(py)?;
+                for text in offered.try_iter()? {
+                    let text = text?;
+                    let known = text
+                        .extract::<&str>()?
+                        .parse::<Digest>()
+                        .is_ok_and(|digest| self.log.holds(&digest) || self.log.is_retired(&digest));
+                    if !known {
+                        missing.add(text)?;
+                    }
+                }
+                Ok(missing)
+            }
+
+            /// The offered changes this log neither holds nor retired: what
+            /// a pull takes, compared by digest without making strings.
+            fn lacking<'py>(&self, offered: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyChange>>> {
+                let mut found = Vec::new();
+                for change in offered.try_iter()? {
+                    let change = change?.cast_into::<PyChange>()?;
+                    let digest = change.get().inner.digest();
+                    if !self.log.holds(&digest) && !self.log.is_retired(&digest) {
+                        found.push(change);
+                    }
+                }
+                Ok(found)
+            }
+
+            /// The changes another core log holds that this one neither holds
+            /// nor retired, compared natively: only those become Python
+            /// objects.
+            fn lacking_from(&self, other: &Bound<'_, PyAny>) -> PyResult<Vec<PyChange>> {
+                $crate::log::with_changes(other, |theirs| {
+                    theirs
+                        .filter(|change| {
+                            let digest = change.digest();
+                            !self.log.holds(&digest) && !self.log.is_retired(&digest)
+                        })
+                        .cloned()
+                        .map(PyChange::of)
+                        .collect()
+                })
+            }
+
+            /// The changes for some digests. Raises KeyError for one not held.
+            fn get(&self, digests: &Bound<'_, PyAny>) -> PyResult<Vec<PyChange>> {
+                let mut found = Vec::new();
+                for text in digests.try_iter()? {
+                    let text = text?;
+                    let change = text
+                        .extract::<&str>()?
+                        .parse::<Digest>()
+                        .ok()
+                        .and_then(|digest| self.log.get(&digest));
+                    match change {
+                        Some(change) => found.push(PyChange::of(change.clone())),
+                        None => return Err(PyKeyError::new_err(text.unbind())),
+                    }
+                }
+                Ok(found)
+            }
+
+            // endregion
+
+            $($own)*
+        }
+    };
+}
+
+pub(crate) use log_methods;
+
+/// Calls `f` with the changes a core log (a Log or a ValueLog) holds.
+pub(crate) fn with_changes<T>(
+    log: &Bound<'_, PyAny>,
+    f: impl FnOnce(&mut dyn Iterator<Item = &Change>) -> T,
+) -> PyResult<T> {
+    if let Ok(log) = log.cast::<PyLog>() {
+        return Ok(f(&mut log.borrow().log.changes()));
+    }
+    let log = log.cast::<crate::value::PyValueLog>()?;
+    let held = log.borrow();
+    Ok(f(&mut held.log.changes()))
+}
+
+log_methods!(PyLog, {
     #[new]
     #[pyo3(signature = (initial, step, snapshot, key = None, undoes = None))]
     fn new(
@@ -187,124 +454,14 @@ impl PyLog {
         }
     }
 
-    // region: writing
-
-    fn write(&mut self, replica: &str, payload: &[u8]) -> PyResult<PyChange> {
-        done(self.log.write(replica, payload)).map(PyChange::of)
-    }
-
-    fn merge(&mut self, changes: &Bound<'_, PyAny>) -> PyResult<()> {
-        let mut taken = Vec::new();
-        for change in changes.try_iter()? {
-            taken.push(change?.cast::<PyChange>()?.get().inner.clone());
-        }
-        done(self.log.merge(taken))
-    }
-
-    fn see(&mut self, clock: u64) {
-        self.log.see(clock);
-    }
-
-    fn retire(&mut self, digest: &str, clock: u64) -> PyResult<()> {
-        if let Ok(digest) = digest.parse() {
-            self.log.retire(digest, clock);
-        }
-        raise_key_error()
-    }
-
     fn rebase(&mut self, clock: u64, state: Py<PyAny>) -> PyResult<()> {
         done(self.log.rebase(clock, &state))
-    }
-
-    // endregion
-
-    // region: reading
-
-    #[getter]
-    fn clock(&self) -> u64 {
-        self.log.clock()
-    }
-
-    #[getter]
-    fn base(&self) -> Option<u64> {
-        self.log.base()
     }
 
     /// The state before every change held. Shared: don't change it.
     #[getter]
     fn initial(&self, py: Python<'_>) -> Py<PyAny> {
         self.log.initial().clone_ref(py)
-    }
-
-    fn __len__(&self) -> usize {
-        self.log.len()
-    }
-
-    fn holds(&self, digest: &str) -> bool {
-        digest.parse().is_ok_and(|digest| self.log.holds(&digest))
-    }
-
-    fn changes(&self) -> Vec<PyChange> {
-        changes_of(self.log.changes().cloned())
-    }
-
-    #[pyo3(signature = (through = None))]
-    fn changes_through(&self, through: Option<u64>) -> Vec<PyChange> {
-        changes_of(self.log.changes_through(through))
-    }
-
-    fn active(&self) -> Vec<PyChange> {
-        changes_of(self.log.active())
-    }
-
-    fn undone<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
-        set_of(py, self.log.undone().into_iter())
-    }
-
-    fn hashes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
-        set_of(py, self.log.digests().copied())
-    }
-
-    fn retired<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
-        set_of(py, self.log.retired().copied())
-    }
-
-    /// The offered digests this log neither holds nor retired.
-    fn missing<'py>(
-        &self,
-        py: Python<'py>,
-        offered: &Bound<'py, PyAny>,
-    ) -> PyResult<Bound<'py, PySet>> {
-        let missing = PySet::empty(py)?;
-        for text in offered.try_iter()? {
-            let text = text?;
-            let known = text
-                .extract::<&str>()?
-                .parse::<Digest>()
-                .is_ok_and(|digest| self.log.holds(&digest) || self.log.is_retired(&digest));
-            if !known {
-                missing.add(text)?;
-            }
-        }
-        Ok(missing)
-    }
-
-    /// The changes for some digests. Raises KeyError for one not held.
-    fn get(&self, digests: &Bound<'_, PyAny>) -> PyResult<Vec<PyChange>> {
-        let mut found = Vec::new();
-        for text in digests.try_iter()? {
-            let text = text?;
-            let change = text
-                .extract::<&str>()?
-                .parse::<Digest>()
-                .ok()
-                .and_then(|digest| self.log.get(&digest));
-            match change {
-                Some(change) => found.push(PyChange::of(change.clone())),
-                None => return Err(PyKeyError::new_err(text.unbind())),
-            }
-        }
-        Ok(found)
     }
 
     /// The current state. Shared: don't change it (copy it to keep it).
@@ -318,7 +475,22 @@ impl PyLog {
         done(self.log.state_through(through))
     }
 
-    // endregion
+    /// The offered changes needed to reach the state this log's initial
+    /// state, `held` and all of `offered` replay to; `held` is every
+    /// change held if None.
+    #[pyo3(signature = (offered, held = None))]
+    fn required(
+        &self,
+        offered: &Bound<'_, PyAny>,
+        held: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Vec<PyChange>> {
+        let held = match held {
+            Some(held) => changes_from(held)?,
+            None => self.log.changes().cloned().collect(),
+        };
+        let offered = changes_from(offered)?;
+        required_in_python(self.log.rules(), self.log.initial(), &held, &offered, None)
+    }
 
     // region: garbage collection
 
@@ -347,4 +519,8 @@ impl PyLog {
     }
 
     // endregion
+});
+
+impl PyLog {
+    fn changed(&mut self) {}
 }

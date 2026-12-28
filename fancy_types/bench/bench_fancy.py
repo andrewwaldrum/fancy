@@ -138,6 +138,12 @@ def bench_sync(size: int):
     return run
 
 
+def bench_versioned_sync(size: int):
+    a = written_log(size // 2, "a")
+    b = written_log(size // 2, "b")
+    return lambda: a.sync(b)
+
+
 def bench_squash_drop_redundant(size: int):
     log = written_log(size)
     return lambda: log.squash()
@@ -190,12 +196,47 @@ def bench_value_replace_whole(size: int):
     return run
 
 
+def keyed_value(size: int, replica: str = "a") -> Value:
+    """A Value written `size` times over 100 keys: most writes overwritten."""
+    held = Value({}, replica=replica)
+    for i in range(size):
+        held.set_in([f"k{i % 100}", "x"], i)
+    return held
+
+
+def bench_value_set_in(size: int):
+    held = Value({}, replica="a")
+
+    def run():
+        for i in range(size):
+            held.set_in([f"k{i % 100}", "x"], i)
+
+    return run
+
+
+def bench_value_merge(size: int):
+    changes = keyed_value(size).changes()
+
+    def run():
+        fresh = Value({}, replica="b")
+        fresh.merge(changes)
+        len(fresh)
+
+    return run
+
+
+def bench_value_drop_redundant(size: int):
+    held = keyed_value(size)
+    return lambda: held.squash()
+
+
 OPERATIONS: dict[str, Setup] = {
     "write changes": bench_write,
     "Value.append": bench_value_append,
     "read value (replay)": bench_read_value,
     "merge into a new replica": bench_merge,
     "sync two replicas (n/2 each)": bench_sync,
+    "Versioned.sync (n/2 each)": bench_versioned_sync,
     "digest every change": bench_digest_changes,
     "squash, drop_redundant": bench_squash_drop_redundant,
     "squash, combine_with": bench_squash_combine,
@@ -203,6 +244,9 @@ OPERATIONS: dict[str, Setup] = {
     "hash a state, json + sha256 (n nodes)": bench_hash_python,
     "hash a state, core (n nodes)": bench_hash_core,
     "replace a big Value (n nodes)": bench_value_replace_whole,
+    "Value.set_in, 100 keys": bench_value_set_in,
+    "Value merge into a new replica": bench_value_merge,
+    "Value squash, drop_redundant (100 keys)": bench_value_drop_redundant,
 }
 
 

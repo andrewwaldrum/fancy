@@ -19,7 +19,9 @@ Modules, from the bottom up:
     dependent   Dependent: a Value recording what a thing depends on.
     domains     Domain, Domains: named parts and their values (versions).
     lists       as_list: one value or many, as a list.
-    _core       the Rust core's binding: the recipes (see docs/recipes.md).
+    _core       the Rust core's binding, the reference under all of them:
+                recipes (docs/recipes.md), the logs (Log, ValueLog),
+                required, horizon, dependent graphs, domain rules.
 
 The tools built on them (cit, pedigree) are the conflux project.
 

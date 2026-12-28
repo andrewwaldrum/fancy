@@ -113,11 +113,53 @@ impl std::error::Error for RecipeError {}
 // region: digests
 
 /// A hash and the recipe it was taken under.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Digest {
     pub recipe: Recipe,
     pub bytes: [u8; 32],
 }
+
+impl std::hash::Hash for Digest {
+    /// A digest's bytes are already uniform: eight of them hash it (see
+    /// `DigestHasher`). Equal digests write equal words.
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let word = u64::from_le_bytes(self.bytes[..8].try_into().expect("8 bytes"));
+        state.write_u64(word ^ self.recipe as u64);
+    }
+}
+
+/// A hasher for digests: the word a digest writes is its hash. BLAKE3's
+/// output is uniform, and two digests colliding in 64 bits on purpose
+/// would take about 2^64 work, so tables keyed by digest stay balanced.
+#[derive(Default, Clone, Copy)]
+pub struct DigestHasher(u64);
+
+impl std::hash::Hasher for DigestHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write_u64(&mut self, word: u64) {
+        self.0 = self.0.rotate_left(29) ^ word;
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        // Not used by Digest; correct, if slower, for anything else.
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        }
+    }
+}
+
+pub type BuildDigestHasher = std::hash::BuildHasherDefault<DigestHasher>;
+
+/// A map keyed by digest, hashed by `DigestHasher`.
+pub type DigestMap<V> = std::collections::HashMap<Digest, V, BuildDigestHasher>;
+
+/// A set of digests, hashed by `DigestHasher`.
+pub type DigestSet = std::collections::HashSet<Digest, BuildDigestHasher>;
 
 impl fmt::Display for Digest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

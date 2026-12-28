@@ -221,13 +221,22 @@ def test_performance_hashing_a_state(capsys):
     import hashlib
 
     state = big_state(10_000)  # about 100,000 nodes
-    start = time.perf_counter()
-    core.hash_value("state", state)
-    rust = time.perf_counter() - start
-    start = time.perf_counter()
-    text = json.dumps(state, sort_keys=True, separators=(",", ":"))
-    hashlib.sha256(text.encode()).hexdigest()
-    python = time.perf_counter() - start
+
+    def best_of_three(run):
+        """The quickest of three runs: a collector pause hits one, not all."""
+        timings = []
+        for _ in range(3):
+            start = time.perf_counter()
+            run()
+            timings.append(time.perf_counter() - start)
+        return min(timings)
+
+    def stdlib():
+        text = json.dumps(state, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    rust = best_of_three(lambda: core.hash_value("state", state))
+    python = best_of_three(stdlib)
     with capsys.disabled():
         print(
             f"\nhash a 100k-node state: core {rust * 1e3:.1f} ms, "

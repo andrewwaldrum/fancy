@@ -20,6 +20,9 @@ it uses. That is what makes it reactive: change `g`, and `f`'s pin on it
 is stale; re-pin it, and `f` has a new digest, so whatever uses `f` is
 stale in turn. `propagate` does that through a whole set at once.
 
+The graph work (digests, components, the plan) is the Rust core's
+(`fancy_core::dependent`), the reference.
+
 A digest is a pedigree: it names the thing and, through its pins, every
 version of everything it was made from, however indirectly.
 
@@ -42,7 +45,8 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from fancy_types.change import OrderKey, clock_order
-from fancy_types.hashing import Hash, content_hash, json_hash
+from fancy_types import _core
+from fancy_types.hashing import Hash, content_hash
 from fancy_types.lists import as_list
 from fancy_types.value import Value
 
@@ -65,11 +69,10 @@ def source_hash(obj: Any) -> Hash:
 
 
 def digest_of(content: Hash | None, depends: Pins) -> Hash:
-    """TODO:  Claridy what this hash represents: a hash of... something.  dependencies and content?
-    If it is Dependency Instance, it represents the hash of its content and the hashes of everything it depends on.
-    """
-    pins = sorted(pin for pin in depends.values() if pin is not None)
-    return json_hash({"content": content, "depends": pins})
+    """A dependent's pedigree: the digest of `{"content": content,
+    "depends": its pinned versions, sorted}` as a value. The names aren't
+    in it (they only find what to re-pin); a pin that's None is gone."""
+    return _core.digest_of(content, list(depends.values()))
 
 
 class Node(Protocol):
@@ -214,6 +217,11 @@ class Dependent(Value):
 # ===================================================================
 
 
+def as_tuples(nodes: Mapping[Name, Node]) -> dict[Name, tuple]:
+    """Nodes as the core takes them: name -> (content, pins)."""
+    return {name: (node.content, dict(node.depends)) for name, node in nodes.items()}
+
+
 def uses(nodes: Mapping[Name, Node], name: Name) -> list[Name]:
     """The names `name` pins that are themselves in `nodes`."""
     return sorted(n for n in nodes[name].depends if n in nodes)
@@ -223,42 +231,7 @@ def components(nodes: Mapping[Name, Node]) -> list[list[Name]]:
     """The nodes grouped into strongly connected components (a cycle, or
     one node), each after the components it uses (Tarjan's algorithm,
     without recursion, so deep chains are fine)."""
-    index: dict[Name, int] = {}
-    low: dict[Name, int] = {}
-    stack: list[Name] = []
-    on_stack: set[Name] = set()
-    found: list[list[Name]] = []
-
-    for root in sorted(nodes):
-        if root in index:
-            continue
-        index[root] = low[root] = len(index)
-        stack.append(root)
-        on_stack.add(root)
-        work = [(root, iter(uses(nodes, root)))]
-        while work:
-            name, pending = work[-1]
-            used = next(pending, None)
-            if used is not None:
-                if used not in index:
-                    index[used] = low[used] = len(index)
-                    stack.append(used)
-                    on_stack.add(used)
-                    work.append((used, iter(uses(nodes, used))))
-                elif used in on_stack:
-                    low[name] = min(low[name], index[used])
-                continue
-            work.pop()
-            if work:
-                parent = work[-1][0]
-                low[parent] = min(low[parent], low[name])
-            if low[name] == index[name]:
-                members = []
-                while not members or members[-1] != name:
-                    members.append(stack.pop())
-                    on_stack.discard(members[-1])
-                found.append(sorted(members))
-    return found
+    return _core.components(as_tuples(nodes))
 
 
 def cyclic(nodes: Mapping[Name, Node], members: list[Name]) -> bool:
@@ -276,15 +249,7 @@ def component_hash(
     nodes: Mapping[Name, Node], members: list[Name], current: Pins
 ) -> Hash:
     """One hash for a cycle: every member's content and outside pins."""
-    inside = set(members)
-
-    def outside(name: Name) -> dict[Name, Hash | None]:
-        pinned = nodes[name].depends.items()
-        return {n: current.get(n, pin) for n, pin in pinned if n not in inside}
-
-    return json_hash(
-        sorted(digest_of(nodes[name].content, outside(name)) for name in members)
-    )
+    return _core.component_hash(as_tuples(nodes), list(members), dict(current))
 
 
 def plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, Spec]:
@@ -293,20 +258,8 @@ def plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, Spec]:
     cycle's component hash); each pin on an `external` name is set to that
     version, or dropped if it's None. Pins on names in neither are kept as
     they are. Nothing is written."""
-    current: dict[Name, Hash | None] = dict(external)
-    planned: dict[Name, Spec] = {}
-    for members in components(nodes):
-        shared = component_hash(nodes, members, current)
-        inside = dict.fromkeys(members, shared) if cyclic(nodes, members) else {}
-        for name in members:
-            pins = {
-                n: inside.get(n, current.get(n, pin))
-                for n, pin in nodes[name].depends.items()
-            }
-            kept = {n: pin for n, pin in pins.items() if pin is not None}
-            planned[name] = Spec(nodes[name].content, kept)
-        current.update({name: planned[name].digest for name in members})
-    return planned
+    planned = _core.plan(as_tuples(nodes), dict(external))
+    return {name: Spec(content, depends) for name, (content, depends) in planned}
 
 
 def digests(nodes: Mapping[Name, Node]) -> dict[Name, Hash]:

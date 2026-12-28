@@ -38,7 +38,6 @@ from fancy_types.change import (
     State,
     Step,
     replay,
-    required,
 )
 
 SQUASH_REPLICA = "squash"
@@ -57,6 +56,9 @@ class Run:
         step: Applies one change to a state.
         order: The sort key that decides apply order.
         encode: Turns an edit into payload bytes.
+        required: The changes, of some offered, needed to reach the state
+            all of them reach from `before` (see `change.required`), as the
+            log computes it.
     """
 
     before: Any
@@ -65,6 +67,7 @@ class Run:
     step: Step
     order: OrderKey
     encode: Callable[[Any], bytes]
+    required: Callable[[list[Change]], list[Change]]
 
 
 SquashMethod = Callable[[Run], list[Change]]
@@ -89,10 +92,11 @@ class Keyframe(Generic[State]):
 def drop_redundant(run: Run) -> list[Change]:
     """Keeps only the changes the run's state needs (see `required`).
 
-    Costs one replay per change in the run.
+    A trial stops once it converges, so an overwritten change costs the
+    changes up to its overwrite (for a Value, only those in related paths);
+    one that's never overwritten, like a counter's, costs a replay.
     """
-    applied = {change.digest(): change for change in run.applied}
-    return required(run.before, {}, applied, run.step, run.order)
+    return run.required(run.applied)
 
 
 def covered_by(changes: list[Change]) -> tuple[str, ...]:

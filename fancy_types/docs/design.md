@@ -1,6 +1,6 @@
 # fancy_types 2: design
 
-Status: agreed in outline; phases 0 and 1 done (see `docs/baseline.md`).
+Status: agreed in outline; phases 0, 1 and 2 done (see `docs/baseline.md`).
 
 fancy_types today is about 2,000 lines of standard-library Python: content
 hashes, changes, versioned logs, squashing, horizons, values, dependents and
@@ -98,32 +98,67 @@ JSON never contains a raw newline, so the split is unambiguous.
 
 ## 2. The compiled core
 
-### What moves to Rust
+### What moved to Rust
 
-- hashing and recipes;
-- `Change`, ordering, `replay`, `active`, `required`, `memoized`;
-- the `Versioned` log: storing, merging, retiring, rebasing, keyframes and
-  `missing_hashes`/`required_changes`;
-- squash runs, horizons and marks;
-- `Value`'s edits (`apply_edit`, `assoc_in`, `dissoc_in`) over a native
-  value type;
-- the dependency graph functions in `dependent.py` (`components`, `plan`,
-  `propagate`);
-- domains parsing and configuration.
+`fancy_core`, module by module (each is the reference; Python calls it):
+
+| module | what | phase |
+|---|---|---|
+| `recipe` | `fj1`, `fb1`, digests, kinds | 0 |
+| `change` | `Change`, clock order | 1 |
+| `log` | the log under `Versioned`: storing, merging, retiring, rebasing, keyframes, the cached state | 1 |
+| `value` | the persistent value, its canonical JSON, `Value`'s edits, `ValueRules` | 2 |
+| `required` | `required` for any rules, and for Value rules by region | 2 |
+| `horizon` | `horizon_of`, `snap_to`, `agreed_clock`, `diverged_clocks` | 2 |
+| `dependent` | `digest_of`, `components`, `component_hash`, `plan` | 2 |
+| `domains` | names, paths, `check`, the line format, `parse`, `dump`, `configure`, `configuration_id`, `parse_value` | 2 |
+
+Still Python, on purpose: what is mostly Python objects or extension
+points. `squash`'s `Run` and `combine_with` (a user's `diff`); `memoized`
+and `results`; `Drift`, `stale` and `propagate` (they write `Dependent`
+edits); the domain kind registry (`register_kind`, each kind's `show`),
+the list edits (`add`, `assign`, `remove`) and `Domains`.
 
 ### Values (phase 2)
 
-The state type is a JSON-like tree (null, bool, number, string, list, map)
-built from **persistent structures** (hash-array mapped tries for maps, RRB
-vectors for lists). A copy is a pointer copy, and an edit copies only the
-path it changes. This removes the biggest cost found in star_seed: deep
-copies of whole states for every checkpoint and rollback. star_seed had
-already made those copies cheaper by hand (`copy_json`) and keeps a native
-mirror of its marks; with persistent values neither is needed.
+`fancy_core::value::Value` is a JSON-like tree (null, bool, int, float,
+string, list, map) plus sets of scalars, built from persistent structures
+from the `imbl` crate: RRB vectors for lists, B-trees for maps and sets.
+B-trees, not hash tries, because their keys come out sorted, which is the
+canonical JSON order, and because two maps that share nodes compare by
+skipping the shared ones. A clone is a pointer copy, and an edit copies
+only the nodes on its path that are shared.
 
-Each node can cache its canonical bytes, so hashing a state reuses the
-subtrees that didn't change. Under a Merkle recipe it would reuse their
-hashes.
+- **`Value` (Python) runs on it.** Its log is a `_core.ValueLog`: edits are
+  decoded from their payload and applied in Rust, checkpoints and keyframes
+  are clones, and nothing crosses into Python per change. A subclass picks
+  its log by `_make_log`; `Dependent` and `Domains` inherit it.
+- **Python sees plain values.** `_current()` is the state converted once
+  per write and shared until the next (read it, don't change it); `.value`
+  and `v[key]` are new copies. `len`, `bool`, `in` on a dict, and indexing
+  read the native value without converting it.
+- **Equality is canonical** inside the core: `1`, `1.0` and `True` are
+  three values, as are `0.0` and `-0.0`. `Value.__eq__` still answers as
+  Python does; `same_value` is the native, stricter comparison.
+- **Payloads are canonical JSON** (`encode_edit`), so the same edit is the
+  same change everywhere.
+
+Not done: caching each node's canonical bytes, so hashing a state reuses
+unchanged subtrees. It belongs with the Merkle recipe (phase 4).
+
+#### What changed for users
+
+No backwards compatibility, so these are new rules, not regressions:
+
+- A `Value` holds JSON values and sets of scalars only: dict keys are
+  strings, ints fit in i64 or u64 (beyond, an edit raises OverflowError),
+  floats are finite. Python allowed an int key in a dict; the core
+  refuses it.
+- In a set, `1`, `1.0` and `True` are different members.
+- Domain names and kinds can't end in a newline (Python's `$` allowed one).
+  Domain files split on `"\n"` only, and a value's candidates are distinct
+  by their canonical JSON (`1` and `1.0` are two candidates).
+- `digest_of` and `plan` give the same digests as before.
 
 ### The log (phase 1)
 
@@ -150,24 +185,58 @@ snapshot(state)        -> a copy later steps can't change (deepcopy)
 - **The shared state.** `Versioned._current()` is the log's own state, not
   a copy; anything kept from it must be copied, since later steps change
   it. `.value` is still a fresh copy.
-- **Still Python, until phase 2:** squash and `required` orchestration, the
-  memo (`key`, `results`), and `Value`'s edits.
+- **Still Python:** the memo (`key`, `results`), and `combine_with`'s
+  replay; `Value`'s edits moved to the core in phase 2.
+
+### required and squash (phase 2)
+
+`required` keeps each offered change, in apply order, unless the target is
+reached without it: the result is irredundant. That rule is the reference,
+and the core computes it two ways (`fancy_core::required`):
+
+- **For any rules:** the changes before the one on trial are decided, so
+  their state is kept and stepped once, not replayed per trial. A trial
+  replays the rest beside the state with the change kept, and stops when
+  the two are equal: from there they step alike. They're compared at
+  distances 1, 2, 4, …, so a state that never converges is compared a
+  logarithmic number of times. Worst case (a counter): quadratic steps.
+- **For Value rules:** each edit has a region, its path up to the first
+  list index. An edit in an unrelated region (neither path a prefix of the
+  other) acts the same with or without the change on trial, so a trial
+  replays only related edits and compares only the region. A `set_in` that
+  makes maps on its way widens the region to the topmost map it makes. An
+  overwritten key costs the edits to that key in between.
+
+Random runs check both against the rule as written (a full replay per
+change). `drop_redundant` and `Versioned.required_changes` and
+`minimal_changes` call the log's `required`; `change.required` (with a
+`view`, for conflux) calls the generic one. A `Run` carries `required`, so a
+squash method uses whichever the log has.
+
+`Versioned.pull` and `needs_sync` compare the two logs natively
+(`lacking_from`): no digest strings are made. `missing_hashes`,
+`hashes` and `get_changes` remain, for syncing across a network.
 
 ### The functions users pass
 
 The extension points stay functions, at three levels of effort:
 
-1. **None:** defaults, as now (clock order, no undo, no memo).
-2. **Python callables:** the core calls back into Python. Each call costs
-   about a microsecond, the same as today's pure Python.
-3. **Compiled functions:** a Rust implementation of the same signature,
-   from a crate (star_seed's rules could be one). There's no crossing into
-   Python at all.
+1. **None:** defaults: clock order, no undo, no memo, the whole state as
+   the view, declared domain values.
+2. **Python callables:** the core calls back into Python (`step`, `key`,
+   `undoes`, `view`, `value_of`, a domain kind's `show`). Each call costs
+   about a microsecond.
+3. **Compiled rules:** a Rust implementation of `log::Rules`, with no
+   crossing into Python. `value::ValueRules` is the first, and `Value` is
+   built on it (with a Python `key` when the order is a callable).
+   `required::required_values` is the matching compiled `required`.
 
-In Rust, each extension point is a trait with a blanket implementation for
-closures. The Python bindings wrap any callable in the same trait, so a
-policy can start as a lambda and become compiled code without the caller
-changing.
+In Rust the rules are a trait (`Rules`: `key`, `undoes`, `step`,
+`snapshot`), and comparisons are closures (`required::Same`). The Python
+bindings wrap callables in the same trait (`PyRules`), so a policy can
+start as a lambda and become compiled code. A crate outside fancy_types
+providing rules to Python (star_seed's) needs its own binding module for
+now; a registry for that is later work.
 
 ### Tooling and layout
 
@@ -287,13 +356,23 @@ sizes: every operation linear in the changes it touches; reading a value
 O(1) after a write; `drop_redundant` no worse than n log n; merge, sync and
 replay at least 10× faster than the baseline.
 
+Where phase 2 landed (`docs/baseline.md`, "After phase 2"):
+
+| target | result |
+|---|---|
+| linear in the changes touched | met for writes, appends, merge, replay, keyframes, sync |
+| reading O(1) after a write | met: a write that sorts last applies one edit; the Python view is converted once per write |
+| `drop_redundant` n log n | met for Value (100k writes: 0.9 s); a Python counter is still quadratic (10k: 21 s, 3× faster), since it never converges |
+| merge, replay 10× | met: 10×, 12× at 100k |
+| sync 10× | not met: `Versioned.sync` is 3.8× the baseline (7× phase 1); the time left is merging 100k changes and Python's `Change` objects |
+
 ## 6. Plan
 
 | phase | what | done when |
 |-------|------|-----------|
 | 0 | Baseline benchmarks of the current Python. The recipe spec. `fj1` and `fb1` in `fancy_core`, with their golden corpus. `fancy_py` builds and hashes from Python. | Done: Rust and the binding reproduce the corpus; baseline numbers recorded. |
 | 1 | `Change` and the log under `Versioned` in the core; hashing, conflux and star_seed on the new recipes. | Done: all tests pass, with those that pinned old hash bytes updated. |
-| 2 | Persistent values; squash (with `drop_redundant` no longer quadratic), horizon, `Value`, dependent and domains in the core; callbacks at all three levels. | Tests pass; benchmarks meet the targets. |
+| 2 | Persistent values; squash (with `drop_redundant` no longer quadratic), horizon, `Value`, dependent and domains in the core; callbacks at all three levels. | Done: all tests pass; targets met but for sync (3.8×) and `drop_redundant` on a counter (see Performance). |
 | 3 | `Store`/`Refs`: directory and memory stores, the hydration cache, `layered`, `placed`, `kept`; lazily loaded logs. | conflux and star_seed run on it, their stores made afresh. |
 | 4 | A Merkle recipe, and a binary encoding if still needed. | Their corpora; measured speedups. |
 | 5 | pedigree's quality instances (its own design). | See `pedigree/design.md`. |

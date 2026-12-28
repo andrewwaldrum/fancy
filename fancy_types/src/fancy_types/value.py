@@ -13,12 +13,12 @@ Example:
 
 from __future__ import annotations
 
-import copy
 import json
 from collections.abc import Iterable
 from operator import index
 from typing import Any
 
+from fancy_types import _core
 from fancy_types.change import OrderKey, clock_order
 from fancy_types.versioned import Versioned
 
@@ -162,12 +162,22 @@ def replace_whole(before: Any, after: Any) -> list:
     return ["set_in", [], after]
 
 
+def encode_edit(edit: list) -> bytes:
+    """An edit's payload: its canonical JSON."""
+    return _core.canonical_json(edit)
+
+
 class Value(Versioned):
     """A Versioned that reads and writes like the int, dict, list, or set it
     holds.
 
-    Edits are encoded as JSON, so values must be JSON-serializable. Tuples
-    come back as lists.
+    The state lives in the Rust core as a persistent value, and edits apply
+    there natively: a write costs what it touches, and a snapshot costs
+    nothing. Reads convert to plain Python values.
+
+    Values must be JSON values (dict keys are strings, ints fit in i64 or
+    u64, floats are finite), or sets of scalars. Tuples come back as lists.
+    Sets keep `1`, `1.0` and `True` apart, which Python's sets don't.
 
     Args:
         initial: The starting value. It is copied.
@@ -185,17 +195,35 @@ class Value(Versioned):
     def __init__(self, initial, *, replica: str, order: OrderKey = clock_order):
         self._replica = replica
         super().__init__(
-            copy.deepcopy(initial),
-            encode=lambda edit: json.dumps(edit, sort_keys=True).encode("utf-8"),
+            initial,
+            encode=encode_edit,
             decode=json.loads,
             apply=apply_edit_in_place,
             order=order,
         )
 
+    def _make_log(self, initial) -> _core.ValueLog:
+        return _core.ValueLog(
+            initial, key=None if self._order is clock_order else self._order
+        )
+
+    @property
+    def value(self):
+        """The current value, a new copy."""
+        return self._log.value()
+
+    def same_value(self, other: Value) -> bool:
+        """Whether another Value holds the same value, compared natively
+        (parts both share are skipped): stricter than `==`, as `1`, `1.0`
+        and `True` differ."""
+        return other is self or self._log.same(other._log)
+
     def __eq__(self, other):
         """Compares equal to its value, or to another Value with an equal
         value."""
         if isinstance(other, Value):
+            if self.same_value(other):
+                return True
             other = other._current()
         return self._current() == other
 
@@ -205,19 +233,22 @@ class Value(Versioned):
         return repr(self._current())
 
     def __bool__(self):
-        return bool(self._current())
+        return self._log.truthy()
 
     def __len__(self):
-        return len(self._current())
+        return self._log.length()
 
     def __iter__(self):
         return iter(self.value)
 
     def __contains__(self, item):
-        return item in self._current()
+        found = self._log.has(item)
+        return item in self._current() if found is None else found
 
     def __getitem__(self, key):
-        return copy.deepcopy(self._current()[key])
+        if isinstance(key, slice):
+            return self.value[key]
+        return self._log.item(key)
 
     def __setitem__(self, key, value):
         """Sets a dict key or list item.
@@ -229,14 +260,15 @@ class Value(Versioned):
             TypeError: If the value isn't a dict or list, or a dict key isn't
                 a string.
         """
-        current = self._current()
-        if isinstance(current, list):
+        kind = self._log.kind()
+        if kind == "list":
             key = index(key)
+            length = self._log.length()
             if key < 0:
-                key += len(current)
-            if not 0 <= key < len(current):
+                key += length
+            if not 0 <= key < length:
                 raise IndexError("list assignment index out of range")
-        elif not isinstance(current, dict):
+        elif kind != "dict":
             raise TypeError("item assignment requires a dict or list")
         elif not isinstance(key, str):
             raise TypeError("this codec requires string dict keys")
@@ -277,7 +309,7 @@ class Value(Versioned):
         Raises:
             TypeError: If the value isn't a list.
         """
-        if not isinstance(self._current(), list):
+        if self._log.kind() != "list":
             raise TypeError("append requires a list")
         self.write(("append", item), replica=self._replica)
 
@@ -287,8 +319,7 @@ class Value(Versioned):
         Raises:
             TypeError: If the value isn't a set, or the item isn't a scalar.
         """
-        current = self._current()
-        if not isinstance(current, set):
+        if self._log.kind() != "set":
             raise TypeError("add requires a set")
         hash(item)
         if type(item) not in (str, int, float, bool, type(None)):
@@ -307,7 +338,7 @@ class Value(Versioned):
         Raises:
             TypeError: If the value or the amount isn't an int.
         """
-        if type(self._current()) is not int or type(amount) is not int:
+        if self._log.kind() != "int" or type(amount) is not int:
             raise TypeError("this adapter supports += for integers")
         self.write(("increment", amount), replica=self._replica)
         return self

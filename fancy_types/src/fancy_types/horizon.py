@@ -24,12 +24,15 @@ every horizon that includes it, so nothing is forgotten without it.
 
 Digests that differ at one clock mean the replicas diverged (different
 rules, or a bug). That clock is never agreed; `diverged_clocks` names it.
+
+The functions are the Rust core's (`fancy_core::horizon`), the reference.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
+from fancy_types import _core
 from fancy_types.hashing import Hash
 
 Marks = Mapping[int, Hash]
@@ -48,10 +51,7 @@ def horizon_of(latest: int, heard: Iterable[int | None]) -> int:
         The lowest of them, or 0 while some replica hasn't been heard from
         in full.
     """
-    clocks = list(heard)
-    if any(clock is None for clock in clocks):
-        return 0
-    return min([latest, *clocks])  # type: ignore[list-item]
+    return _core.horizon_of(latest, list(heard))
 
 
 def snap_to(clock: int, every: int) -> int:
@@ -61,9 +61,7 @@ def snap_to(clock: int, every: int) -> int:
     Raises:
         ValueError: If `every` isn't positive.
     """
-    if every <= 0:
-        raise ValueError(f"every must be positive, got {every}")
-    return clock - clock % every
+    return _core.snap_to(clock, every)
 
 
 def agreed_clock(own: Marks, others: Iterable[Marks]) -> int | None:
@@ -76,17 +74,9 @@ def agreed_clock(own: Marks, others: Iterable[Marks]) -> int | None:
     Returns:
         The clock, or None if there is none yet.
     """
-    marks = [own, *others]
-    shared = set(own).intersection(*marks[1:])
-    agreed = [clock for clock in shared if len({m[clock] for m in marks}) == 1]
-    return max(agreed, default=None)
+    return _core.agreed_clock(dict(own), [dict(marks) for marks in others])
 
 
 def diverged_clocks(own: Marks, others: Iterable[Marks]) -> list[int]:
     """The clocks where some replica's digest differs from ours, in order."""
-    others = list(others)
-    return sorted(
-        clock
-        for clock, digest in own.items()
-        if any(clock in m and m[clock] != digest for m in others)
-    )
+    return _core.diverged_clocks(dict(own), [dict(marks) for marks in others])

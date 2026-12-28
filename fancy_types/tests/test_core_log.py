@@ -173,6 +173,39 @@ class ChangeClassTests(unittest.TestCase):
             Change(1, "a", b"x").clock = 2
 
 
+class PullTests(unittest.TestCase):
+    """What a pull takes, compared natively between two core logs."""
+
+    def counter(self):
+        return _core.Log(0, lambda state, change: state + 1, lambda state: state)
+
+    def test_lacking_from_skips_held_and_retired(self):
+        a, b = self.counter(), self.counter()
+        shared = b.write("b", b"1")
+        a.merge([shared])
+        gone = b.write("b", b"2")
+        kept = b.write("b", b"3")
+        a.retire(gone.digest(), gone.clock)
+        self.assertEqual(a.lacking_from(b), [kept])
+        self.assertEqual(a.lacking_from(a), [])
+        self.assertEqual(self.counter().lacking_from(self.counter()), [])
+
+    def test_lacking_from_crosses_log_kinds(self):
+        values = _core.ValueLog({})
+        change = values.write("v", b'["set_in",["a"],1]')
+        self.assertEqual(self.counter().lacking_from(values), [change])
+        with self.assertRaises(TypeError):
+            values.lacking_from([change])
+
+    def test_see_changes(self):
+        log = self.counter()
+        log.see_changes([])
+        self.assertEqual(log.clock, 0)
+        log.see_changes([Change(7, "x", b""), Change(3, "y", b"")])
+        self.assertEqual(log.clock, 7)
+        self.assertGreater(log.write("a", b"").clock, 7)
+
+
 class PerformanceTests(unittest.TestCase):
     """Not pass/fail on speed: prints the numbers, and fails only far from
     what the core should manage."""

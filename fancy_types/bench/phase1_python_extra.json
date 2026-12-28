@@ -1,0 +1,97 @@
+[
+ {
+  "operation": "Value.append",
+  "size": 100,
+  "seconds": 0.0010341659653931856
+ },
+ {
+  "operation": "Value.append",
+  "size": 1000,
+  "seconds": 0.008704665931873024
+ },
+ {
+  "operation": "Value.append",
+  "size": 10000,
+  "seconds": 0.06997795903589576
+ },
+ {
+  "operation": "Value.append",
+  "size": 100000,
+  "seconds": 0.6304730420233682
+ },
+ {
+  "operation": "Value.set_in, 100 keys",
+  "size": 100,
+  "seconds": 0.00031233299523591995
+ },
+ {
+  "operation": "Value.set_in, 100 keys",
+  "size": 1000,
+  "seconds": 0.0033395420759916306
+ },
+ {
+  "operation": "Value.set_in, 100 keys",
+  "size": 10000,
+  "seconds": 0.0333934169029817
+ },
+ {
+  "operation": "Value.set_in, 100 keys",
+  "size": 100000,
+  "seconds": 0.34454587497748435
+ },
+ {
+  "operation": "Value merge into a new replica",
+  "size": 100,
+  "seconds": 0.00031462498009204865
+ },
+ {
+  "operation": "Value merge into a new replica",
+  "size": 1000,
+  "seconds": 0.0036671250127255917
+ },
+ {
+  "operation": "Value merge into a new replica",
+  "size": 10000,
+  "seconds": 0.03797100007068366
+ },
+ {
+  "operation": "Value merge into a new replica",
+  "size": 100000,
+  "seconds": 0.39500333403702825
+ },
+ {
+  "operation": "Value squash, drop_redundant (100 keys)",
+  "size": 100,
+  "seconds": 0.020702750072814524
+ },
+ {
+  "operation": "Value squash, drop_redundant (100 keys)",
+  "size": 1000,
+  "seconds": 1.0217613329878077
+ },
+ {
+  "operation": "Value squash, drop_redundant (100 keys)",
+  "size": 10000,
+  "seconds": 108.14420595800038
+ },
+ {
+  "operation": "Versioned.sync (n/2 each)",
+  "size": 100,
+  "seconds": 0.00038925011176615953
+ },
+ {
+  "operation": "Versioned.sync (n/2 each)",
+  "size": 1000,
+  "seconds": 0.0037821660516783595
+ },
+ {
+  "operation": "Versioned.sync (n/2 each)",
+  "size": 10000,
+  "seconds": 0.04432812496088445
+ },
+ {
+  "operation": "Versioned.sync (n/2 each)",
+  "size": 100000,
+  "seconds": 0.512709999922663
+ }
+]

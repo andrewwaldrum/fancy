@@ -159,7 +159,7 @@ pub fn hex_of(bytes: &[u8]) -> String {
 }
 
 pub fn bytes_of_hex(text: &str) -> Result<Vec<u8>, String> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return Err(format!("odd hex length: {text:?}"));
     }
     (0..text.len())

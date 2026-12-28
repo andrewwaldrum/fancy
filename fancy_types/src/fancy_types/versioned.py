@@ -29,7 +29,6 @@ from fancy_types.change import (
     active,
     clock_order,
     memoized,
-    required,
 )
 from fancy_types.squash import Keyframe, Run, SquashMethod, drop_redundant
 
@@ -103,12 +102,17 @@ class Versioned(Generic[State, Edit]):
             else memoized(self._apply_change, key, self._results)
         )
         self._base: Keyframe[State] | None = None
-        self._log = _core.Log(
+        self._log = self._make_log(initial)
+
+    def _make_log(self, initial: State) -> Any:
+        """The core log that holds the changes and the current state. A
+        subclass with native rules (see `Value`) makes its own."""
+        return _core.Log(
             initial,
             self._step,
             copy.deepcopy,
-            key=None if order is clock_order else order,
-            undoes=None if undoes is None else self._undo_target,
+            key=None if self._order is clock_order else self._order,
+            undoes=None if self._undoes is None else self._undo_target,
         )
 
     # --- writing ---
@@ -159,7 +163,7 @@ class Versioned(Generic[State, Edit]):
         A later write here must come after everything this replica has seen.
         Otherwise a skipped change could arrive later and undo it.
         """
-        self._log.see(max((c.clock for c in changes), default=0))
+        self._log.see_changes(changes)
 
     # --- reading ---
 
@@ -244,9 +248,6 @@ class Versioned(Generic[State, Edit]):
 
     # --- minimal changes ---
 
-    def _held(self) -> dict[Hash, Change]:
-        return {c.digest(): c for c in self._log.changes()}
-
     def required_changes(self, offered: Iterable[Change]) -> list[Change]:
         """Finds the offered changes this replica needs.
 
@@ -260,9 +261,7 @@ class Versioned(Generic[State, Edit]):
         Returns:
             The changes to take, in apply order.
         """
-        held = self._held()
-        new = {c.digest(): c for c in offered if c.digest() not in held}
-        return required(self._initial, held, new, self._step, self._order)
+        return self._log.required(list(offered))
 
     def minimal_changes(self) -> list[Change]:
         """Finds an irredundant subset of this replica's changes.
@@ -271,7 +270,7 @@ class Versioned(Generic[State, Edit]):
             Changes, in apply order, that replay from the initial state to
             the current one.
         """
-        return required(self._initial, {}, self._held(), self._step, self._order)
+        return self._log.required(self._log.changes(), held=[])
 
     # --- making history smaller ---
 
@@ -299,7 +298,13 @@ class Versioned(Generic[State, Edit]):
         changes = self._run_through(through)
         applied = active(changes, self._undo_target)
         run = Run(
-            self._initial, changes, applied, self._step, self._order, self._encode
+            self._initial,
+            changes,
+            applied,
+            self._step,
+            self._order,
+            self._encode,
+            lambda offered: self._log.required(offered, held=[]),
         )
         replacements = method(run)
         kept = {c.digest() for c in replacements}
@@ -370,7 +375,7 @@ class Versioned(Generic[State, Edit]):
         """
         if mode not in SYNC_MODES:
             raise ValueError(f"mode must be one of {SYNC_MODES}, got {mode!r}")
-        offered = other.get_changes(self.missing_hashes(other.hashes()))
+        offered = self._log.lacking_from(other._log)
         self._see(offered)
         self.merge(offered if mode == "all" else self.required_changes(offered))
 
@@ -386,7 +391,7 @@ class Versioned(Generic[State, Edit]):
             True if `other` holds hashes this replica lacks and, for
             "required", has a different state.
         """
-        lacking = self.missing_hashes(other.hashes())
+        lacking = self._log.lacking_from(other._log)
         return bool(lacking) and (mode == "all" or self._current() != other._current())
 
     def sync(self, other: Versioned[State, Edit], mode: SyncMode = "all") -> None:
