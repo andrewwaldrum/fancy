@@ -1,0 +1,540 @@
+"""Store and Refs: every store keeps what it's given, the same way; refs
+change only by compare-and-swap; stores of your own compose with the
+core's, and what they give back is checked."""
+
+import threading
+import time
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from fancy_types import Change, _core
+from fancy_types.store import (
+    Meta,
+    cached,
+    dir_refs,
+    dir_store,
+    kept,
+    layered,
+    memory_refs,
+    memory_store,
+    placed,
+    repository,
+)
+
+MISSING = _core.hash_bytes("blob", b"never put")
+
+
+class DictStore:
+    """A store of your own: a dict, and a count of the calls it gets."""
+
+    def __init__(self):
+        self.objects = {}
+        self.calls = {"put": 0, "get": 0, "has": 0, "digests": 0}
+
+    def put(self, digest, kind, body):
+        self.calls["put"] += 1
+        self.objects.setdefault(digest, (kind, body))
+
+    def get(self, digest):
+        self.calls["get"] += 1
+        return self.objects.get(digest)
+
+    def has(self, digest):
+        self.calls["has"] += 1
+        return digest in self.objects
+
+    def digests(self):
+        self.calls["digests"] += 1
+        return list(self.objects)
+
+
+# region: every store
+
+
+class Contract:
+    """What every store does. Subclasses say how to make one."""
+
+    def make(self):
+        raise NotImplementedError
+
+    def setUp(self):
+        self.temporary = TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.store = self.make()
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_bytes_come_back_as_they_went_in(self):
+        for body in (b"hello", b"", b"\0\n\xff" * 100, bytes(range(256))):
+            digest = self.store.put(body)
+            self.assertEqual(digest, _core.hash_bytes("blob", body))
+            self.assertEqual(self.store.get(digest), ("blob", body))
+
+    def test_the_kind_is_kept_and_hashed(self):
+        a = self.store.put(b"x", "blob")
+        b = self.store.put(b"x", "note")
+        self.assertNotEqual(a, b)
+        self.assertEqual(self.store.get(b), ("note", b"x"))
+
+    def test_putting_twice_is_once(self):
+        first = self.store.put(b"same")
+        self.assertEqual(self.store.put(b"same"), first)
+        self.assertEqual(self.store.digests(), {first})
+
+    def test_values_are_kept_as_canonical_json(self):
+        value = {"b": [1, 2.5, None], "a": "é"}
+        digest = self.store.put_value(value)
+        self.assertEqual(digest, _core.hash_value("value", value))
+        self.assertEqual(self.store.get_value(digest), value)
+        self.assertEqual(self.store.get(digest)[1], _core.canonical_json(value))
+
+    def test_changes_are_kept_under_their_own_digest(self):
+        changes = [Change(i, "r", f"edit {i}\n\0".encode()) for i in range(5)]
+        squash = Change.combining("squash", b"all", changes)
+        self.assertEqual(self.store.put_changes(changes + [squash]), 6)
+        for change in changes + [squash]:
+            self.assertEqual(self.store.get_change(change.digest()), change)
+        wanted = [changes[2].digest(), MISSING, squash.digest()]
+        self.assertEqual(self.store.get_changes(wanted), [changes[2], squash])
+        self.assertEqual(self.store.put_change(changes[0]), changes[0].digest())
+
+    def test_what_isnt_there_is_none(self):
+        self.assertIsNone(self.store.get(MISSING))
+        self.assertIsNone(self.store.get_change(MISSING))
+        self.assertFalse(self.store.has(MISSING))
+        self.assertNotIn(MISSING, self.store)
+        self.assertEqual(self.store.get_changes([]), [])
+
+    def test_has_and_digests_agree(self):
+        digests = {self.store.put(bytes([i])) for i in range(50)}
+        self.assertEqual(self.store.digests(), digests)
+        self.assertTrue(all(d in self.store for d in digests))
+
+    def test_a_blob_isnt_a_change(self):
+        digest = self.store.put(b"just bytes")
+        with self.assertRaises(ValueError):
+            self.store.get_change(digest)
+
+    def test_malformed_input_is_refused(self):
+        for bad in (
+            "",
+            "nope",
+            "fb1:" + "0" * 63,
+            "xx1:" + "0" * 64,
+            "fb1:" + "G" * 64,
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                self.store.get(bad)
+            with self.assertRaises(ValueError, msg=bad):
+                self.store.has(bad)
+        for kind in ("", "a\0b"):
+            with self.assertRaises(ValueError):
+                self.store.put(b"x", kind)
+        with self.assertRaises(TypeError):
+            self.store.put("text, not bytes")
+        with self.assertRaises((TypeError, ValueError)):
+            self.store.put_value({"a": object()})
+        with self.assertRaises(ValueError):
+            self.store.put_value(float("nan"))
+        with self.assertRaises(ValueError):
+            self.store.get_value(self.store.put(b"{}"))  # an fb1 digest
+        with self.assertRaises(TypeError):
+            self.store.put_changes([b"not a change"])
+        self.assertEqual(self.store.digests(), {self.store.put(b"{}")})
+
+
+class MemoryStoreTests(Contract, unittest.TestCase):
+    def make(self):
+        return memory_store()
+
+
+class DirStoreTests(Contract, unittest.TestCase):
+    def make(self):
+        return dir_store(self.root)
+
+    def test_objects_are_files_like_gits(self):
+        digest = self.store.put(b"x")
+        hex = digest.split(":")[1]
+        path = self.root / "objects" / "fb1" / hex[:2] / hex[2:]
+        self.assertEqual(path.read_bytes(), b"blob\0x")
+
+    def test_its_all_there_after_a_restart(self):
+        digest = self.store.put_value([1, 2])
+        again = dir_store(self.root)
+        self.assertEqual(again.get_value(digest), [1, 2])
+
+    def test_a_damaged_file_is_found(self):
+        digest = self.store.put(b"good")
+        hex = digest.split(":")[1]
+        path = self.root / "objects" / "fb1" / hex[:2] / hex[2:]
+        for damage in (b"blob\0evil", b"no separator", b""):
+            path.write_bytes(damage)
+            with self.assertRaises(ValueError):
+                self.store.get(digest)
+
+    def test_nothing_there_is_an_empty_store(self):
+        self.assertEqual(dir_store(self.root / "not" / "yet").digests(), set())
+
+    def test_a_file_where_the_root_should_be_is_an_os_error(self):
+        blocked = self.root / "file"
+        blocked.write_text("in the way")
+        with self.assertRaises(OSError):
+            dir_store(blocked).put(b"x")
+
+
+class PythonStoreTests(Contract, unittest.TestCase):
+    """A store of your own, passed through a composition so the core
+    calls it."""
+
+    def make(self):
+        self.mine = DictStore()
+        return layered(memory_store(), self.mine)
+
+
+class CachedTests(Contract, unittest.TestCase):
+    def make(self):
+        self.mine = DictStore()
+        return cached(self.mine, 1000)
+
+    def test_a_cached_read_skips_the_store(self):
+        digest = self.store.put(b"hot")
+        before = self.mine.calls["get"]
+        for _ in range(10):
+            self.assertEqual(self.store.get(digest), ("blob", b"hot"))
+        self.assertEqual(self.mine.calls["get"], before)
+
+    def test_a_budget_of_nothing_caches_nothing(self):
+        mine = DictStore()
+        store = cached(mine, 0)
+        digest = store.put(b"x")
+        store.get(digest)
+        store.get(digest)
+        self.assertEqual(mine.calls["get"], 2)
+
+    def test_the_least_recent_leave_first(self):
+        mine = DictStore()
+        store = cached(mine, 3 * 25)  # three objects of 25 bytes
+        a, b, c, d = (store.put(bytes([i]) * 20) for i in range(4))
+        store.get(b)  # b, c, d are held; a left when d came
+        before = mine.calls["get"]
+        for digest in (b, c, d):
+            store.get(digest)
+        self.assertEqual(mine.calls["get"], before)
+        store.get(a)
+        self.assertEqual(mine.calls["get"], before + 1)
+
+
+class LayeredTests(Contract, unittest.TestCase):
+    def make(self):
+        self.fast, self.slow = memory_store(), dir_store(self.root)
+        return layered(self.fast, self.slow)
+
+    def test_a_read_from_slow_fills_fast(self):
+        digest = self.slow.put(b"deep")
+        self.assertNotIn(digest, self.fast)
+        self.assertEqual(self.store.get(digest), ("blob", b"deep"))
+        self.assertIn(digest, self.fast)
+
+    def test_a_put_goes_to_both(self):
+        digest = self.store.put(b"both")
+        self.assertIn(digest, self.fast)
+        self.assertIn(digest, self.slow)
+
+
+class PlacedTests(Contract, unittest.TestCase):
+    def make(self):
+        self.small, self.large = memory_store(), memory_store()
+        return placed(lambda meta: int(meta.size > 16), [self.small, self.large])
+
+    def test_each_goes_where_chosen(self):
+        tiny = self.store.put(b"tiny")
+        big = self.store.put(b"x" * 100)
+        self.assertEqual((tiny in self.small, tiny in self.large), (True, False))
+        self.assertEqual((big in self.small, big in self.large), (False, True))
+
+    def test_choose_sees_a_changes_clock_and_replica(self):
+        seen = []
+        store = placed(lambda meta: seen.append(meta) or 0, [memory_store()])
+        change = Change(12, "player-1", b"{}")
+        store.put_change(change)
+        store.put(b"x")
+        self.assertIsInstance(seen[0], Meta)
+        self.assertEqual(
+            (seen[0].kind, seen[0].clock, seen[0].replica, seen[0].digest),
+            ("change", 12, "player-1", change.digest()),
+        )
+        self.assertEqual(
+            (seen[1].kind, seen[1].clock, seen[1].replica, seen[1].size),
+            ("blob", None, None, 6),
+        )
+        self.assertIn("player-1", repr(seen[0]))
+
+    def test_a_bad_choice_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            placed(lambda meta: 5, [memory_store()]).put(b"x")
+        with self.assertRaises(TypeError):
+            placed(lambda meta: "first", [memory_store()]).put(b"x")
+        with self.assertRaises(OverflowError):
+            placed(lambda meta: -1, [memory_store()]).put(b"x")
+
+    def test_what_choose_raises_reaches_you(self):
+        def choose(meta):
+            raise KeyError("no room")
+
+        with self.assertRaises(KeyError):
+            placed(choose, [memory_store()]).put(b"x")
+
+    def test_no_stores_holds_nothing(self):
+        store = placed(lambda meta: 0, [])
+        self.assertEqual(store.digests(), set())
+        self.assertIsNone(store.get(MISSING))
+
+
+class KeptTests(Contract, unittest.TestCase):
+    def make(self):
+        self.mine = DictStore()
+        return kept(lambda meta: meta.kind == "change", self.mine)
+
+    def test_kept_objects_are_read_from_memory(self):
+        change = Change(1, "a", b"1")
+        self.store.put_change(change)
+        blob = self.store.put(b"cold")
+        before = self.mine.calls["get"]
+        self.store.get_change(change.digest())
+        self.assertEqual(self.mine.calls["get"], before)
+        self.store.get(blob)
+        self.store.get(blob)
+        self.assertEqual(self.mine.calls["get"], before + 2)
+
+
+# endregion
+
+# region: stores of your own
+
+
+class LyingStore(DictStore):
+    """Gives back something other than what it was given."""
+
+    def get(self, digest):
+        found = super().get(digest)
+        return None if found is None else (found[0], found[1] + b"!")
+
+
+class YourStoreTests(unittest.TestCase):
+    def test_what_it_gives_back_is_checked(self):
+        store = cached(LyingStore(), 0)
+        name = store.put(b"true")
+        with self.assertRaises(ValueError):
+            store.get(name)
+        with self.assertRaises(ValueError):
+            store.get_change(store.put_change(Change(1, "a", b"x")))
+
+    def test_what_it_raises_reaches_you_unchanged(self):
+        class Failing(DictStore):
+            def get(self, digest):
+                raise ConnectionError("database away")
+
+        store = cached(Failing(), 0)
+        name = store.put(b"x")
+        with self.assertRaisesRegex(ConnectionError, "database away"):
+            store.get(name)
+
+    def test_bad_answers_are_refused(self):
+        class Wrong(DictStore):
+            def get(self, digest):
+                return "not a pair"
+
+            def digests(self):
+                return ["not a digest"]
+
+        store = cached(Wrong(), 0)
+        name = store.put(b"x")
+        with self.assertRaises(TypeError):
+            store.get(name)
+        with self.assertRaises(ValueError):
+            store.digests()
+
+    def test_a_store_needs_all_four_methods(self):
+        class Half:
+            def put(self, digest, kind, body):
+                pass
+
+            def get(self, digest):
+                return None
+
+        with self.assertRaisesRegex(TypeError, "has no has"):
+            cached(Half(), 10)
+        with self.assertRaises(TypeError):
+            layered(memory_store(), 5)
+
+    def test_compositions_nest(self):
+        slow = DictStore()
+        store = cached(
+            layered(memory_store(), placed(lambda m: 0, [kept(lambda m: True, slow)])),
+            1 << 20,
+        )
+        digest = store.put_value({"deep": True})
+        self.assertEqual(store.get_value(digest), {"deep": True})
+        self.assertIn(digest, slow.objects)
+        self.assertIn("cached(layered(memory_store()", repr(store))
+
+
+# endregion
+
+# region: refs
+
+
+class RefsContract:
+    def make(self):
+        raise NotImplementedError
+
+    def setUp(self):
+        self.temporary = TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.refs = self.make()
+        self.a = _core.hash_bytes("blob", b"a")
+        self.b = _core.hash_bytes("blob", b"b")
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_a_swap_happens_only_from_what_was_expected(self):
+        head = "heads/player-1"
+        self.assertIsNone(self.refs.read(head))
+        self.assertFalse(self.refs.swap(head, self.a, self.b))
+        self.assertTrue(self.refs.swap(head, None, self.a))
+        self.assertFalse(self.refs.swap(head, None, self.b))
+        self.assertEqual(self.refs.read(head), self.a)
+        self.assertTrue(self.refs.swap(head, self.a, self.b))
+        self.assertEqual(self.refs.read(head), self.b)
+        self.assertTrue(self.refs.swap(head, self.b, self.b))
+
+    def test_a_swap_to_none_removes(self):
+        self.refs.swap("keyframe", None, self.a)
+        self.assertFalse(self.refs.swap("keyframe", self.b, None))
+        self.assertTrue(self.refs.swap("keyframe", self.a, None))
+        self.assertIsNone(self.refs.read("keyframe"))
+        self.assertEqual(self.refs.names(), [])
+        self.assertTrue(self.refs.swap("never", None, None))
+
+    def test_names_are_sorted(self):
+        for name in ("z", "heads/b", "heads/a", "a.b-c_d"):
+            self.refs.swap(name, None, self.a)
+        self.assertEqual(self.refs.names(), ["a.b-c_d", "heads/a", "heads/b", "z"])
+
+    def test_bad_names_and_digests_are_refused(self):
+        for bad in ("", "/x", "x/", "a//b", ".x", "a/../b", "x.lock", "a b", "é"):
+            with self.assertRaises(ValueError, msg=bad):
+                self.refs.read(bad)
+            with self.assertRaises(ValueError, msg=bad):
+                self.refs.swap(bad, None, self.a)
+        with self.assertRaises(ValueError):
+            self.refs.swap("head", None, "not a digest")
+        self.assertEqual(self.refs.names(), [])
+
+    def test_racing_swaps_make_one_winner(self):
+        wins = []
+        start = threading.Barrier(8)
+
+        def race(i):
+            start.wait()
+            try:
+                if self.refs.swap("head", None, _core.hash_bytes("blob", bytes([i]))):
+                    wins.append(i)
+            except FileExistsError:
+                pass  # another held the lock: as good as losing
+
+        threads = [threading.Thread(target=race, args=(i,)) for i in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(wins), 1)
+        self.assertEqual(self.refs.read("head"), _core.hash_bytes("blob", bytes(wins)))
+
+
+class MemoryRefsTests(RefsContract, unittest.TestCase):
+    def make(self):
+        return memory_refs()
+
+
+class DirRefsTests(RefsContract, unittest.TestCase):
+    def make(self):
+        return dir_refs(self.root)
+
+    def test_a_ref_is_a_file_holding_a_digest(self):
+        self.refs.swap("heads/you", None, self.a)
+        self.assertEqual(
+            (self.root / "refs" / "heads" / "you").read_text(), self.a + "\n"
+        )
+        self.assertEqual(dir_refs(self.root).read("heads/you"), self.a)
+
+    def test_a_held_lock_stops_a_swap_and_says_so(self):
+        (self.root / "refs").mkdir()
+        (self.root / "refs" / "head.lock").write_text("")
+        with self.assertRaisesRegex(FileExistsError, "head.lock"):
+            self.refs.swap("head", None, self.a)
+        self.assertEqual(self.refs.names(), [])
+        (self.root / "refs" / "head.lock").unlink()
+        self.assertTrue(self.refs.swap("head", None, self.a))
+
+    def test_a_damaged_ref_is_refused(self):
+        self.refs.swap("head", None, self.a)
+        (self.root / "refs" / "head").write_text("garbage")
+        with self.assertRaises(ValueError):
+            self.refs.read("head")
+
+
+class RepositoryTests(unittest.TestCase):
+    def test_in_memory_by_default(self):
+        home = repository()
+        self.assertIsNone(home.root)
+        digest = home.store.put(b"x")
+        self.assertTrue(home.refs.swap("head", None, digest))
+
+    def test_in_a_directory_when_given_one(self):
+        with TemporaryDirectory() as root:
+            home = repository(root)
+            digest = home.store.put_value({"state": 1})
+            home.refs.swap("head", None, digest)
+            again = repository(Path(root))
+            self.assertEqual(
+                again.store.get_value(again.refs.read("head")), {"state": 1}
+            )
+
+
+# endregion
+
+# region: performance
+
+
+class PerformanceTests(unittest.TestCase):
+    """Slower isn't failing, but should be known: these print their times."""
+
+    def test_putting_and_getting_changes(self):
+        changes = [Change(i, "r", b'{"increment":1}') for i in range(10_000)]
+        with TemporaryDirectory() as root:
+            for name, store in (
+                ("memory", memory_store()),
+                ("dir", dir_store(root)),
+                ("cached dir", cached(dir_store(Path(root) / "c"), 1 << 24)),
+                ("your dict", cached(DictStore(), 0)),
+            ):
+                start = time.perf_counter()
+                store.put_changes(changes)
+                put = time.perf_counter() - start
+                digests = [c.digest() for c in changes]
+                start = time.perf_counter()
+                got = store.get_changes(digests)
+                read = time.perf_counter() - start
+                self.assertEqual(len(got), len(changes))
+                print(
+                    f"\n{name} store, 10k changes: put {put * 1e3:.0f} ms, get {read * 1e3:.0f} ms",
+                    end="",
+                )
+                self.assertLess(put + read, 30.0)
+
+
+# endregion

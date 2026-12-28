@@ -1,4 +1,4 @@
-"""Motion: workers walk the honeycomb's floors; ships fly through it.
+"""Motion: bots walk the honeycomb's floors; ships fly through it.
 
 Entities aren't cells. Each has a position anywhere in space and a
 radius, and moves in small steps through what's empty: the honeycomb is
@@ -6,13 +6,13 @@ what they bump into, not where they live. A body is free where its
 centre and ten probes at its radius (six along the axes, four between
 them across) are all out of solid pieces (at the finest level they're
 broken to), inside the world, and out of every tower and building. So a
-worker, nearly a slab high and wide, needs a hole about that big to pass.
+bot, nearly a slab high and wide, needs a hole about that big to pass.
 
-Workers walk. One is held up when there's something solid (or a tower
+Bots walk. One is held up when there's something solid (or a tower
 or building) just under its feet; one that isn't falls. A walking step
 is horizontal, an axis at a time, and an axis that's blocked is dropped,
-so a worker slides along walls. A blocked axis tries to MOTION.climb one slab
-first, onto what blocked it. A worker that's walked off an edge falls
+so a bot slides along walls. A blocked axis tries to MOTION.climb one slab
+first, onto what blocked it. A bot that's walked off an edge falls
 next, straight down, as far as MOTION.fall a step, to where it lands. Space is level slabs
 one unit high (honeycomb.py), so floors are level and a tunnel one slab
 high, with steps of one slab, can be walked both ways.
@@ -42,7 +42,7 @@ QUANTUM = 64
 
 
 def lifts() -> tuple[float, ...]:
-    """The heights a worker's blocked step tries to climb, least first,
+    """The heights a bot's blocked step tries to climb, least first,
     to MOTION.climb."""
     return tuple(MOTION.climb * k / 4 for k in (1, 2, 3, 4))
 
@@ -68,7 +68,7 @@ FEET: tuple[tuple[float, float], ...] = (
     (0, 0.5),
     (0, -0.5),
 )
-"""Where under a worker (in its radius) what holds it up is looked for."""
+"""Where under a bot (in its radius) what holds it up is looked for."""
 
 
 def quantize(point: Position) -> Position:
@@ -180,7 +180,7 @@ def is_supported(world: World, state: dict, point: Position, radius: float) -> b
 def python_is_supported(
     world: World, state: dict, point: Position, radius: float
 ) -> bool:
-    """Whether something holds a worker up at `point`: it can't sink
+    """Whether something holds a bot up at `point`: it can't sink
     MOTION.support lower, or there's a solid piece, a tower or a building just
     under its feet."""
     x, y, z = point
@@ -239,7 +239,7 @@ def landing(
 def python_landing(
     world: World, state: dict, here: Position, radius: float, top: float
 ) -> Position | None:
-    """Where a worker that isn't held up falls to in a step (MOTION.fall, or
+    """Where a bot that isn't held up falls to in a step (MOTION.fall, or
     less if it lands first); None if it's held up, or can't fall."""
     if is_supported(world, state, here, radius):
         return None
@@ -308,8 +308,8 @@ def python_walk(
     radius: float,
     top: float,
 ) -> Position:
-    """Where a worker's walking step of (dx, dz) from `here` ends (see
-    above): an axis at a time (the longer first), climbing once; a worker held up by nothing
+    """Where a bot's walking step of (dx, dz) from `here` ends (see
+    above): an axis at a time (the longer first), climbing once; a bot held up by nothing
     falls instead, and one that steps off an edge stops there to fall."""
     point = quantize(here)
     if (fallen := landing(world, state, point, radius, top)) is not None:
@@ -340,7 +340,7 @@ def is_walk_legal(
     top: float,
     longest: float,
 ) -> bool:
-    """A legal worker step (workers don't fly): a legal step that ends
+    """A legal bot step (bots don't fly): a legal step that ends
     held up; or, from footing, one that goes no higher (off an edge); or,
     from none, a fall straight down."""
     if not is_step_free(world, state, here, there, radius, top, longest):

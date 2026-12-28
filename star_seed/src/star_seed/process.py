@@ -19,6 +19,7 @@ outside it.
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import time
 import uuid
@@ -52,6 +53,24 @@ from .store import (
 )
 from .world import generate_world
 from .config import RUNTIME
+
+
+def is_port_free(port: int) -> bool:
+    """Whether a peer could listen on a local port now (binding it as the
+    peer's server does)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def ports_in_use(ports: list[int]) -> list[int]:
+    """The ports no peer could listen on now."""
+    return [port for port in ports if not is_port_free(port)]
+
 
 PAGE = Path(__file__).parent / "web" / "index.html"
 

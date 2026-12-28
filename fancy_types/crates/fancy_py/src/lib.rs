@@ -8,6 +8,7 @@ mod dependent;
 mod domains;
 mod horizon;
 mod log;
+mod store;
 mod value;
 
 use fancy_core::recipe::{self, Digest, Kind, MAX_DEPTH};
@@ -91,7 +92,7 @@ fn type_name_of(object: &Bound<'_, PyAny>) -> String {
         .unwrap_or_else(|_| "?".to_string())
 }
 
-fn kind_of(name: &str) -> PyResult<Kind<'_>> {
+pub(crate) fn kind_of(name: &str) -> PyResult<Kind<'_>> {
     Kind::new(name).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
@@ -159,6 +160,17 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<change::PyChange>()?;
     module.add_class::<log::PyLog>()?;
     module.add_class::<value::PyValueLog>()?;
+    module.add_class::<store::PyStore>()?;
+    module.add_class::<store::PyRefs>()?;
+    module.add_class::<store::PyMeta>()?;
+    module.add_function(wrap_pyfunction!(store::memory_store, module)?)?;
+    module.add_function(wrap_pyfunction!(store::dir_store, module)?)?;
+    module.add_function(wrap_pyfunction!(store::cached, module)?)?;
+    module.add_function(wrap_pyfunction!(store::layered, module)?)?;
+    module.add_function(wrap_pyfunction!(store::placed, module)?)?;
+    module.add_function(wrap_pyfunction!(store::kept, module)?)?;
+    module.add_function(wrap_pyfunction!(store::memory_refs, module)?)?;
+    module.add_function(wrap_pyfunction!(store::dir_refs, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_json, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_of_text, module)?)?;
     module.add_function(wrap_pyfunction!(hash_value, module)?)?;

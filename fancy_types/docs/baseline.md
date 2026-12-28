@@ -149,3 +149,16 @@ the phase 1 commit (`bench/phase1_python_extra.json`).
 - Digests now hash by eight of their own bytes (`DigestHasher`), not
   SipHash; that halved the cost of comparing logs.
 - star_seed: 3.4 ms a tick, unchanged, with the same final digest.
+
+### Squash, moved on
+
+After phase 2, squash's last Python loops moved into the log: the run's
+active changes (`Log.active_through`), retiring the run and merging what
+replaces it (`Log.replace`), and the change that covers a run
+(`Change.combining`). `combine_with` now reads the run's end state from the
+log's checkpoints instead of replaying it. Best of three, same machine:
+
+| operation | n=1,000 | n=10,000 | n=100,000 |
+|---|---|---|---|
+| squash, combine_with | 1.3 ms (was 5.9) | 12.8 ms (was 56.6) | 167.1 ms (was 600.3; 7.7× the baseline) |
+| Value squash, drop_redundant (100 keys) | 5.2 ms (was 55.0) | 51.4 ms (was 83.1) | 578.2 ms (was 900.4) |

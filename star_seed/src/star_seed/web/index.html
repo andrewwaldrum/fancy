@@ -86,8 +86,8 @@
   <div id="views"></div><canvas id="minimap"></canvas></div>
 <div id="winner"></div>
 <div id="options"><h3>GRAPHICS</h3></div>
-<div id="help"><span id="keys"></span> &nbsp; <b>TAB/F1-F3</b> REPLICA &nbsp; <b>V</b> OBSERVE/PLAY
-  &nbsp; <b>N</b> NEXT WORKER &nbsp; <b>M</b> MAP &nbsp; <b>T</b> TAGS &nbsp; <b>X</b> UNDERGROUND &nbsp; <b>G</b> GRAPHICS &nbsp; <b>P</b> CUT LINK</div>
+<div id="help"><span id="keys"></span> &nbsp; <b>TAB/F1-F9</b> REPLICA &nbsp; <b>V</b> OBSERVE/PLAY
+  &nbsp; <b>N</b> NEXT BOT &nbsp; <b>M</b> MAP &nbsp; <b>T</b> TAGS &nbsp; <b>X</b> UNDERGROUND &nbsp; <b>G</b> GRAPHICS &nbsp; <b>P</b> CUT LINK</div>
 <script id="mesher">
 "use strict";
 // The mesher: what the page and its Web Worker share (this script is the worker's source too).
@@ -399,8 +399,22 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
 "use strict";
 
 // =================================================================== palette
-const TEAM_COLORS = { you: "#00f0ff", "bot-1": "#ff8a3d", "bot-2": "#b4ff3a" };
-const teamColor = (owner) => hex(TEAM_COLORS[owner] || "#ffffff");
+// A team's colour: yours, then a palette for player-1, player-2, …; past it, hues a golden
+// angle apart. Anything else is white.
+const TEAM_PALETTE = ["#ff8a3d", "#b4ff3a", "#ff4fd8", "#ffd23f", "#8a7dff", "#3dffc5"];
+function teamHex(owner) {
+  if (owner === "you") return "#00f0ff";
+  const number = /^player-(\d+)$/.exec(owner || "");
+  if (!number) return "#ffffff";
+  const index = +number[1] - 1;
+  if (index < TEAM_PALETTE.length) return TEAM_PALETTE[index];
+  const hue = (index * 137.508) % 360, f = (n) => {
+    const k = (n + hue / 30) % 12, level = 0.6 - 0.4 * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(level * 255).toString(16).padStart(2, "0");
+  };
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+const teamColor = (owner) => hex(teamHex(owner));
 // The two resources, as the frame lists them: [crystal, bloom].
 const CRYSTAL_GLOW = [1.4, 0.25, 1.2];
 const BLOOM_GLOW = [1.5, 1.05, 0.2];
@@ -596,7 +610,7 @@ function makeModels(gl) {
   const engine = (x) => ({ solid: cylinderSolid(0.075, 0.34, 10), at: compose(translate([x, -0.01, 0.4]), rotateX(Math.PI / 2)), shade: 1.5, edge: 1.4 });
   const wing = (x, yaw) => ({ solid: boxSolid(0.62, 0.035, 0.3), at: compose(translate([x, -0.03, 0.12]), rotateY(yaw)), shade: 0.3, edge: 1.2 });
   return {
-    drone: makeModel(gl, [
+    bot: makeModel(gl, [
       { solid: octaSolid(0.24, 0.12, 0.3), shade: 0.4, edge: 1.5 },
       { solid: tetraSolid(0.09), at: translate([0, 0.08, -0.13]), shade: 1.8, edge: 1.8 },
       arm(Math.PI / 4), arm(-Math.PI / 4),
@@ -970,7 +984,7 @@ class View {
     this.shown = new Map();   // entity -> where it's drawn, easing toward where it is
     this.tags = new Map();
     this.seaPlane = null; this.size = [0, 0]; this.lastTime = performance.now(); this.frameNumber = 0;
-    this.drones = []; this.ships = []; this.buildings = [];
+    this.bots = []; this.ships = []; this.buildings = [];
   }
 
   get frame() { return shown() && shown().frame; }
@@ -1030,7 +1044,7 @@ class View {
   updateShown(dt) {
     const f = this.frame;
     this.frameNumber += 1;
-    this.drones = f.drones.map((d) => ({ id: d[0], key: "d:" + d[0], owner: d[4], cargo: d[5], task: d[6],
+    this.bots = f.bots.map((d) => ({ id: d[0], key: "d:" + d[0], owner: d[4], cargo: d[5], task: d[6],
       power: d[7], capacity: d[8], addons: d[9], s: this.ease("d:" + d[0], [d[1], d[2], d[3]], null, dt, 7) }));
     this.ships = f.ships.map((s) => ({ name: s[0], key: "s:" + s[0], cargo: s[5], power: s[6],
       s: this.ease("s:" + s[0], [s[1], s[2], s[3]], s[4], dt, 10) }));
@@ -1042,7 +1056,7 @@ class View {
   // What can be followed (picked with the mouse, or on the map), each with where it is now.
   followables() {
     const f = this.frame, things = [];
-    for (const d of this.drones) things.push({ key: d.key, at: d.s.p, owner: d.owner, what: d });
+    for (const d of this.bots) things.push({ key: d.key, at: d.s.p, owner: d.owner, what: d });
     for (const s of this.ships) things.push({ key: s.key, at: s.s.p, owner: s.name, what: s });
     for (const b of this.buildings) things.push({ key: b.key, at: b.at, owner: b.owner, what: b });
     for (const [owner, x, y, z, levels] of f.towers)
@@ -1074,10 +1088,10 @@ class View {
 
   drawEntities(time) {
     const f = this.frame, m = this.models;
-    for (const d of this.drones) {
+    for (const d of this.bots) {
       const p = d.s.p, tint = teamColor(d.owner), bob = Math.sin(time * 3 + p[0]) * 0.04;
       const body = compose(translate([p[0], p[1] + bob, p[2]]), rotateY((-d.s.yaw * Math.PI) / 180));
-      this.drawModel(m.drone, body, tint);
+      this.drawModel(m.bot, body, tint);
       for (const [x, z] of [[0.23, 0.23], [-0.23, 0.23], [0.23, -0.23], [-0.23, -0.23]])
         this.drawModel(m.rotor, compose(body, translate([x, 0.06, z]), rotateY(time * 14 + x * 3)), tint);
       this.drawCargo(body, d.cargo);
@@ -1121,7 +1135,7 @@ class View {
     }
   }
 
-  // A drone's load under it: a box per resource, as high as its share of a full load.
+  // A bot's load under it: a box per resource, as high as its share of a full load.
   drawCargo(body, cargo) {
     const carry = this.frame.carry;
     [CRYSTAL_GLOW, BLOOM_GLOW].forEach((glow, i) => {
@@ -1132,7 +1146,7 @@ class View {
     });
   }
 
-  // Ghosts: the drones and ships the ground hides, drawn only where it hides them, as glowing
+  // Ghosts: the bots and ships the ground hides, drawn only where it hides them, as glowing
   // outlines, so what's underground can be followed from anywhere.
   drawGhosts() {
     const gl = this.gl, u = this.mesh.uniforms, m = this.models;
@@ -1142,8 +1156,8 @@ class View {
       gl.uniformMatrix4fv(u.model, false, matrix); gl.uniform3fv(u.tint, tint);
       gl.bindVertexArray(model.faces.vao); gl.drawArrays(gl.TRIANGLES, 0, model.faces.count);
     };
-    for (const d of this.drones)
-      ghost(m.drone, compose(translate(d.s.p), rotateY((-d.s.yaw * Math.PI) / 180), scale([1.3, 1.3, 1.3])), teamColor(d.owner));
+    for (const d of this.bots)
+      ghost(m.bot, compose(translate(d.s.p), rotateY((-d.s.yaw * Math.PI) / 180), scale([1.3, 1.3, 1.3])), teamColor(d.owner));
     for (const s of this.ships)
       ghost(m.ship, compose(translate(s.s.p), rotateY((-s.s.yaw * Math.PI) / 180)), teamColor(s.name));
     gl.uniform1f(u.shell, 0);
@@ -1183,7 +1197,7 @@ class View {
     const fog = options.fog === "on" && !observing ? 1 : 0;
     this.element.classList.toggle("player", pilot.mode === "player");
     this.element.classList.toggle("locked", isLocked());
-    this.element.style.setProperty("--c", TEAM_COLORS[f.name] || "#fff");
+    this.element.style.setProperty("--c", teamHex(f.name));
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.framebuffer);
     gl.viewport(0, 0, w, h);
@@ -1309,7 +1323,7 @@ class View {
     return best;
   }
 
-  // Status tags: a drone's number, task and cargo; a tower's height and what the next level needs.
+  // Status tags: a bot's number, task and cargo; a tower's height and what the next level needs.
   drawTags(viewProj, eye) {
     const used = new Set();
     if (options.tags === "on") {
@@ -1337,20 +1351,20 @@ class View {
       const bars = (...parts) => `<i>${parts.map(([a, total, kind]) =>
         `<u class="${kind}" style="width:${Math.round(Math.min(1, a / (total || 1)) * 100 / parts.length)}%"></u>`).join("")}</i>`;
       const glyph = (good, text) => `<span class="${GOOD_GLYPHS[good][1]}">${GOOD_GLYPHS[good][0]}${text}</span>`;
-      for (const d of this.drones) {
+      for (const d of this.bots) {
         const number = d.id.split(".").pop(), mark = d.key === pilot.follow ? "▸" : "";
         const addons = d.addons.map((a) => GOOD_GLYPHS[a][0]).join("");
         place(d.key, [d.s.p[0], d.s.p[1] + 0.45, d.s.p[2]],
           `<b>${mark}${number}</b> ${TASKS[d.task] || d.task}${addons ? " " + addons : ""}` +
           bars([d.power, d.capacity, "power"], [d.cargo[0] + d.cargo[1], f.carry, ""]),
-          TEAM_COLORS[d.owner] || "#fff", "");
+          teamHex(d.owner), "");
       }
       for (const b of this.buildings) {
         const making = b.making ? ` ${GOOD_GLYPHS[b.making][0]}${b.progress}/${b.total}` : "";
         place(b.key, [b.at[0], b.at[1] + 0.7, b.at[2]],
           `${b.kind === "solar" ? "☀ SOLAR" : "⚙ FACTORY"}${making}` +
           bars([b.power, b.capacity, "power"], ...(b.making ? [[b.progress, b.total, "work"]] : [])),
-          TEAM_COLORS[b.owner] || "#fff", "building");
+          teamHex(b.owner), "building");
       }
       for (const [owner, x, y, z, levels, bank, cost, power] of f.towers) {
         const colony = colonyOf(owner), have = Object.fromEntries(f.goods.map((g, i) => [g, bank[i]]));
@@ -1362,8 +1376,8 @@ class View {
         if (levels < f.goal) html += `<br><em>NEXT ${glyph("segment", `${have.segment}/${cost[0]}`)} ` +
           `${glyph("crystal", `${have.crystal}/${cost[1]}`)} <span class="power">⚡${power}/${cost[2]}</span></em>` +
           bars([have.segment, cost[0], "work"], [have.crystal, cost[1], ""], [power, cost[2], "power"]);
-        html += `<br><em>${colony.drones} WORKERS · NEXT IN ${colony.next_worker}s</em>`;
-        place("t:" + owner, [x + 0.5, y + 2.4 + levels, z + 0.5], html, TEAM_COLORS[owner] || "#fff", "tower");
+        html += `<br><em>${colony.bots} BOTS · NEXT IN ${colony.next_bot}s</em>`;
+        place("t:" + owner, [x + 0.5, y + 2.4 + levels, z + 0.5], html, teamHex(owner), "tower");
       }
       // Stack tags that would overlap: nearest the bottom stays, the rest rise above it.
       placed.sort((a, b) => b.y - a.y);
@@ -1424,7 +1438,7 @@ function colonyOf(owner) {
 
 // =================================================================== the pilot
 // The view has a pilot: an observer, a free camera that sees the whole world (no fog, tags from
-// far off); following something (a worker, a ship, a building, a tower), from a camera that
+// far off); following something (a bot, a ship, a building, a tower), from a camera that
 // circles it; or the player, flying your ship (in your replica only). The observer looks by
 // dragging the mouse (or the arrow keys) and clicks to follow what's under the mouse; only the
 // player captures the mouse, and only when you click to steer: Esc lets it go.
@@ -1525,10 +1539,10 @@ function setMode(mode, follow = null) {
   drawKeys();
 }
 
-// The next worker of the shown replica's own colony to follow (from the one followed, if any).
-function followNextWorker() {
-  const own = view.drones.filter((d) => d.owner === shown().name);
-  const all = own.length ? own : view.drones;
+// The next bot of the shown replica's own colony to follow (from the one followed, if any).
+function followNextBot() {
+  const own = view.bots.filter((d) => d.owner === shown().name);
+  const all = own.length ? own : view.bots;
   if (!all.length) return;
   const at = all.findIndex((d) => d.key === pilot.follow);
   setMode("follow", all[(at + 1) % all.length].key);
@@ -1545,7 +1559,7 @@ function drawKeys() {
 
 // =================================================================== the map
 // The shown replica from above: the land by height and material, what's been carved out (bright),
-// towers, buildings, lines, workers and ships, and the camera. Click a thing to follow it, or the
+// towers, buildings, lines, bots and ships, and the camera. Click a thing to follow it, or the
 // land to look at it from there; drag to fly over.
 const minimap = {
   canvas: null, context: null, land: null, stale: true, landAt: 0, size: [0, 0], open: true,
@@ -1625,30 +1639,30 @@ const minimap = {
     c.drawImage(this.land, 0, 0, w, h);
     c.lineWidth = 1.5 * ratio;
     for (const [ax, ay, az, bx, by, bz, owner] of f.lines) {
-      c.strokeStyle = TEAM_COLORS[owner] || "#fff"; c.globalAlpha = 0.7;
+      c.strokeStyle = teamHex(owner); c.globalAlpha = 0.7;
       c.beginPath(); c.moveTo(...at([ax, ay, az])); c.lineTo(...at([bx, by, bz])); c.stroke();
     }
     c.globalAlpha = 1;
     for (const b of view.buildings) {
       const [x, y] = at(b.at);
-      c.fillStyle = TEAM_COLORS[b.owner] || "#fff";
+      c.fillStyle = teamHex(b.owner);
       c.fillRect(x - 2 * ratio, y - 2 * ratio, 4 * ratio, 4 * ratio);
     }
     for (const [owner, x, , z] of f.towers) {
       const [px, py] = at([x + 0.5, 0, z + 0.5]);
-      c.strokeStyle = c.fillStyle = TEAM_COLORS[owner] || "#fff";
+      c.strokeStyle = c.fillStyle = teamHex(owner);
       c.fillRect(px - 4 * ratio, py - 4 * ratio, 8 * ratio, 8 * ratio);
       c.strokeRect(px - 7 * ratio, py - 7 * ratio, 14 * ratio, 14 * ratio);
     }
-    for (const d of view.drones) {
+    for (const d of view.bots) {
       const [x, y] = at(d.s.p);
-      c.fillStyle = TEAM_COLORS[d.owner] || "#fff";
+      c.fillStyle = teamHex(d.owner);
       c.beginPath(); c.arc(x, y, (d.key === pilot.follow ? 3.5 : 2.2) * ratio, 0, 2 * Math.PI); c.fill();
       if (d.key === pilot.follow) { c.strokeStyle = "#fff"; c.beginPath(); c.arc(x, y, 6 * ratio, 0, 2 * Math.PI); c.stroke(); }
     }
     for (const s of view.ships) {
       const [x, y] = at(s.s.p), a = (s.s.yaw * Math.PI) / 180;
-      c.fillStyle = TEAM_COLORS[s.name] || "#fff";
+      c.fillStyle = teamHex(s.name);
       c.beginPath();
       c.moveTo(x + Math.sin(a) * 7 * ratio, y - Math.cos(a) * 7 * ratio);
       c.lineTo(x + Math.sin(a + 2.5) * 5 * ratio, y - Math.cos(a + 2.5) * 5 * ratio);
@@ -1675,7 +1689,7 @@ function drawViews() {
   const box = document.getElementById("views");
   const html = replicas.map((r, i) => {
     const f = r.frame, mark = f ? agreementMark(f) : "…";
-    return `<button class="view${i === shownIndex ? " shown" : ""}" data-index="${i}" style="--c:${TEAM_COLORS[r.name] || "#fff"}">` +
+    return `<button class="view${i === shownIndex ? " shown" : ""}" data-index="${i}" style="--c:${teamHex(r.name)}">` +
       `<kbd>F${i + 1}</kbd> ${r.name.toUpperCase()} ${mark}</button>`;
   }).join("");
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
@@ -1701,8 +1715,8 @@ function drawHud() {
     const plan = colony.strategy ? ` · ${colony.strategy.toUpperCase()}${colony.step ? ": " + colony.step.toUpperCase() : ""}` : "";
     const carrying = owner === you && ship
       ? ` · SHIP <span class="crystal">◆${ship[5][0]}</span> <span class="bloom">✿${ship[5][1]}</span> <span class="power">⚡${ship[6]}</span>` : "";
-    return `<span class="team" style="--c:${TEAM_COLORS[owner] || "#fff"}">${owner.toUpperCase()}` +
-      `<s><u style="width:${(levels / f.goal) * 100}%"></u></s>${levels}/${f.goal} · ${colony.drones}⛭ ` +
+    return `<span class="team" style="--c:${teamHex(owner)}">${owner.toUpperCase()}` +
+      `<s><u style="width:${(levels / f.goal) * 100}%"></u></s>${levels}/${f.goal} · ${colony.bots}⛭ ` +
       `<span class="power">⚡${power}</span>${plan}${carrying}</span>`;
   }).join("");
   const teamsBox = document.getElementById("teams");
@@ -1792,7 +1806,7 @@ addEventListener("keydown", (e) => {
     if (pilot.mode === "player") setMode("observer");
     else { showReplica(0); setMode("player"); }
   }
-  if (e.code === "KeyN") followNextWorker();
+  if (e.code === "KeyN") followNextBot();
   if (e.code === "Escape" && pilot.mode === "follow") setMode("observer");
   if (e.code === "KeyM") minimap.open = !minimap.open;
   if (e.code === "KeyB" && pilot.mode === "player") send({ dock: true });

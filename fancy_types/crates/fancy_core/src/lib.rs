@@ -10,4 +10,5 @@ pub mod horizon;
 pub mod log;
 pub mod recipe;
 pub mod required;
+pub mod store;
 pub mod value;

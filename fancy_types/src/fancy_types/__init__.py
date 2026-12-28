@@ -19,6 +19,8 @@ Modules, from the bottom up:
     dependent   Dependent: a Value recording what a thing depends on.
     domains     Domain, Domains: named parts and their values (versions).
     lists       as_list: one value or many, as a list.
+    store       Store and Refs: content by digest and the names pointing
+                at it; in a directory like git's, in memory, or composed.
     _core       the Rust core's binding, the reference under all of them:
                 recipes (docs/recipes.md), the logs (Log, ValueLog),
                 required, horizon, dependent graphs, domain rules.
@@ -41,5 +43,6 @@ from fancy_types.change import Change
 from fancy_types.dependent import Dependent
 from fancy_types.domains import Domain, Domains
 from fancy_types.squash import Keyframe, combine_with, drop_redundant
+from fancy_types.store import Repository, repository
 from fancy_types.value import Value
 from fancy_types.versioned import Versioned

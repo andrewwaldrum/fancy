@@ -35,6 +35,19 @@ impl Change {
         }))
     }
 
+    /// The change that replaces a run: at the run's latest clock, covering
+    /// every change of it and whatever those covered (so a replica that
+    /// never took an earlier squash among them drops its originals too).
+    /// None for an empty run.
+    pub fn combining(replica: &str, payload: &[u8], run: &[Change]) -> Option<Change> {
+        let clock = run.iter().map(Change::clock).max()?;
+        let covers = run
+            .iter()
+            .flat_map(|c| std::iter::once(c.digest()).chain(c.covers().iter().copied()))
+            .collect();
+        Some(Change::new(clock, replica, payload, covers))
+    }
+
     pub fn clock(&self) -> u64 {
         self.0.clock
     }
@@ -110,6 +123,22 @@ mod tests {
     fn digest_is_the_change_recipe() {
         let change = Change::new(3, "alice", b"x", vec![]);
         assert_eq!(change.digest(), recipe::hash_change(3, "alice", &[], b"x"));
+    }
+
+    #[test]
+    fn combining_covers_the_run_and_what_it_covered() {
+        assert!(Change::combining("squash", b"", &[]).is_none());
+        let old = Change::new(1, "a", b"x", vec![]);
+        let squash = Change::combining("squash", b"1", std::slice::from_ref(&old)).unwrap();
+        let late = Change::new(7, "b", b"y", vec![]);
+        let again = Change::combining("squash", b"2", &[late.clone(), squash.clone()]).unwrap();
+        assert_eq!(again.clock(), 7);
+        assert_eq!(again.covers().len(), 3);
+        for digest in [old.digest(), squash.digest(), late.digest()] {
+            assert!(again.covers().contains(&digest));
+        }
+        let reversed = Change::combining("squash", b"2", &[squash, late]).unwrap();
+        assert_eq!(again, reversed, "the run's order doesn't matter");
     }
 
     #[test]

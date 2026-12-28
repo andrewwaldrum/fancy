@@ -26,7 +26,7 @@ fn domain_error(error: DomainError) -> PyErr {
     PyValueError::new_err(error.0)
 }
 
-fn py_of_json<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn py_of_json<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
     py_of_value(py, &value_of_serde(value))
 }
 

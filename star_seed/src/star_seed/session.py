@@ -25,7 +25,21 @@ from .world import World, WorldSpec, generate_world
 from .config import PLANS, RUNTIME
 
 YOU: PeerName = "you"
-COLONIES: tuple[PeerName, ...] = ("bot-1", "bot-2")
+
+
+def player_names() -> tuple[PeerName, ...]:
+    """The automated players: player-1 to player-N, N from PLANS.players."""
+    return tuple(f"player-{number}" for number in range(1, PLANS.players + 1))
+
+
+def peer_names() -> tuple[PeerName, ...]:
+    """Every peer of a game: you, then the players."""
+    return (YOU, *player_names())
+
+
+def strategy_for(name: PeerName) -> str:
+    """A peer's strategy: its own in PLANS.strategy_of, else the default."""
+    return PLANS.strategy_of.get(name, PLANS.default_strategy)
 
 
 @dataclass
@@ -49,8 +63,8 @@ def start_session(spec: WorldSpec) -> Session:
     """A new world: a colony for each peer, and your ship."""
     world = generate_world(spec)
     peers = {
-        name: make_peer(name, world, name == YOU, strategy=PLANS.strategy_of[name])
-        for name in (YOU, *COLONIES)
+        name: make_peer(name, world, name == YOU, strategy=strategy_for(name))
+        for name in peer_names()
     }
     for peer in peers.values():
         start_peer(peer)

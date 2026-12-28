@@ -221,6 +221,20 @@ impl<R: Rules> Log<R> {
         }
     }
 
+    /// Replaces a run of changes with others that reach the same state (a
+    /// squash): retires each change of `run` that isn't a replacement, at
+    /// its own clock, then merges the replacements.
+    pub fn replace(&mut self, run: &[Change], replacements: Vec<Change>) -> Outcome<(), R> {
+        let kept: DigestSet = replacements.iter().map(Change::digest).collect();
+        for change in run {
+            let digest = change.digest();
+            if !kept.contains(&digest) {
+                self.retire(digest, change.clock());
+            }
+        }
+        self.merge(replacements)
+    }
+
     /// Starts again from a keyframe: its state is the new initial state, and
     /// every change at or before its clock is forgotten.
     pub fn rebase(&mut self, clock: u64, state: &R::State) -> Outcome<(), R> {
@@ -357,6 +371,22 @@ impl<R: Rules> Log<R> {
     /// The changes that step the state, in apply order.
     pub fn active(&self) -> Vec<Change> {
         let ordered = self.order.iter().map(|(_, digest)| *digest).collect();
+        self.active_among(ordered)
+            .iter()
+            .map(|d| self.entries[d].change.clone())
+            .collect()
+    }
+
+    /// The changes up to a clock that step the state, in apply order (all
+    /// of them if None): a squash's run, without its undos and what they
+    /// cancel.
+    pub fn active_through(&self, through: Option<u64>) -> Vec<Change> {
+        let ordered = self
+            .order
+            .iter()
+            .map(|(_, digest)| *digest)
+            .filter(|d| through.is_none_or(|t| self.entries[d].change.clock() <= t))
+            .collect();
         self.active_among(ordered)
             .iter()
             .map(|d| self.entries[d].change.clone())
@@ -548,6 +578,47 @@ mod tests {
 
     fn value(log: &mut Log<Counter>) -> i64 {
         *log.value().unwrap()
+    }
+
+    #[test]
+    fn active_through_leaves_out_undos_and_later_changes() {
+        let mut log = counter();
+        let a = log.write("r", b"1").unwrap();
+        let b = log.write("r", b"2").unwrap();
+        log.write("r", format!("undo {}", b.digest()).as_bytes())
+            .unwrap();
+        log.write("r", b"4").unwrap();
+        let through = log.active_through(Some(3));
+        assert_eq!(through, vec![a.clone()]);
+        assert_eq!(log.active_through(None).len(), 2);
+        assert!(log.active_through(Some(0)).is_empty());
+    }
+
+    #[test]
+    fn replace_retires_the_run_but_keeps_what_replaces_it() {
+        let mut log = counter();
+        let run: Vec<Change> = (0..10).map(|_| log.write("r", b"1").unwrap()).collect();
+        let later = log.write("r", b"5").unwrap();
+        // It covers the run but run[3], which is kept beside it.
+        let others = run
+            .iter()
+            .map(Change::digest)
+            .filter(|d| *d != run[3].digest());
+        let combined = Change::new(10, "squash", b"9", others.collect());
+        log.replace(&run, vec![combined.clone(), run[3].clone()])
+            .unwrap();
+        assert_eq!(value(&mut log), 15);
+        assert_eq!(log.len(), 3);
+        assert!(log.holds(&run[3].digest()) && log.holds(&later.digest()));
+        assert!(
+            run.iter()
+                .enumerate()
+                .all(|(i, c)| i == 3 || log.is_retired(&c.digest()))
+        );
+        log.merge(run.clone()).unwrap();
+        assert_eq!(log.len(), 3, "retired changes never come back");
+        log.replace(&[], vec![]).unwrap();
+        assert_eq!(value(&mut log), 15);
     }
 
     #[test]

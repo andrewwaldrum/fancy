@@ -10,7 +10,7 @@
     {"dock": true}       the ship's shards into its tower, and its power
                          topped up there, if near it
 
-The ship moves like a drone (motion.py): freely, sliding along what it
+The ship moves like a bot (motion.py): freely, sliding along what it
 bumps. Blasts land where a ray first meets a solid piece, found by
 marching through the world.
 """

@@ -1,6 +1,6 @@
-"""star_seed - drones mine a fractal world; peers sync it through fancy_types.
+"""star_seed - bots mine a fractal world; peers sync it through fancy_types.
 
-python -m star_seed play                 three peer processes; open the page
+python -m star_seed play                 a peer process for you and each player; open the page
 python -m star_seed play --seed 3        another world (its own store)
 python -m star_seed peer NAME --port P --peer NAME=URL ...   one peer
 python -m star_seed headless --ticks 600 the peers in one process, no view
@@ -20,42 +20,55 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from .effects import drones_of
+from .effects import bots_of
 from .session import (
-    COLONIES,
     YOU,
     certified_digest,
+    peer_names,
+    player_names,
     start_session,
     step_session,
+    strategy_for,
 )
 from .store import Recipe, StoreError, replay_stores, store_of, stores_by_world
 from .world import WorldSpec
-from .config import ECONOMY, PLANS, RUNTIME, ConfigError, use_config_file
+from .config import ECONOMY, RUNTIME, ConfigError, use_config_file
 
 RUNS = Path("runs")
 
 
 def recipe_of(seed: int, name: str) -> Recipe:
-    return Recipe(name, WorldSpec(seed), name == YOU, strategy=PLANS.strategy_of[name])
+    return Recipe(name, WorldSpec(seed), name == YOU, strategy=strategy_for(name))
 
 
-def play(seed: int, config: Path | None) -> None:
-    """You and two colonies, each its own process, linked over HTTP."""
-    names = [YOU, *COLONIES]
-    urls = {
-        n: f"http://127.0.0.1:{RUNTIME.first_port + i}" for i, n in enumerate(names)
-    }
+def play(seed: int, config: Path | None) -> int:
+    """You and the players (PLANS.players), each its own process, linked
+    over HTTP. Nothing starts if a port is taken."""
+    from .process import ports_in_use
+
+    names = peer_names()
+    ports = {n: RUNTIME.first_port + i for i, n in enumerate(names)}
+    urls = {n: f"http://127.0.0.1:{port}" for n, port in ports.items()}
+    busy = ports_in_use(list(ports.values()))
+    if busy:
+        print(
+            f"star_seed: port{'s' if len(busy) > 1 else ''} "
+            f"{', '.join(map(str, busy))} in use "
+            "(another star_seed running? stop it, or set runtime.first_port)",
+            file=sys.stderr,
+        )
+        return 1
     children = []
-    for i, name in enumerate(names):
+    for name in names:
         argv = [sys.executable, "-m", "star_seed", "peer", name]
-        argv += ["--port", str(RUNTIME.first_port + i), "--seed", str(seed)]
+        argv += ["--port", str(ports[name]), "--seed", str(seed)]
         if config is not None:
             argv += ["--config", str(config.resolve())]
         for other in names:
             if other != name:
                 argv += ["--peer", f"{other}={urls[other]}"]
         children.append(subprocess.Popen(argv))
-    print(f"star_seed: open {urls[YOU]}  (seed {seed}; Ctrl-C stops all three)")
+    print(f"star_seed: open {urls[YOU]}  (seed {seed}; Ctrl-C stops all {len(names)})")
     for name in names:
         print(f"  {name}: {store_of(RUNS, recipe_of(seed, name))}")
     try:
@@ -68,12 +81,16 @@ def play(seed: int, config: Path | None) -> None:
             child.terminate()
         for child in children:
             child.wait()
+    return 0
 
 
 def run_one_peer(args) -> None:
-    from .process import run_peer
+    from .process import ports_in_use, run_peer
 
     others = [tuple(p.split("=", 1)) for p in args.peer]
+    if ports_in_use([args.port]):
+        print(f"star_seed: port {args.port} in use", file=sys.stderr)
+        sys.exit(1)
     try:
         run_peer(recipe_of(args.seed, args.name), args.port, others, RUNS)
     except StoreError as error:
@@ -84,9 +101,9 @@ def run_one_peer(args) -> None:
 def report_line(session) -> str:
     state = session.peers[YOU].ledger.state
     colonies = "  ".join(
-        f"{n}: {len(drones_of(state, n))} drones "
+        f"{n}: {len(bots_of(state, n))} bots "
         f"tower {state['towers'].get(n, {}).get('levels', 0)}/{ECONOMY.tower_goal}"
-        for n in COLONIES
+        for n in player_names()
     )
     if state["winner"]:
         colonies += f"  WINNER {state['winner']}"
@@ -130,7 +147,7 @@ def print_replay(world, ledger) -> None:
         f"seed {world.spec.seed}: keyframe @{ledger.base_clock}, "
         f"{ledger.change_count()} changes after it"
     )
-    print(f"pieces marked: {len(state['cells'])}  drones: {len(state['drones'])}")
+    print(f"pieces marked: {len(state['cells'])}  bots: {len(state['bots'])}")
     print(f"gathered: {state['gathered']}")
     print(f"final state: {ledger.digest()}")
 
@@ -140,7 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="star_seed", description=__doc__.split("\n")[0]
     )
     actions = parser.add_subparsers(dest="action", required=True)
-    sub = actions.add_parser("play", help="run you and two colonies as processes")
+    sub = actions.add_parser("play", help="run you and the players as processes")
     sub.add_argument("--seed", type=int, default=7)
     add_config_argument(sub)
     sub = actions.add_parser("peer", help="run one peer")
@@ -176,7 +193,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"star_seed: {error}", file=sys.stderr)
         return 1
     if args.action == "play":
-        play(args.seed, args.config)
+        return play(args.seed, args.config)
     elif args.action == "peer":
         run_one_peer(args)
     elif args.action == "headless":

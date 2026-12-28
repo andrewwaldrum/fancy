@@ -2,7 +2,7 @@
 apply it.
 
 An effect is a JSON list naming what was tried, never the result:
-`["strike", "bot-1.0", "T1:40,22,17", "mine"]`, not "the piece broke into
+`["strike", "player-1.0", "T1:40,22,17", "mine"]`, not "the piece broke into
 five". Every peer replays the same effects in the same order, and one
 that isn't legal any more when it applies (the piece was already
 gathered) changes nothing. So the world, and who gathered what, comes out
@@ -10,14 +10,14 @@ the same everywhere: the seed plus the log is the whole game.
 
     control inputs   launch, fly, blast, deposit, charge   (a player's ship)
     a colony         found, spawn, pulse, build, order, fit, raise
-    its workers      move, strike, deposit, erect, wire, charge, share
+    its bots      move, strike, deposit, erect, wire, charge, share
 
 The economy (economy.py): carriers gather crystal and bloom and take them
 home to their tower's bank. Everything spends power, and holds a finite
-amount of it. A colony's tower builds workers (one per ECONOMY.worker_every
-pulses, of resources and its own power); its workers erect solar panels
+amount of it. A colony's tower builds bots (one per ECONOMY.bot_every
+pulses, of resources and its own power); its bots erect solar panels
 (power) and factories (parts) and string power lines between them; its
-factories make tower segments, solar cells and worker add-ons; its tower
+factories make tower segments, solar cells and bot add-ons; its tower
 spends segments, crystal and power on each level. The first tower to
 ECONOMY.tower_goal levels wins.
 
@@ -25,11 +25,11 @@ A colony's clock is its pulse, one a second, written by its own peer. A
 pulse is when its tower and panels generate, its lines even out, its
 factories work, and its ship charges a little.
 
-    GameState  {"cells": marks (see fractal.py), "drones": {...},
+    GameState  {"cells": marks (see fractal.py), "bots": {...},
                 "ships": {...}, "towers": {...}, "buildings": {...},
                 "lines": [[a, b], ...], "pulses": {owner: n},
                 "blasts": [...], "gathered": {...}, "winner": owner | None}
-    drone      {"x", "y", "z", "owner", "crystal", "bloom", "power",
+    bot      {"x", "y", "z", "owner", "crystal", "bloom", "power",
                 "addons": [...], "task"}
     ship       {"x", "y", "z", "yaw", "crystal", "bloom", "power"}
     tower      {"x", "y", "z", "levels", "power", "built_at", every good}
@@ -37,9 +37,9 @@ factories work, and its ship charges a little.
                factory's {"making": part | None, "progress": pulses}
     gathered   owner -> {"crystal": n, "bloom": n}
 
-Power holders are named: a drone by its id ("bot-1.0"), a ship by its
+Power holders are named: a bot by its id ("player-1.0"), a ship by its
 owner ("you"), a tower as "<owner>.tower", a building by its id
-("bot-1.solar0"). Lines join two of an owner's towers or buildings.
+("player-1.solar0"). Lines join two of an owner's towers or buildings.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ from .economy import (
     level_cost,
     level_power,
     spend,
-    worker_capacity,
+    bot_capacity,
 )
 from .fractal import blast_sphere, solid_leaf_at, strike_leaf
 from .honeycomb import Point, cell_of_key, centre_of
@@ -92,7 +92,7 @@ Effect = list
 
 GameState = dict[str, Any]
 
-DroneId = str
+BotId = str
 ShipName = str
 BuildingId = str
 HolderId = str
@@ -101,7 +101,7 @@ Owner = str
 """The peer a colony belongs to (the one that decides what it does); a
 ship is named for its owner."""
 Task = str
-"""What a drone is up to, for its status: seek and mine (crystal),
+"""What a bot is up to, for its status: seek and mine (crystal),
 forage and pick (bloom), dig, home, roam, charge, courier, build."""
 RESOURCE_OF: dict[Material, Good] = {CRYSTAL: "crystal", BLOOM: "bloom"}
 
@@ -111,7 +111,7 @@ TOWER_SUFFIX = ".tower"
 def empty_state() -> GameState:
     return {
         "cells": {},
-        "drones": {},
+        "bots": {},
         "ships": {},
         "towers": {},
         "buildings": {},
@@ -130,56 +130,54 @@ def found_effect(owner: Owner, cube: Point) -> Effect:
     return ["found", owner, *cube]
 
 
-def spawn_effect(drone: DroneId, owner: Owner, point: Position) -> Effect:
-    return ["spawn", drone, owner, *quantize(point)]
+def spawn_effect(bot: BotId, owner: Owner, point: Position) -> Effect:
+    return ["spawn", bot, owner, *quantize(point)]
 
 
 def pulse_effect(owner: Owner) -> Effect:
     return ["pulse", owner]
 
 
-def move_effect(drone: DroneId, point: Position, task: Task) -> Effect:
-    return ["move", drone, *quantize(point), task]
+def move_effect(bot: BotId, point: Position, task: Task) -> Effect:
+    return ["move", bot, *quantize(point), task]
 
 
-def strike_effect(drone: DroneId, key: str, task: Task) -> Effect:
-    return ["strike", drone, key, task]
+def strike_effect(bot: BotId, key: str, task: Task) -> Effect:
+    return ["strike", bot, key, task]
 
 
-def build_effect(owner: Owner, new_drone: DroneId) -> Effect:
-    return ["build", owner, new_drone]
+def build_effect(owner: Owner, new_bot: BotId) -> Effect:
+    return ["build", owner, new_bot]
 
 
-def deposit_effect(carrier: DroneId | ShipName) -> Effect:
+def deposit_effect(carrier: BotId | ShipName) -> Effect:
     return ["deposit", carrier]
 
 
 def erect_effect(
-    drone: DroneId, kind: BuildingKind, building: BuildingId, cube: Point
+    bot: BotId, kind: BuildingKind, building: BuildingId, cube: Point
 ) -> Effect:
-    return ["erect", drone, kind, building, *cube]
+    return ["erect", bot, kind, building, *cube]
 
 
-def wire_effect(drone: DroneId, a: HolderId, b: HolderId) -> Effect:
-    return ["wire", drone, a, b]
+def wire_effect(bot: BotId, a: HolderId, b: HolderId) -> Effect:
+    return ["wire", bot, a, b]
 
 
-def charge_effect(
-    carrier: DroneId | ShipName, source: HolderId, amount: Power
-) -> Effect:
+def charge_effect(carrier: BotId | ShipName, source: HolderId, amount: Power) -> Effect:
     return ["charge", carrier, source, amount]
 
 
-def share_effect(drone: DroneId, target: HolderId, amount: Power) -> Effect:
-    return ["share", drone, target, amount]
+def share_effect(bot: BotId, target: HolderId, amount: Power) -> Effect:
+    return ["share", bot, target, amount]
 
 
 def order_effect(owner: Owner, factory: BuildingId, part: Good) -> Effect:
     return ["order", owner, factory, part]
 
 
-def fit_effect(owner: Owner, drone: DroneId, addon: Good) -> Effect:
-    return ["fit", owner, drone, addon]
+def fit_effect(owner: Owner, bot: BotId, addon: Good) -> Effect:
+    return ["fit", owner, bot, addon]
 
 
 def raise_effect(owner: Owner) -> Effect:
@@ -202,8 +200,8 @@ def blast_effect(ship: ShipName, point: Position, tick: int) -> Effect:
 # region reading the state
 
 
-def drones_of(state: GameState, owner: Owner) -> list[DroneId]:
-    return sorted(d for d, drone in state["drones"].items() if drone["owner"] == owner)
+def bots_of(state: GameState, owner: Owner) -> list[BotId]:
+    return sorted(d for d, bot in state["bots"].items() if bot["owner"] == owner)
 
 
 def buildings_of(
@@ -224,7 +222,7 @@ def tower_id(owner: Owner) -> HolderId:
     return owner + TOWER_SUFFIX
 
 
-def drone_top(world: World) -> float:
+def bot_top(world: World) -> float:
     return world.spec.height
 
 
@@ -232,8 +230,8 @@ def ship_top(world: World) -> float:
     return world.spec.height + RULES.ceiling
 
 
-def is_drone_free(world: World, state: GameState, point: Position) -> bool:
-    return is_free(world, state, point, MOTION.drone_radius, drone_top(world))
+def is_bot_free(world: World, state: GameState, point: Position) -> bool:
+    return is_free(world, state, point, MOTION.bot_radius, bot_top(world))
 
 
 def tower_centre(tower: dict) -> Position:
@@ -265,13 +263,13 @@ class Holder:
     capacity: Power
     owner: Owner
     kind: str
-    """"drone", "ship", "tower", or a building kind."""
+    """"bot", "ship", "tower", or a building kind."""
 
 
 def holder_of(state: GameState, name: HolderId) -> Holder | None:
-    if name in state["drones"]:
-        drone = state["drones"][name]
-        return Holder(drone, worker_capacity(drone), drone["owner"], "drone")
+    if name in state["bots"]:
+        bot = state["bots"][name]
+        return Holder(bot, bot_capacity(bot), bot["owner"], "bot")
     if name in state["ships"]:
         return Holder(state["ships"][name], ECONOMY.ship_capacity, name, "ship")
     if name in state["buildings"]:
@@ -292,22 +290,22 @@ def is_near_holder(holder: Holder, point: Position, reach: float) -> bool:
     building's cube, a body's centre."""
     if holder.kind == "tower":
         return is_near_tower(holder.thing, point, reach)
-    if holder.kind in ("drone", "ship"):
+    if holder.kind in ("bot", "ship"):
         return math.dist(position_of(holder.thing), point) <= reach
     return math.dist(cube_centre(holder.thing), point) <= reach
 
 
 def holder_centre(holder: Holder) -> Position:
-    if holder.kind in ("drone", "ship"):
+    if holder.kind in ("bot", "ship"):
         return position_of(holder.thing)
     return cube_centre(holder.thing)
 
 
 def carrier_of(state: GameState, name: str) -> tuple[dict, Owner, float] | None:
-    """A drone or ship that carries shards: (it, its owner, its reach)."""
-    if name in state["drones"]:
-        drone = state["drones"][name]
-        return drone, drone["owner"], RULES.build_reach
+    """A bot or ship that carries shards: (it, its owner, its reach)."""
+    if name in state["bots"]:
+        bot = state["bots"][name]
+        return bot, bot["owner"], RULES.build_reach
     if name in state["ships"]:
         return state["ships"][name], name, RULES.ship_reach
     return None
@@ -317,7 +315,7 @@ def is_open_spot(
     world: World, state: GameState, cube: Point, kind: BuildingKind
 ) -> bool:
     """Whether a building of `kind` can stand in `cube`: in the world,
-    empty (of the land, towers, buildings, workers and ships), on
+    empty (of the land, towers, buildings, bots and ships), on
     something solid; and a solar panel under open sky."""
     spec = world.spec
     x, y, z = cube
@@ -327,7 +325,7 @@ def is_open_spot(
     if not is_free(world, state, centre, RULES.cube_radius, spec.height):
         return False
     box = ((x, y, z), (x + 1, y + 1, z + 1))
-    bodies = [*state["drones"].values(), *state["ships"].values()]
+    bodies = [*state["bots"].values(), *state["ships"].values()]
     if any(is_in_box(position_of(b), box, MOTION.ship_radius) for b in bodies):
         return False  # nothing is built on anyone
     if solid_leaf_at(world, state["cells"], (x + 0.5, y - 0.25, z + 0.5)) is None:
@@ -342,28 +340,25 @@ def is_open_spot(
 
 
 def build_spot(world: World, state: GameState, tower: dict) -> Position | None:
-    """Where a tower's new worker would appear (see RULES.build_spots), if any
+    """Where a tower's new bot would appear (see RULES.build_spots), if any
     spot is free."""
     x, _, z = tower_centre(tower)
     top = tower_top(tower) - 0.5
     for dx, dy, dz in RULES.build_spots:
         spot = quantize((x + dx, top + dy, z + dz))
-        if is_drone_free(world, state, spot):
+        if is_bot_free(world, state, spot):
             return spot
     return None
 
 
-def can_build_worker(state: GameState, owner: Owner) -> bool:
-    """Whether a tower may build a worker now (but for room beside it)."""
+def can_build_bot(state: GameState, owner: Owner) -> bool:
+    """Whether a tower may build a bot now (but for room beside it)."""
     tower = state["towers"].get(owner)
-    if tower is None or len(drones_of(state, owner)) >= ECONOMY.max_workers:
+    if tower is None or len(bots_of(state, owner)) >= ECONOMY.max_bots:
         return False
-    if pulses_of(state, owner) - tower["built_at"] < ECONOMY.worker_every:
+    if pulses_of(state, owner) - tower["built_at"] < ECONOMY.bot_every:
         return False
-    return (
-        is_covered(tower, ECONOMY.worker_cost)
-        and tower["power"] >= ECONOMY.worker_power
-    )
+    return is_covered(tower, ECONOMY.bot_cost) and tower["power"] >= ECONOMY.bot_power
 
 
 def lines_of(state: GameState, holder: HolderId) -> list[HolderId]:
@@ -373,8 +368,8 @@ def lines_of(state: GameState, holder: HolderId) -> list[HolderId]:
     )
 
 
-def is_drilled(drone: dict) -> bool:
-    return DRILL in drone["addons"]
+def is_drilled(bot: dict) -> bool:
+    return DRILL in bot["addons"]
 
 
 # endregion
@@ -385,11 +380,11 @@ def apply_found(world, state, owner, x, y, z) -> None:
     """A tower's base, once per owner."""
     if owner not in state["towers"]:
         tower = {"x": x, "y": y, "z": z, "levels": 0, **empty_goods()}
-        tower.update(power=ECONOMY.tower_start_power, built_at=-ECONOMY.worker_every)
+        tower.update(power=ECONOMY.tower_start_power, built_at=-ECONOMY.bot_every)
         state["towers"][owner] = tower
 
 
-def new_drone(owner: Owner, point: Position, power: Power) -> dict:
+def new_bot(owner: Owner, point: Position, power: Power) -> dict:
     x, y, z = point
     return {
         "x": x,
@@ -403,16 +398,16 @@ def new_drone(owner: Owner, point: Position, power: Power) -> dict:
     }
 
 
-def apply_spawn(world, state, drone, owner, x, y, z) -> None:
-    """A colony's first worker, once, and full."""
-    if drones_of(state, owner) or drone in state["drones"]:
+def apply_spawn(world, state, bot, owner, x, y, z) -> None:
+    """A colony's first bot, once, and full."""
+    if bots_of(state, owner) or bot in state["bots"]:
         return
-    if is_drone_free(world, state, (x, y, z)):
-        state["drones"][drone] = new_drone(owner, (x, y, z), ECONOMY.worker_capacity)
+    if is_bot_free(world, state, (x, y, z)):
+        state["bots"][bot] = new_bot(owner, (x, y, z), ECONOMY.bot_capacity)
 
 
 def apply_pulse(world, state, owner) -> None:
-    """A second of a colony's time: its tower, panels and workers
+    """A second of a colony's time: its tower, panels and bots
     generate, its ship charges, its lines even out, and its factories work."""
     state["pulses"][owner] = pulses_of(state, owner) + 1
     tower = state["towers"].get(owner)
@@ -420,9 +415,9 @@ def apply_pulse(world, state, owner) -> None:
         add_power(tower, ECONOMY.tower_generation, ECONOMY.tower_capacity)
     if owner in state["ships"]:
         add_power(state["ships"][owner], ECONOMY.ship_generation, ECONOMY.ship_capacity)
-    for name in drones_of(state, owner):
-        found = state["drones"][name]
-        add_power(found, ECONOMY.worker_trickle, worker_capacity(found))
+    for name in bots_of(state, owner):
+        found = state["bots"][name]
+        add_power(found, ECONOMY.bot_trickle, bot_capacity(found))
     for name in buildings_of(state, owner):
         building = state["buildings"][name]
         spec = ECONOMY.buildings[building["kind"]]
@@ -454,21 +449,21 @@ def work_factory(state: GameState, owner: Owner, factory: dict) -> None:
         factory.update(making=None, progress=0)
 
 
-def apply_build(world, state, owner, drone) -> None:
-    """A tower builds a worker beside its top: resources from its bank,
-    power from itself, and not sooner than ECONOMY.worker_every pulses after the
+def apply_build(world, state, owner, bot) -> None:
+    """A tower builds a bot beside its top: resources from its bank,
+    power from itself, and not sooner than ECONOMY.bot_every pulses after the
     last."""
-    if drone in state["drones"] or not str(drone).startswith(owner + "."):
+    if bot in state["bots"] or not str(bot).startswith(owner + "."):
         return
-    if not can_build_worker(state, owner):
+    if not can_build_bot(state, owner):
         return
     tower = state["towers"][owner]
     spot = build_spot(world, state, tower)
     if spot is not None:
-        spend(tower, ECONOMY.worker_cost)
-        tower["power"] -= ECONOMY.worker_power
+        spend(tower, ECONOMY.bot_cost)
+        tower["power"] -= ECONOMY.bot_power
         tower["built_at"] = pulses_of(state, owner)
-        state["drones"][drone] = new_drone(owner, spot, ECONOMY.worker_power)
+        state["bots"][bot] = new_bot(owner, spot, ECONOMY.bot_power)
 
 
 def apply_order(world, state, owner, factory_name, part) -> None:
@@ -485,17 +480,17 @@ def apply_order(world, state, owner, factory_name, part) -> None:
         factory.update(making=part, progress=0)
 
 
-def apply_fit(world, state, owner, drone_name, addon) -> None:
-    """A tower fits an add-on from its bank to a worker beside it."""
-    drone = state["drones"].get(drone_name)
+def apply_fit(world, state, owner, bot_name, addon) -> None:
+    """A tower fits an add-on from its bank to a bot beside it."""
+    bot = state["bots"].get(bot_name)
     tower = state["towers"].get(owner)
-    if drone is None or tower is None or drone["owner"] != owner:
+    if bot is None or tower is None or bot["owner"] != owner:
         return
-    if addon not in ADDONS or addon in drone["addons"] or tower[addon] < 1:
+    if addon not in ADDONS or addon in bot["addons"] or tower[addon] < 1:
         return
-    if is_near_tower(tower, position_of(drone), RULES.build_reach):
+    if is_near_tower(tower, position_of(bot), RULES.build_reach):
         tower[addon] -= 1
-        drone["addons"] = sorted([*drone["addons"], addon])
+        bot["addons"] = sorted([*bot["addons"], addon])
 
 
 def apply_raise(world, state, owner) -> None:
@@ -517,11 +512,11 @@ def apply_raise(world, state, owner) -> None:
 
 
 # endregion
-# region the rules: workers
+# region the rules: bots
 
 
-def apply_move(world, state, drone, x, y, z, task) -> None:
-    found = state["drones"].get(drone)
+def apply_move(world, state, bot, x, y, z, task) -> None:
+    found = state["bots"].get(bot)
     if not found or found["power"] < ECONOMY.move_power:
         return
     here = position_of(found)
@@ -530,17 +525,17 @@ def apply_move(world, state, drone, x, y, z, task) -> None:
         state,
         here,
         (x, y, z),
-        MOTION.drone_radius,
-        drone_top(world),
-        RULES.drone_move,
+        MOTION.bot_radius,
+        bot_top(world),
+        RULES.bot_move,
     ):
         found.update(x=x, y=y, z=z, task=str(task))
         found["power"] -= ECONOMY.move_power
 
 
-def apply_strike(world, state, drone, key, task) -> None:
+def apply_strike(world, state, bot, key, task) -> None:
     """Breaks the piece if it's in reach: split, or gathered."""
-    found = state["drones"].get(drone)
+    found = state["bots"].get(bot)
     if not found or found["power"] < ECONOMY.strike_power:
         return
     cell = cell_of_key(key)
@@ -578,10 +573,10 @@ def apply_deposit(world, state, carrier_name) -> None:
         carrier[r] = 0
 
 
-def apply_erect(world, state, drone, kind, building, x, y, z) -> None:
-    """A worker raises a building beside it: goods from its colony's
+def apply_erect(world, state, bot, kind, building, x, y, z) -> None:
+    """A bot raises a building beside it: goods from its colony's
     bank, power from itself."""
-    found = state["drones"].get(drone)
+    found = state["bots"].get(bot)
     spec = ECONOMY.buildings.get(kind)
     if found is None or spec is None:
         return
@@ -609,17 +604,15 @@ def apply_erect(world, state, drone, kind, building, x, y, z) -> None:
     state["buildings"][building] = made
 
 
-def apply_wire(world, state, drone, a, b) -> None:
-    """A worker strings a power line between two of its colony's towers
+def apply_wire(world, state, bot, a, b) -> None:
+    """A bot strings a power line between two of its colony's towers
     or buildings, near enough each other, standing by one of them."""
-    found = state["drones"].get(drone)
+    found = state["bots"].get(bot)
     if found is None or a == b:
         return
     ends = holder_of(state, a), holder_of(state, b)
     owner = found["owner"]
-    if None in ends or any(
-        e.owner != owner or e.kind in ("drone", "ship") for e in ends
-    ):
+    if None in ends or any(e.owner != owner or e.kind in ("bot", "ship") for e in ends):
         return
     pair = sorted([a, b])
     if pair in state["lines"]:
@@ -647,9 +640,9 @@ def apply_charge(world, state, carrier_name, source_name, amount) -> None:
     buildings beside it, as far as that holds and it has room for."""
     carrier = holder_of(state, carrier_name)
     source = holder_of(state, source_name)
-    if carrier is None or source is None or carrier.kind not in ("drone", "ship"):
+    if carrier is None or source is None or carrier.kind not in ("bot", "ship"):
         return
-    if source.kind in ("drone", "ship") or source.owner != carrier.owner:
+    if source.kind in ("bot", "ship") or source.owner != carrier.owner:
         return
     reach = RULES.ship_reach if carrier.kind == "ship" else RULES.build_reach
     if not isinstance(amount, int) or not is_near_holder(
@@ -661,16 +654,16 @@ def apply_charge(world, state, carrier_name, source_name, amount) -> None:
     if amount > 0:
         source.thing["power"] -= amount
         carrier.thing["power"] += amount
-        if carrier.kind == "drone":
+        if carrier.kind == "bot":
             carrier.thing["task"] = "charge"
 
 
-def apply_share(world, state, drone, target_name, amount) -> None:
-    """A worker gives some of its power to anything of its colony's
-    beside it: another worker, its ship, its tower, a building."""
-    giver = state["drones"].get(drone)
+def apply_share(world, state, bot, target_name, amount) -> None:
+    """A bot gives some of its power to anything of its colony's
+    beside it: another bot, its ship, its tower, a building."""
+    giver = state["bots"].get(bot)
     target = holder_of(state, target_name)
-    if giver is None or target is None or target_name == drone:
+    if giver is None or target is None or target_name == bot:
         return
     if target.owner != giver["owner"] or not isinstance(amount, int):
         return

@@ -37,7 +37,6 @@ from fancy_types.change import (
     OrderKey,
     State,
     Step,
-    replay,
 )
 
 SQUASH_REPLICA = "squash"
@@ -59,6 +58,8 @@ class Run:
         required: The changes, of some offered, needed to reach the state
             all of them reach from `before` (see `change.required`), as the
             log computes it.
+        after: The state the run reaches from `before`, from the log's
+            checkpoints (no replay). Don't change it.
     """
 
     before: Any
@@ -68,6 +69,7 @@ class Run:
     order: OrderKey
     encode: Callable[[Any], bytes]
     required: Callable[[list[Change]], list[Change]]
+    after: Callable[[], Any]
 
 
 SquashMethod = Callable[[Run], list[Change]]
@@ -103,8 +105,8 @@ def covered_by(changes: list[Change]) -> tuple[str, ...]:
     """The hashes a change replacing `changes` covers: theirs, and what
     any earlier squash among them covered (so replicas that never took that
     squash drop its originals too)."""
-    digests = {change.digest() for change in changes}
-    return tuple(sorted(digests.union(*(change.covers for change in changes))))
+    combined = Change.combining(SQUASH_REPLICA, b"", changes)
+    return () if combined is None else combined.covers
 
 
 def combine_with(diff: Callable[[State, State], Edit]) -> SquashMethod:
@@ -122,9 +124,7 @@ def combine_with(diff: Callable[[State, State], Edit]) -> SquashMethod:
     def combine(run: Run) -> list[Change]:
         if not run.changes:
             return []
-        after = replay(run.before, run.applied, run.step)
-        clock = max(change.clock for change in run.changes)
-        payload = run.encode(diff(run.before, after))
-        return [Change(clock, SQUASH_REPLICA, payload, covered_by(run.changes))]
+        payload = run.encode(diff(run.before, run.after()))
+        return [Change.combining(SQUASH_REPLICA, payload, run.changes)]
 
     return combine

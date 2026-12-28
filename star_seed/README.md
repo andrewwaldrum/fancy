@@ -1,25 +1,28 @@
 # star_seed
 
-Worker drones live in a procedural 3D world made of tetrahedra,
-octahedra and pyramids, on level terraces. Each colony starts with a tower and one worker. The workers
+Bot bots live in a procedural 3D world made of tetrahedra,
+octahedra and pyramids, on level terraces. Each colony starts with a tower and one bot. The bots
 mine crystal underground and pick bloom, which grows only in the land's
 top layer, and carry both home to the tower's bank. Everything runs on
-power: workers, buildings and towers each hold a finite amount, and
-every move, strike or building spends it. The tower makes a worker at
-most every 25 seconds, out of crystal, bloom and its own power. Workers
+power: bots, buildings and towers each hold a finite amount, and
+every move, strike or building spends it. The tower makes a bot at
+most every 25 seconds, out of crystal, bloom and its own power. Bots
 build factories, which turn crystal and bloom into tower segments, solar
-cells and worker add-ons (batteries and drills). They also build solar
-panels, which generate power. Power moves along power lines, or workers
+cells and bot add-ons (batteries and drills). They also build solar
+panels, which generate power. Power moves along power lines, or bots
 carry it from one place to another. Each tower level takes segments,
 crystal and power. Each colony plays a strategy, a build order, and the
 first tower to 12 levels wins. You fly a ship, blast the land for
-shards, and dock at your tower. Each player is its own process; their replicas sync over HTTP as a
+shards, and dock at your tower. The other colonies belong to automated
+**players** (`player-1` … `player-N`, two by default, `plans.players` in
+the config); every colony's workers are its **bots**. You and each
+player are your own process; the replicas sync over HTTP as a
 fancy_types `Versioned` log, and the browser draws each one in synthwave
 neon: dark faces, glowing edges and a striped sun, fixed in
 the sky over a far ridge: warm toward it, starry and cool away from it.
 
 ```sh
-scripts/star_seed play                 # three peer processes; open http://127.0.0.1:8090
+scripts/star_seed play                 # you and each player a process; open http://127.0.0.1:8090
 scripts/star_seed play --seed 3        # another world
 scripts/star_seed headless --ticks 600 # the same peers in one process, no view
 scripts/star_seed replay runs/*        # each stored world's final state
@@ -30,7 +33,7 @@ pytest tests                           # (conftest finds fancy_types beside it)
 
 The game's numbers are in [`game_config.json`](src/star_seed/game_config.json):
 the world's shape, how pieces break, bodies' sizes, the economy, the
-rules' reaches, the workers' brains and paths, the strategies, your
+rules' reaches, the bots' brains and paths, the strategies, your
 ship's controls and the timings. `--config FILE` merges a file onto it
 that need only hold what it changes, say `{"paths": {"plan_budget":
 400}}`; a key the defaults don't have is an error, so a typo can't
@@ -38,7 +41,11 @@ change nothing silently. The world, breaking, motion, economy and rules
 sections are **shared**: every peer must use the same, so their digest
 is part of each peer's recipe, and a game under other shared numbers
 keeps its own store (and `replay` needs the same `--config`). The rest
-are each peer's own. `play` hands its config to its peers.
+are each peer's own. `play` hands its config to its peers. Say
+`{"plans": {"players": 4}}` for four players, on ports `first_port` to
+`first_port + 4`. `play` checks those ports first and starts nothing if
+one is taken (most often by a `play` still running): stop that one, or
+set `runtime.first_port`.
 
 The page has **one view**, of one replica at a time, and a **map**. The
 tabs at its foot (or **Tab**, **F1–F3**) pick whose replica it shows:
@@ -50,16 +57,16 @@ You start as an **observer**: a free camera with no fog, so the whole
 world shows, and status tags show from far off. **Drag** to look (or
 the **arrow keys**); **WASD** flies along where you look, **Space** and
 **Shift** go straight up and down, and the **wheel** flies forward and
-back. The mouse is never captured while you observe. **Click** a worker,
+back. The mouse is never captured while you observe. **Click** a bot,
 ship, building or tower to **follow** it: the camera circles it, **drag**
 circles round, the **wheel** goes nearer or further, and **WASD** or
 **Esc** goes back to observing from there. **N** follows the shown
-colony's next worker. The cutaway opens the ground a little ahead of
+colony's next bot. The cutaway opens the ground a little ahead of
 you, or round what you follow.
 
 The **map** is the shown replica from above: the land by height and
 material, everything carved out of it (bright), towers, buildings,
-lines, workers and ships, and your camera's view. **Click** something on
+lines, bots and ships, and your camera's view. **Click** something on
 it to follow it, or the land to look at it from there; **drag** to fly
 over.
 
@@ -72,7 +79,7 @@ shards go into its bank and your ship charges from its power. **V** again
 goes back to observing, from where the chase camera was. **P** cuts your
 link to the other peers and restores it.
 
-View: **T** status tags (each worker's task, add-ons, power and cargo;
+View: **T** status tags (each bot's task, add-ons, power and cargo;
 each building's power and what its factory is making; each tower's
 height, power, bank of goods, strategy and step, and what its next
 level needs), **X** underground: carved, cutaway or off. **G** the
@@ -85,23 +92,23 @@ storage.
 
 Underground, **carved** (the default) shows what's been taken out of
 the world, glowing through the ground: every tunnel, stair and pit the
-workers dug, pale; mined crystal magenta; picked bloom gold; blast
+bots dug, pale; mined crystal magenta; picked bloom gold; blast
 craters. Only changes from the seed show, never natural caves, so you
 see the colonies' work, not the whole underground. The **cutaway** opens
 the ground around what each pane follows: everything between the camera
 and it, and above it, is cut, with a glowing rim and hatched
-cross-sections where solid is cut through. Either way, drones and ships
+cross-sections where solid is cut through. Either way, bots and ships
 the ground hides show as glowing ghosts.
 
 ## How it's built
 
 ```
-  browser (web/index.html)   WebGL2: one view, a map; meshing in a worker
+  browser (web/index.html)   WebGL2: one view, a map; meshing in a bot
      ^ frames (SSE)      | input (POST)        every peer streams; the
      |                   v                     shown replica is drawn
   ┌────────────────┐  ┌────────────────┐  ┌────────────────┐
-  │ peer you :8090 │  │ peer bot-1     │  │ peer bot-2     │
-  │ ship inputs    │  │ its drones     │  │ its drones     │  process.py
+  │ peer you :8090 │  │ peer player-1  │  │ peer player-2  │  … to player-N
+  │ ship inputs    │  │ its bots       │  │ its bots       │  process.py
   │ Ledger         │◄─►  Ledger        │◄─►  Ledger        │  net.py
   │ runs/<recipe>  │  │ runs/<recipe>  │  │ runs/<recipe>  │  store.py
   └────────────────┘  └────────────────┘  └────────────────┘
@@ -140,40 +147,40 @@ the ground hides show as glowing ghosts.
   in, and a piece of land touching at most one solid face falls away, so
   there are no lone spikes or pits. The noise is
   integer-hashed (splitmix64), so every machine builds the same world.
-- **Bodies move between the cells, not on them** (`motion.py`). A worker
+- **Bodies move between the cells, not on them** (`motion.py`). A bot
   or ship has a free position and a radius. It's free where its centre
   and ten probes at its radius are out of solid pieces at the finest
   level they're broken to, out of towers and buildings, and in the world.
-  A worker is nearly a slab across (radius 0.42), so it needs a hole
-  about a cube big to pass. **Workers walk:** something solid (or a tower
+  A bot is nearly a slab across (radius 0.42), so it needs a hole
+  about a cube big to pass. **Bots walk:** something solid (or a tower
   or building) must be just under their feet, or they fall, straight
   down. A walking step is level, an axis at a time; a blocked axis climbs
-  one slab at most, onto what blocked it. So a worker goes up and down
+  one slab at most, onto what blocked it. So a bot goes up and down
   by stairs, and anywhere else it digs. Ships fly and slide on all three
-  axes. The rules check each step (a worker's must end held up, or go no
+  axes. The rules check each step (a bot's must end held up, or go no
   higher off an edge, or fall straight down), so every peer agrees where
   things are. Positions are rounded to 1/64 of a cube, so they replay
   exactly.
 - **The economy** (`economy.py`: pure data and arithmetic). Goods are
   the resources (crystal, bloom) and the parts (segment, cell, battery,
   drill). A colony's bank, at its tower, holds them, shared by the whole
-  colony. Power is local: every worker, ship, tower and building holds
-  its own, up to a capacity. A worker's move or strike, a ship's flight
+  colony. Power is local: every bot, ship, tower and building holds
+  its own, up to a capacity. A bot's move or strike, a ship's flight
   or blast, a building's erection and a factory's work each spend it.
 - **A pulse a second** (`pulse` effect, one per colony, written by its
   peer). On each pulse the tower and solar panels generate power, each
-  worker's own small cell trickles in a little (so a stranded worker can
+  bot's own small cell trickles in a little (so a stranded bot can
   always crawl home), power lines even out power between the holders they
   join (by share of capacity, up to a rate), and factories work.
-- **The steps to a tower** (`effects.py`). The tower `build`s a worker,
+- **The steps to a tower** (`effects.py`). The tower `build`s a bot,
   at most every 25 pulses, from crystal, bloom and its own power. A
-  worker `erect`s a building beside it, from the bank and its own power:
+  bot `erect`s a building beside it, from the bank and its own power:
   a factory, or a solar panel (one cell; it needs open sky). It also
   `wire`s a power line between two of its colony's holders that are near
   each other. It `charge`s from a tower or panel beside it, and `share`s
   power with anything of its colony's. The tower `order`s parts from an
   idle factory, which takes their goods at once and its power pulse by
-  pulse. It `fit`s add-ons to workers beside it (a battery doubles
+  pulse. It `fit`s add-ons to bots beside it (a battery doubles
   capacity; a drill doubles what each piece gathers), and `raise`s a
   level from segments, crystal and power. Anything illegal changes
   nothing. Your ship has no colony; its blasts gather both resources,
@@ -182,35 +189,36 @@ the ground hides show as glowing ghosts.
   config's digest, so a log made under older rules, or other numbers,
   keeps its own store.
 - **Strategies** (`plans.py`). A strategy is a build order in text, such
-  as `workers:2 factory:1 solar:2 lines workers:3 solar:4 lines tower`.
-  The step kinds are `workers:N`, `factory:N`, `solar:N`, `lines` (join
-  every building to the tower), `addon:battery|drill` (fit every worker)
+  as `bots:2 factory:1 solar:2 lines bots:3 solar:4 lines tower`.
+  The step kinds are `bots:N`, `factory:N`, `solar:N`, `lines` (join
+  every building to the tower), `addon:battery|drill` (fit every bot)
   and `tower` (the last). A colony works on the first step that isn't
   done: it gathers what that step lacks most, sets its factories to the
   parts the step needs, and builds or raises when the bank covers it.
   The named strategies mix and match: **grid** wires its panels to
-  everything, **couriers** skips the lines and has workers carry power
+  everything, **couriers** skips the lines and has bots carry power
   with batteries, **drills** stays small and gathers twice as fast, and
-  **swarm** builds many workers early. You play grid, bot-1 couriers,
-  bot-2 drills (`session.STRATEGY_OF`). The strategy is part of each
+  **swarm** builds many bots early. You play grid, player-1 couriers,
+  player-2 drills (`plans.strategy_of`; a player not named there plays
+  `plans.default_strategy`). The strategy is part of each
   peer's recipe.
-- **The workers' brains** (`bots.py`). Each pulse of decisions the colony
+- **The bots' brains** (`bots.py`). Each pulse of decisions the colony
   hands out jobs: one builder for the step's building or line, couriers
   to carry power to a factory or tower that's short and not fed by a
-  panel, or to a flat worker, and fits for add-ons in the bank. The rest
-  gather. A worker that's low on power, too low to be sure of getting
+  panel, or to a flat bot, and fits for add-ons in the bank. The rest
+  gather. A bot that's low on power, too low to be sure of getting
   back, goes to charge at the nearest panel or at the tower (which keeps
-  enough for its next worker or level), or waits there. Plain rock and
+  enough for its next bot or level), or waits there. Plain rock and
   soil come away whole, bloom splits once, crystal twice; bedrock never
-  breaks. Workers leave the slab under each tower and building alone.
-- **Paths** (`paths.py`). A worker plans its way with A* over unit cubes:
+  breaks. Bots leave the slab under each tower and building alone.
+- **Paths** (`paths.py`). A bot plans its way with A* over unit cubes:
   walk to the cube beside, climb onto a solid step, step down, or fall,
-  and dig out a cube in the way at a cost (four walks). So workers keep
+  and dig out a cube in the way at a cost (four walks). So bots keep
   to open ground and tunnels already dug, and dig straight tunnels and
-  stairs one slab up a slab across. A peer keeps each worker's path, and
+  stairs one slab up a slab across. A peer keeps each bot's path, and
   a survey of what its plans found of cubes, forgetting only cubes
   around pieces whose marks changed. It plans again when the goal moves
-  or the worker can't follow. A worker that only shuffles about for 40
+  or the bot can't follow. A bot that only shuffles about for 40
   turns wanders off on a heading for 30, then tries again.
 - **Each peer has its own store, named by its recipe.** A `Recipe` is
   what's always true about a peer: its name, its world (seed and size),
@@ -232,7 +240,7 @@ the ground hides show as glowing ghosts.
   so each has an opcode: a letter and a type per field. Positions are
   whole sixty-fourths (they're on that grid), tasks one letter. A change
   is `<clock> <replica> <payload>`, in stores and sync batches alike:
-  `8401 bot-1 m bot-1.5 2488 517 2538 h` is a drone heading home. About
+  `8401 player-1 m player-1.5 2488 517 2538 h` is a bot heading home. About
   35 bytes a change, a third of the JSON it replaced; older JSON stores
   still load.
 
@@ -252,13 +260,13 @@ the ground hides show as glowing ghosts.
   so smooth normals, soft relaxing, and outline edges agree across chunk
   borders. Outline edges are creases (over 30°) and boundaries; finer
   pieces get quieter edges, so craters don't glitter.
-- **Meshing runs in a Web Worker** (the `mesher` script, which is also the
-  worker's source), off the page's thread: the page sends the shown
+- **Meshing runs in a Web Bot** (the `mesher` script, which is also the
+  bot's source), off the page's thread: the page sends the shown
   replica's chunks as they change and uploads meshes as they come. A
   change remeshes a neighbour only if a changed cell is within its
   margin (about a fifth of the meshing it was, and the same meshes), a
   chunk changed twice before it's built is built once, and the chunks
-  nearest the camera go first. Without a worker, the same queue runs on
+  nearest the camera go first. Without a bot, the same queue runs on
   the page, 8 ms a frame at most.
 - **Entities are assemblies** of plain solids (octahedra, boxes,
   cylinders, a tetrahedron) tinted by team, drawn easing toward where
@@ -269,7 +277,7 @@ the ground hides show as glowing ghosts.
 - **Where a tick's time went** (three peers in one process, seed 7,
   ticks 1000–1300): 12.3 ms a tick, nearly all of it asking which solid
   piece a point is in, for the rules' physics (every peer replays every
-  move) and the workers' paths. `cell_at` is plain arithmetic now (no
+  move) and the bots' paths. `cell_at` is plain arithmetic now (no
   generators), each cell's lineage of mark keys is cached, the rules'
   room checks don't rebuild boxes, and the ledger copies states as JSON
   (its marks whole): 6.0 ms, the same game to the digest.
@@ -288,9 +296,9 @@ the ground hides show as glowing ghosts.
 ### The sync
 
 - **Effects say what was tried, not the result** (`effects.py`). The rules
-  decide when they replay, so two drones striking one piece agree, on
+  decide when they replay, so two bots striking one piece agree, on
   every peer, about who got it.
-- **Each peer is the authority for its own things.** A drone's choices
+- **Each peer is the authority for its own things.** A bot's choices
   (`bots.py`) run only on its owner's process.
 - **Cursor sync** (`net.py`). `/sync?since=N&marked=C,C` returns the
   changes a peer has seen after its N-th, in arrival order. Each puller
@@ -325,4 +333,4 @@ functions, and supplies its own `apply`.
 
 ## Next steps
 
-- **Gameplay:** drones that respond to your blasts; bloom that regrows.
+- **Gameplay:** bots that respond to your blasts; bloom that regrows.

@@ -263,14 +263,28 @@ replica's head, a branch, the latest keyframe). So storage splits into two
 interfaces:
 
 ```
-Store   put(bytes, recipe) -> Hash      # content: immutable, by hash
-        get(Hash) -> bytes | None
-        has(Hash) -> bool
-        hashes() -> Iterable[Hash]
+Store   put(digest, object)             # content: immutable, by digest
+        get(digest) -> object | None
+        has(digest) -> bool
+        digests() -> [digest]
 
-Refs    read(name) -> Hash | None       # names: the only mutable state
-        swap(name, expected, new) -> bool   # compare-and-swap
+Refs    read(name) -> digest | None     # names: the only mutable state
+        swap(name, expected, new) -> bool   # compare-and-swap; new None removes
+        names() -> [name]
 ```
+
+An object is a kind and a body, kept as `kind ‖ 0 ‖ body`: with its recipe
+in front, exactly the bytes its digest hashes, so every copy can be checked
+(the directory store checks each read; a store you supply is checked by the
+binding). A store never hashes: `put_object(store, recipe, kind, body)` names
+the object and puts it, refusing fj1 bodies that aren't canonical JSON, and
+`put_change` keeps a change as an `fb1` object of kind `change`, named by
+its own digest. From Python, `Store.put(body, kind)`, `put_value(value,
+kind)` and `put_change(change)` do the naming (`fancy_types/store.py`).
+
+A ref name is parts split by `/`, each of ASCII letters, digits, `.`, `_`
+and `-`, none empty, none starting with `.` or ending in `.lock`: always a
+safe relative path, and never a lock file.
 
 ### The default is git-like
 
@@ -293,6 +307,9 @@ layer that loads what is asked for.
   something asks for it, and kept in a small cache bounded by bytes. There
   is no index, no database and nothing running in the background.
 - **With no root**, a store is memory only, as every `Versioned` is today.
+- **Cost** (phase 3, `tests/test_store.py`): putting 10,000 changes takes
+  about 2 ms in memory and 1.9 s in a directory (a file each, as git's loose
+  objects); reading them back, 9 ms and 230 ms, or 9 ms through `cached`.
 
 ### More, composed with functions
 
@@ -373,7 +390,7 @@ Where phase 2 landed (`docs/baseline.md`, "After phase 2"):
 | 0 | Baseline benchmarks of the current Python. The recipe spec. `fj1` and `fb1` in `fancy_core`, with their golden corpus. `fancy_py` builds and hashes from Python. | Done: Rust and the binding reproduce the corpus; baseline numbers recorded. |
 | 1 | `Change` and the log under `Versioned` in the core; hashing, conflux and star_seed on the new recipes. | Done: all tests pass, with those that pinned old hash bytes updated. |
 | 2 | Persistent values; squash (with `drop_redundant` no longer quadratic), horizon, `Value`, dependent and domains in the core; callbacks at all three levels. | Done: all tests pass; targets met but for sync (3.8×) and `drop_redundant` on a counter (see Performance). |
-| 3 | `Store`/`Refs`: directory and memory stores, the hydration cache, `layered`, `placed`, `kept`; lazily loaded logs. | conflux and star_seed run on it, their stores made afresh. |
+| 3 | `Store`/`Refs`: directory and memory stores, the hydration cache, `layered`, `placed`, `kept`; lazily loaded logs. | conflux and star_seed run on it, their stores made afresh. Under way: the stores, refs and compositions are done (`store.rs`, `store.py`); logs on a store, and conflux and star_seed on them, are next. |
 | 4 | A Merkle recipe, and a binary encoding if still needed. | Their corpora; measured speedups. |
 | 5 | pedigree's quality instances (its own design). | See `pedigree/design.md`. |
 

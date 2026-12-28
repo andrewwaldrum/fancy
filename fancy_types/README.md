@@ -26,8 +26,9 @@ fancy_types/
   src/fancy_types/dependent.py    Dependent: a Value pinning what a thing depends on
   src/fancy_types/domains.py      Domain, Domains: named parts and their versions
   src/fancy_types/lists.py        as_list: one value or many, as a list
+  src/fancy_types/store.py        Store, Refs: content by digest, names; in a directory or memory, composed
   crates/fancy_core/              the Rust core: recipes, Change, the log, values, required, horizon,
-                                  dependent graphs, domains, the corpus checker
+                                  dependent graphs, domains, stores and refs, the corpus checker
   crates/fancy_py/                its Python binding, fancy_types._core
   corpus/                         golden cases pinning every recipe, byte for byte
   bench/                          benchmarks; docs/baseline.md has the numbers
@@ -112,3 +113,27 @@ need to agree only on when, never on what. `horizon.py` covers the when:
 No extra round of messages and no coordinator. A replica that is down holds
 every horizon back, so nothing is forgotten without it. A new replica can
 start from a peer's keyframe and pull the rest.
+
+## Where data lives
+
+Content is named by its digest and never changes, so a `Store` is put,
+get, has and the digests held; `Refs` are the names that point at digests,
+changed only by compare-and-swap. The default is git-like:
+
+```python
+from fancy_types import repository
+from fancy_types.store import cached, layered, placed, kept
+
+home = repository("data")          # data/objects/<recipe>/<2 hex>/<62 hex>, data/refs/<name>
+digest = home.store.put_value({"tick": 3})
+home.refs.swap("heads/you", None, digest)      # True: it wasn't there
+
+fast = cached(home.store, 64 << 20)            # a hydration cache, by bytes
+by_size = placed(lambda meta: int(meta.size > 4096), [fast, big_store])
+```
+
+`repository()` with no root is memory only. Each composition takes the
+core's stores or any object with `put(digest, kind, body)`, `get(digest)`,
+`has(digest)` and `digests()` (a database, say), and what it gives back is
+checked against the digest asked for. See `docs/design.md`, "Where data
+lives".

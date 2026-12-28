@@ -8,7 +8,7 @@ Two kinds of data, at two rates:
                the seed: fractal.carved_of_root), which the page shows
                through the land. Sent when a chunk changes; the page
                keeps them.
-    entities   every tick: drones, ships, towers, blasts, the camera, and
+    entities   every tick: bots, ships, towers, blasts, the camera, and
                how the peer's replica stands (changes, rollbacks, digest)
 
 Surfaces update incrementally. A mark on a cell changes only what's in
@@ -33,9 +33,9 @@ from .economy import (
     RESOURCES,
     level_cost,
     level_power,
-    worker_capacity,
+    bot_capacity,
 )
-from .effects import buildings_of, drones_of, holder_centre, holder_of, pulses_of
+from .effects import buildings_of, bots_of, holder_centre, holder_of, pulses_of
 from .plans import current_step
 from .fractal import Marks, SurfaceCell, carved_of_root, surface_of_root
 from .honeycomb import Cell, cell_of_key, face_neighbours_of, root_of
@@ -150,14 +150,14 @@ def frame_json(surfaces: Surfaces, sent: dict[Chunk, int], entities: str) -> str
 
 
 def camera_of(peer: Peer) -> list[float]:
-    """[x, y, z, yaw]: your ship, or the colony's first drone."""
+    """[x, y, z, yaw]: your ship, or the colony's first bot."""
     state = peer.ledger.state
     ship = state["ships"].get(peer.name)
     if ship:
         return [ship["x"], ship["y"], ship["z"], ship["yaw"]]
-    drones = drones_of(state, peer.name)
-    if drones:
-        d = state["drones"][drones[0]]
+    bots = bots_of(state, peer.name)
+    if bots:
+        d = state["bots"][bots[0]]
         return [d["x"], d["y"], d["z"], 0]
     spec = peer.world.spec
     return [spec.width / 2, spec.height, spec.depth / 2, 0]
@@ -165,18 +165,18 @@ def camera_of(peer: Peer) -> list[float]:
 
 def colony_frame(peer: Peer, owner: str) -> dict:
     """A colony's plan and progress: its strategy, the step it's on, its
-    workers, and the pulses until its tower may build another."""
+    bots, and the pulses until its tower may build another."""
     state = peer.ledger.state
     tower = state["towers"][owner]
-    wait = ECONOMY.worker_every - (pulses_of(state, owner) - tower["built_at"])
+    wait = ECONOMY.bot_every - (pulses_of(state, owner) - tower["built_at"])
     own = owner == peer.name
     step = current_step(state, owner, peer.strategy) if own else None
     return {
-        "drones": len(drones_of(state, owner)),
+        "bots": len(bots_of(state, owner)),
         "buildings": len(buildings_of(state, owner)),
         "strategy": peer.strategy.name if own else "",
         "step": str(step) if step else "",
-        "next_worker": max(0, wait),
+        "next_bot": max(0, wait),
     }
 
 
@@ -211,7 +211,7 @@ def entity_frame(
     diverged: list[int] | None = None,
 ) -> Frame:
     """What the page draws each tick (see the module's docstring). Each
-    drone is [id, x, y, z, owner, [crystal, bloom], task, power, capacity,
+    bot is [id, x, y, z, owner, [crystal, bloom], task, power, capacity,
     add-ons]; each tower [owner, x, y, z, levels, bank (GOODS order),
     [next level's segments, crystal, power], power, capacity]."""
     state = peer.ledger.state
@@ -223,10 +223,10 @@ def entity_frame(
         "size": [spec.width, spec.height, spec.depth],
         "sea": spec.sea_level,
         "camera": camera_of(peer),
-        "drones": [
+        "bots": [
             [d, v["x"], v["y"], v["z"], v["owner"], shards(v), v["task"]]
-            + [v["power"], worker_capacity(v), v["addons"]]
-            for d, v in sorted(state["drones"].items())
+            + [v["power"], bot_capacity(v), v["addons"]]
+            for d, v in sorted(state["bots"].items())
         ],
         "ships": [
             [s, v["x"], v["y"], v["z"], v["yaw"], shards(v), v["power"]]

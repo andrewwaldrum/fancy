@@ -5,25 +5,25 @@ A strategy is a build order: steps, done in turn. A step is done while
 what it asks for stands, so the colony works on the first step that
 isn't, and a later step never undoes an earlier one.
 
-    workers:N      N workers (its tower builds one per ECONOMY.worker_every pulses)
+    bots:N      N bots (its tower builds one per ECONOMY.bot_every pulses)
     factory:N      N factories
     solar:N        N solar panels (a factory makes their cells)
     lines          every building joined to the tower by power lines
-    addon:NAME     every worker fitted with the add-on: battery or drill
+    addon:NAME     every bot fitted with the add-on: battery or drill
                    (a factory makes them)
     tower          raise the tower to the goal (done only when it's won)
 
 Strategies mix and match steps. As text, steps are separated by spaces,
-"workers:2 factory:1 solar:2 lines tower"; PLANS.strategies names a few:
+"bots:2 factory:1 solar:2 lines tower"; PLANS.strategies names a few:
 
     grid       panels early, all wired: power flows to where it's spent
-    couriers   no lines: workers carry power from the panels by hand
-    drills     drills early: few workers, each gathering twice as fast
-    swarm      many workers first, then power, wired late
+    couriers   no lines: bots carry power from the panels by hand
+    drills     drills early: few bots, each gathering twice as fast
+    swarm      many bots first, then power, wired late
 
-Whatever the step, the colony's workers gather what it still lacks; its
+Whatever the step, the colony's bots gather what it still lacks; its
 factories make the parts it needs; its tower fits any add-on in the bank
-to a worker that comes home without one.
+to a bot that comes home without one.
 """
 
 from __future__ import annotations
@@ -55,8 +55,8 @@ from .effects import (
     build_effect,
     build_spot,
     buildings_of,
-    can_build_worker,
-    drones_of,
+    can_build_bot,
+    bots_of,
     fit_effect,
     is_near_tower,
     lines_of,
@@ -71,13 +71,13 @@ from .config import ECONOMY, PLANS, RULES
 # region strategies
 
 StepKind = str
-WORKERS: StepKind = "workers"
+MAKE_BOTS: StepKind = "bots"
 FACTORIES: StepKind = "factory"
 SOLARS: StepKind = "solar"
 LINES: StepKind = "lines"
 ADDON: StepKind = "addon"
 TOWER: StepKind = "tower"
-COUNTED = (WORKERS, FACTORIES, SOLARS)
+COUNTED = (MAKE_BOTS, FACTORIES, SOLARS)
 NEEDS_A_FACTORY = (SOLARS, ADDON, TOWER)
 
 
@@ -171,8 +171,8 @@ def is_fed_by_solar(state: GameState, start: HolderId) -> bool:
 
 
 def is_step_done(state: GameState, owner: Owner, step: Step) -> bool:
-    if step.kind == WORKERS:
-        return len(drones_of(state, owner)) >= step.target
+    if step.kind == MAKE_BOTS:
+        return len(bots_of(state, owner)) >= step.target
     if step.kind == FACTORIES:
         return len(buildings_of(state, owner, FACTORY)) >= step.target
     if step.kind == SOLARS:
@@ -180,8 +180,8 @@ def is_step_done(state: GameState, owner: Owner, step: Step) -> bool:
     if step.kind == LINES:
         return all(is_connected(state, b, owner) for b in buildings_of(state, owner))
     if step.kind == ADDON:
-        drones = state["drones"]
-        return all(step.target in drones[d]["addons"] for d in drones_of(state, owner))
+        bots = state["bots"]
+        return all(step.target in bots[d]["addons"] for d in bots_of(state, owner))
     return state["towers"][owner]["levels"] >= ECONOMY.tower_goal
 
 
@@ -199,8 +199,8 @@ def step_cost(state: GameState, owner: Owner, step: Step | None) -> Cost:
     """The goods the step's next thing takes from the bank."""
     if step is None:
         return {}
-    if step.kind == WORKERS:
-        return dict(ECONOMY.worker_cost)
+    if step.kind == MAKE_BOTS:
+        return dict(ECONOMY.bot_cost)
     if step.kind in (FACTORIES, SOLARS):
         return dict(
             ECONOMY.buildings[FACTORY if step.kind == FACTORIES else SOLAR].cost
@@ -224,7 +224,7 @@ def resources_lacking(tower: dict, cost: Cost) -> Cost:
 
 
 def wanted_resources(state: GameState, owner: Owner, strategy: Strategy) -> list[Good]:
-    """What a colony's workers gather, most wanted first: what the current
+    """What a colony's bots gather, most wanted first: what the current
     step still lacks, the larger share first; with nothing lacking, the
     resource the bank holds less of."""
     tower = state["towers"].get(owner)
@@ -252,9 +252,9 @@ def parts_wanted(state: GameState, owner: Owner, step: Step | None) -> list[Good
     if step.kind == SOLARS:
         need = {CELL: 1}
     elif step.kind == ADDON:
-        drones = state["drones"]
+        bots = state["bots"]
         missing = [
-            d for d in drones_of(state, owner) if step.target not in drones[d]["addons"]
+            d for d in bots_of(state, owner) if step.target not in bots[d]["addons"]
         ]
         need = {str(step.target): len(missing)}
     elif step.kind == TOWER:
@@ -271,19 +271,19 @@ def parts_wanted(state: GameState, owner: Owner, step: Step | None) -> list[Good
 
 
 def decide_colony_effects(
-    world: World, state: GameState, owner: Owner, strategy: Strategy, new_drone: str
+    world: World, state: GameState, owner: Owner, strategy: Strategy, new_bot: str
 ) -> list[Effect]:
-    """What a colony's tower does now: build a worker (named `new_drone`),
+    """What a colony's tower does now: build a bot (named `new_bot`),
     raise a level, set idle factories to the parts the step needs, and fit
-    add-ons to workers beside it."""
+    add-ons to bots beside it."""
     tower = state["towers"].get(owner)
     if tower is None:
         return []
     step = current_step(state, owner, strategy)
     effects: list[Effect] = []
-    if step is not None and step.kind == WORKERS and can_build_worker(state, owner):
+    if step is not None and step.kind == MAKE_BOTS and can_build_bot(state, owner):
         if build_spot(world, state, tower) is not None:
-            effects.append(build_effect(owner, new_drone))
+            effects.append(build_effect(owner, new_bot))
     if step is not None and step.kind == TOWER:
         levels = tower["levels"]
         if is_covered(tower, level_cost(levels)) and tower["power"] >= level_power(
@@ -303,12 +303,12 @@ def decide_colony_effects(
                 bank[good] -= n
             effects.append(order_effect(owner, idle.pop(0), part))
     for addon in ADDONS:
-        for drone in drones_of(state, owner):
-            found = state["drones"][drone]
+        for bot in bots_of(state, owner):
+            found = state["bots"][bot]
             if bank[addon] > 0 and addon not in found["addons"]:
                 if is_near_tower(tower, position_of(found), RULES.build_reach):
                     bank[addon] -= 1
-                    effects.append(fit_effect(owner, drone, addon))
+                    effects.append(fit_effect(owner, bot, addon))
     return effects
 
 

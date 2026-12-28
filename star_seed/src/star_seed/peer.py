@@ -3,7 +3,7 @@
 A peer holds its own replica of the shared log (a Ledger), and writes to
 it only what it is the authority for: its player's control inputs, its
 colony's pulse (its clock, once a second), and what its colony's tower
-and workers decide on. Everything else arrives by sync. Every peer runs a
+and bots decide on. Everything else arrives by sync. Every peer runs a
 colony, playing its strategy (plans.py); a peer that flies a ship has one
 too, for a player to take the controls of. Nothing here draws or talks to
 the network: a view is rendered from a peer's state (render.py), and
@@ -23,7 +23,7 @@ from .bots import (
     ColonyMemory,
     assign_jobs,
     choose_heading,
-    decide_worker_effect,
+    decide_bot_effect,
     is_wandering,
     note_progress,
     roam,
@@ -31,7 +31,7 @@ from .bots import (
 )
 from .controls import ship_effects
 from .effects import (
-    drones_of,
+    bots_of,
     found_effect,
     launch_effect,
     pulse_effect,
@@ -86,11 +86,9 @@ def make_peer(
     )
 
 
-def next_drone_name(peer: Peer) -> str:
-    """A name no worker of this peer has had: one past the highest."""
-    numbers = [
-        int(d.rsplit(".", 1)[1]) for d in drones_of(peer.ledger.state, peer.name)
-    ]
+def next_bot_name(peer: Peer) -> str:
+    """A name no bot of this peer has had: one past the highest."""
+    numbers = [int(d.rsplit(".", 1)[1]) for d in bots_of(peer.ledger.state, peer.name)]
     return f"{peer.name}.{max(numbers, default=-1) + 1}"
 
 
@@ -101,17 +99,17 @@ def yaw_toward_centre(spec: WorldSpec, cube: Point) -> int:
 
 
 def start_peer(peer: Peer) -> None:
-    """Its tower, its first worker, and its ship, unless it has them (a
+    """Its tower, its first bot, and its ship, unless it has them (a
     resumed game)."""
     world, column = peer.world, start_column(peer.world.spec, peer.name)
     if peer.name not in peer.ledger.state["towers"]:
         base = find_start_cube(world, peer.ledger.state, column)
         peer.ledger.write(found_effect(peer.name, base))
     tower = peer.ledger.state["towers"][peer.name]
-    if not drones_of(peer.ledger.state, peer.name):
+    if not bots_of(peer.ledger.state, peer.name):
         x, y, z = find_start_cube(world, peer.ledger.state, column)
         point = (x + 0.5, y + 0.5, z + 0.5)
-        peer.ledger.write(spawn_effect(next_drone_name(peer), peer.name, point))
+        peer.ledger.write(spawn_effect(next_bot_name(peer), peer.name, point))
     if peer.flies_ship and peer.name not in peer.ledger.state["ships"]:
         x, y, z = tower["x"], tower["y"], tower["z"]
         above = (x + 0.5, y + 1.5 + CONTROLS.ship_altitude, z + 0.5)
@@ -123,35 +121,35 @@ def queue_input(peer: Peer, message: Message) -> None:
     peer.inputs.append(message)
 
 
-def step_workers(peer: Peer) -> None:
-    """Each worker's next action, by the jobs its colony hands out."""
+def step_bots(peer: Peer) -> None:
+    """Each bot's next action, by the jobs its colony hands out."""
     state, name = peer.ledger.state, peer.name
     jobs = assign_jobs(peer.world, state, name, peer.strategy, peer.memory)
     wanted = wanted_resources(state, name, peer.strategy)
-    for drone in drones_of(state, name):
+    for bot in bots_of(state, name):
         headings = peer.memory.headings
-        heading = choose_heading(peer.rng, headings.get(drone))
+        heading = choose_heading(peer.rng, headings.get(bot))
         state = peer.ledger.state
-        here = position_of(state["drones"][drone])
-        if is_wandering(peer.memory, drone):
-            effect = roam(peer.world, state, peer.memory.paths, drone, here, heading)
+        here = position_of(state["bots"][bot])
+        if is_wandering(peer.memory, bot):
+            effect = roam(peer.world, state, peer.memory.paths, bot, here, heading)
         else:
-            job = jobs.get(drone, GATHERING)
-            effect = decide_worker_effect(
-                peer.world, state, peer.memory.paths, drone, job, wanted, heading
+            job = jobs.get(bot, GATHERING)
+            effect = decide_bot_effect(
+                peer.world, state, peer.memory.paths, bot, job, wanted, heading
             )
-        note_progress(peer.memory, drone, here, effect)
+        note_progress(peer.memory, bot, here, effect)
         if effect is None:
             heading = choose_heading(peer.rng, None)  # blocked: turn
-        headings[drone] = heading
+        headings[bot] = heading
         if effect is not None:
             peer.ledger.write(effect)
 
 
 def step_peer(peer: Peer) -> None:
     """One tick: the queued inputs as effects (read against the state as
-    it is now); each second its colony's pulse; and every RUNTIME.drone_step_every
-    ticks its workers act, then its tower."""
+    it is now); each second its colony's pulse; and every RUNTIME.bot_step_every
+    ticks its bots act, then its tower."""
     peer.tick += 1
     for message in peer.inputs:
         state = peer.ledger.state
@@ -160,10 +158,10 @@ def step_peer(peer: Peer) -> None:
     peer.inputs.clear()
     if peer.tick % RUNTIME.ticks_per_second == 0:
         peer.ledger.write(pulse_effect(peer.name))
-    if peer.tick % RUNTIME.drone_step_every:
+    if peer.tick % RUNTIME.bot_step_every:
         return
-    step_workers(peer)
+    step_bots(peer)
     for effect in decide_colony_effects(
-        peer.world, peer.ledger.state, peer.name, peer.strategy, next_drone_name(peer)
+        peer.world, peer.ledger.state, peer.name, peer.strategy, next_bot_name(peer)
     ):
         peer.ledger.write(effect)

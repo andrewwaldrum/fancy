@@ -1,6 +1,6 @@
-"""Paths: where a worker means to walk and dig, planned over unit cubes.
+"""Paths: where a bot means to walk and dig, planned over unit cubes.
 
-A worker walks (motion.py): it falls where nothing holds it up and climbs
+A bot walks (motion.py): it falls where nothing holds it up and climbs
 a slab at most, and it's nearly a slab across. So the way to anywhere is
 over cubes a slab big: it stands in an open cube with something solid in
 the cube under it, and from there it can
@@ -11,7 +11,7 @@ the cube under it, and from there it can
     step   down to the cube beside and below it, through the cube beside
 
 and a cube in the way that isn't open it digs out first: dearer, so a
-worker keeps to the open and to the tunnels already dug, and the tunnels
+bot keeps to the open and to the tunnels already dug, and the tunnels
 it digs are straight and its stairs one slab up a slab across.
 
 `plan_path` is A* over those moves (weighted, and as far as PATHS.plan_budget
@@ -19,8 +19,8 @@ cubes; short of the goal, it goes as near as it got, and plans on from
 there). A cube is open when its sample points are all out of solid
 pieces; bedrock, towers, buildings and the slab each stands on can't be
 dug. A path is a brain's, never part of the game
-state: a peer keeps each worker's (`Paths`) and plans again when the
-goal moves or the worker is off it.
+state: a peer keeps each bot's (`Paths`) and plans again when the
+goal moves or the bot is off it.
 """
 
 from __future__ import annotations
@@ -119,7 +119,7 @@ def cube_solids(world: World, marks: dict, cube: Cube) -> list[Cell]:
 
 def is_foundation_of(boxes: tuple[Box, ...], cell: Cell) -> bool:
     """Whether a piece is the slab one of `boxes` stands on (under its
-    footprint), which workers leave be."""
+    footprint), which bots leave be."""
     x, y, z = centre_of(cell)
     return any(
         low[0] <= x <= high[0] and low[2] <= z <= high[2] and low[1] - 1 <= y <= low[1]
@@ -175,7 +175,7 @@ def is_footing(world: World, state: dict, survey: Survey, cube: Cube) -> bool:
 
 @dataclass
 class Path:
-    """A worker's way to a goal: the cubes it means to pass, in order."""
+    """A bot's way to a goal: the cubes it means to pass, in order."""
 
     goal: Position
     cubes: list[Cube] = field(default_factory=list)
@@ -185,7 +185,7 @@ class Path:
 
 @dataclass
 class Paths:
-    """A colony's workers' paths, by name, and what its plans have found."""
+    """A colony's bots' paths, by name, and what its plans have found."""
 
     ways: dict[str, Path] = field(default_factory=dict)
     survey: Survey = field(default_factory=Survey)
@@ -310,16 +310,16 @@ def path_ahead(
     paths: Paths,
     world: World,
     state: dict,
-    drone: str,
+    bot: str,
     here: Position,
     goal: Position,
     radius: float,
 ) -> list[Cube]:
-    """The rest of a worker's path to `goal` from where it is: its own,
+    """The rest of a bot's path to `goal` from where it is: its own,
     if its goal's much the same (PATHS.goal_slack) and it's at one of the
     path's next cubes (and not at the end of a plan that fell short);
     else a new plan."""
-    path = paths.ways.get(drone)
+    path = paths.ways.get(bot)
     if path is not None and math.dist(path.goal, goal) <= PATHS.goal_slack:
         reached = [i for i, c in enumerate(path.cubes[:3]) if is_at(here, c, radius)]
         if reached:
@@ -329,22 +329,22 @@ def path_ahead(
             if len(path.cubes) > 1 or math.dist(here, goal) <= PATHS.arrived + 1:
                 return path.cubes  # (at a plan's end short of the goal: plan on)
     cubes = plan_path(world, state, paths.survey, cube_of(here, radius), goal, radius)
-    paths.ways[drone] = Path(goal, cubes)
+    paths.ways[bot] = Path(goal, cubes)
     return cubes
 
 
-def is_path_stuck(paths: Paths, drone: str) -> bool:
-    """Count a turn a worker couldn't walk on along its path: whether
+def is_path_stuck(paths: Paths, bot: str) -> bool:
+    """Count a turn a bot couldn't walk on along its path: whether
     that's PATHS.give_up_turns in a row."""
-    path = paths.ways.get(drone)
+    path = paths.ways.get(bot)
     if path is None:
         return True
     path.stuck += 1
     return path.stuck >= PATHS.give_up_turns
 
 
-def forget_path(paths: Paths, drone: str) -> None:
-    paths.ways.pop(drone, None)
+def forget_path(paths: Paths, bot: str) -> None:
+    paths.ways.pop(bot, None)
 
 
 # endregion

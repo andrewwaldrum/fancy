@@ -206,6 +206,75 @@ class PullTests(unittest.TestCase):
         self.assertGreater(log.write("a", b"").clock, 7)
 
 
+class SquashPartsTests(unittest.TestCase):
+    """The pieces a squash takes from the core: the run's active changes,
+    one change covering a run, and the swap of a run for its replacements."""
+
+    def test_combining_takes_the_latest_clock_and_every_cover(self):
+        a, b = Change(3, "a", b"1"), Change(9, "b", b"2")
+        first = Change.combining("squash", b"3", [a, b])
+        self.assertEqual((first.clock, first.replica), (9, "squash"))
+        self.assertEqual(set(first.covers), {a.digest(), b.digest()})
+        c = Change(4, "a", b"4")
+        second = Change.combining("squash", b"7", [c, first])
+        self.assertEqual(
+            set(second.covers), {a.digest(), b.digest(), c.digest(), first.digest()}
+        )
+        self.assertEqual(second, Change.combining("squash", b"7", [first, c]))
+
+    def test_combining_nothing_is_none(self):
+        self.assertIsNone(Change.combining("squash", b"", []))
+        self.assertIsNone(Change.combining("squash", b"", iter(())))
+
+    def test_combining_refuses_what_isnt_a_change(self):
+        with self.assertRaises(TypeError):
+            Change.combining("squash", b"", [Change(1, "a", b"1"), "nope"])
+        with self.assertRaises(TypeError):
+            Change.combining("squash", b"", 5)
+
+    def test_active_through_leaves_out_undos_and_later_changes(self):
+        log = Versioned(
+            0,
+            encode=lambda e: json.dumps(e).encode(),
+            decode=json.loads,
+            apply=lambda s, e: s + e,
+            undoes=lambda e: e if isinstance(e, str) else None,
+        )
+        a = log.write(1, replica="r")
+        b = log.write(2, replica="r")
+        log.write(b, replica="r")
+        log.write(4, replica="r")
+        self.assertEqual([c.digest() for c in log._log.active_through(3)], [a])
+        self.assertEqual(len(log._log.active_through(None)), 2)
+        self.assertEqual(log._log.active_through(0), [])
+
+    def test_replace_keeps_replacements_and_retires_the_rest(self):
+        log, _ = counting_log()
+        for _ in range(10):
+            log.write(1, replica="r")
+        run = log._log.changes()
+        kept = run[4]
+        combined = Change.combining("squash", b"9", [c for c in run if c != kept])
+        log._log.replace(run, [combined, kept])
+        self.assertEqual(log.value, 10)
+        self.assertEqual(len(log._log), 2)
+        log.merge(run)
+        self.assertEqual((log.value, len(log._log)), (10, 2))
+
+    def test_replace_with_nothing_changes_nothing(self):
+        log, _ = counting_log()
+        log.write(1, replica="r")
+        log._log.replace([], [])
+        self.assertEqual((log.value, len(log._log)), (1, 1))
+
+    def test_replace_refuses_what_isnt_a_change(self):
+        log, _ = counting_log()
+        log.write(1, replica="r")
+        with self.assertRaises(TypeError):
+            log._log.replace([1], [])
+        self.assertEqual(log.value, 1)
+
+
 class PerformanceTests(unittest.TestCase):
     """Not pass/fail on speed: prints the numbers, and fails only far from
     what the core should manage."""

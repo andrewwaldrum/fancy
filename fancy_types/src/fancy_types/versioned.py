@@ -26,7 +26,6 @@ from fancy_types.change import (
     OrderKey,
     State,
     Step,
-    active,
     clock_order,
     memoized,
 )
@@ -274,9 +273,6 @@ class Versioned(Generic[State, Edit]):
 
     # --- making history smaller ---
 
-    def _run_through(self, through: int | None) -> list[Change]:
-        return self._log.changes_through(through)
-
     def squash(
         self, through: int | None = None, method: SquashMethod = drop_redundant
     ) -> list[Hash]:
@@ -295,23 +291,19 @@ class Versioned(Generic[State, Edit]):
         Returns:
             The hashes of the changes that replace the run.
         """
-        changes = self._run_through(through)
-        applied = active(changes, self._undo_target)
+        changes = self._log.changes_through(through)
         run = Run(
             self._initial,
             changes,
-            applied,
+            self._log.active_through(through),
             self._step,
             self._order,
             self._encode,
             lambda offered: self._log.required(offered, held=[]),
+            lambda: self._log.state_through(through),
         )
         replacements = method(run)
-        kept = {c.digest() for c in replacements}
-        for change in changes:
-            if change.digest() not in kept:
-                self._retire(change.digest(), change.clock)
-        self.merge(replacements)
+        self._log.replace(changes, replacements)
         return [c.digest() for c in replacements]
 
     def keyframe(self, through: int | None = None) -> Keyframe[State]:

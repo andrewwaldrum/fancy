@@ -20,7 +20,7 @@ from star_seed.economy import (
 from star_seed.effects import (
     charge_effect,
     deposit_effect,
-    drones_of,
+    bots_of,
     empty_state,
     found_effect,
     launch_effect,
@@ -74,7 +74,7 @@ from star_seed.peer import make_peer, queue_input, start_peer, step_peer
 from star_seed.process import PeerGame, PeerServer
 from star_seed.render import Surfaces, entity_frame, frame_json, refresh_surfaces
 from star_seed.session import (
-    COLONIES,
+    player_names,
     YOU,
     certified_digest,
     local_fetch,
@@ -349,7 +349,7 @@ def test_settling_leaves_no_loose_pieces_at_the_top(world):
 
 
 def test_peers_start_in_different_places():
-    columns = {start_column(SMALL, name) for name in (YOU, *COLONIES)}
+    columns = {start_column(SMALL, name) for name in (YOU, *player_names())}
     assert len(columns) == 3
 
 
@@ -433,52 +433,52 @@ def test_a_blast_empties_its_middle_and_breaks_its_edge(world):
 
 def make_two_peers(world):
     you = make_peer(YOU, world, flies_ship=True)
-    bot = make_peer("bot-1", world, flies_ship=False)
+    player = make_peer("player-1", world, flies_ship=False)
     start_peer(you)
-    start_peer(bot)
-    return you, bot
+    start_peer(player)
+    return you, player
 
 
 def test_a_ledger_reads_what_replaying_the_log_makes(world):
-    you, bot = make_two_peers(world)
+    you, player = make_two_peers(world)
     for _ in range(40):
         step_peer(you)
-        step_peer(bot)
-    you.ledger.merge(bot.ledger.arrivals)
-    bot.ledger.merge(you.ledger.arrivals)
-    assert you.ledger.rollbacks or bot.ledger.rollbacks  # late arrivals
+        step_peer(player)
+    you.ledger.merge(player.ledger.arrivals)
+    player.ledger.merge(you.ledger.arrivals)
+    assert you.ledger.rollbacks or player.ledger.rollbacks  # late arrivals
     assert you.ledger.state == you.ledger.log.value
-    assert bot.ledger.state == bot.ledger.log.value
-    assert you.ledger.digest() == bot.ledger.digest()
+    assert player.ledger.state == player.ledger.log.value
+    assert you.ledger.digest() == player.ledger.digest()
 
 
 def test_effects_that_no_longer_apply_do_nothing(world):
-    ledger = make_peer("bot-1", world, flies_ship=False).ledger
+    ledger = make_peer("player-1", world, flies_ship=False).ledger
     ledger.write(strike_effect("nobody.0", "T0:0,0,0", "mine"))
-    ledger.write(spawn_effect("bot-1.0", "bot-1", (3.5, 0.5, 3.5)))  # in bedrock
+    ledger.write(spawn_effect("player-1.0", "player-1", (3.5, 0.5, 3.5)))  # in bedrock
     ledger.write(deposit_effect("nobody"))
     assert ledger.state == empty_state()
 
 
 def test_cursor_sync_catches_up_and_restarts_with_a_new_epoch(world):
-    you, bot = make_two_peers(world)
+    you, player = make_two_peers(world)
     for _ in range(20):
-        step_peer(bot)
-    remote = Remote("bot-1", local_fetch(bot))
+        step_peer(player)
+    remote = Remote("player-1", local_fetch(player))
     assert certified_clock(you.ledger, [remote]) == 0  # not heard from yet
-    assert pull_from(you.ledger, remote) == bot.ledger.change_count()
+    assert pull_from(you.ledger, remote) == player.ledger.change_count()
     assert pull_from(you.ledger, remote) == 0
-    assert remote.cursor == bot.ledger.change_count()
+    assert remote.cursor == player.ledger.change_count()
     assert certified_clock(you.ledger, [remote]) == min(
-        you.ledger.latest_clock(), bot.ledger.latest_clock()
+        you.ledger.latest_clock(), player.ledger.latest_clock()
     )
     restarted = Remote(
-        "bot-1",
-        lambda cursor, marked=(): batch_since(bot.ledger, "new", cursor, marked),
+        "player-1",
+        lambda cursor, marked=(): batch_since(player.ledger, "new", cursor, marked),
     )
     restarted.cursor = 999
     pull_from(you.ledger, restarted)
-    assert restarted.epoch == "new" and restarted.cursor == bot.ledger.change_count()
+    assert restarted.epoch == "new" and restarted.cursor == player.ledger.change_count()
 
 
 def test_peers_agree_at_every_certified_point():
@@ -491,7 +491,7 @@ def test_peers_agree_at_every_certified_point():
     digests = {p.ledger.digest_at_clock(point) for p in session.peers.values()}
     assert len(digests) == 1
     state = session.peers[YOU].ledger.state
-    assert drones_of(state, "bot-1") and YOU in state["ships"]
+    assert bots_of(state, "player-1") and YOU in state["ships"]
 
 
 # ===================================================================
@@ -513,19 +513,19 @@ def test_ships_slide_along_what_they_bump(world):
 
 
 def test_a_tower_rises_a_level_at_a_time_from_its_bank_and_power(world):
-    ledger = make_peer("bot-1", world, flies_ship=False).ledger
-    ledger.write(found_effect("bot-1", (10, 12, 10)))
+    ledger = make_peer("player-1", world, flies_ship=False).ledger
+    ledger.write(found_effect("player-1", (10, 12, 10)))
     state = ledger.state
     assert not is_free(
-        world, state, (10.5, 12.5, 10.5), MOTION.drone_radius, 24
+        world, state, (10.5, 12.5, 10.5), MOTION.bot_radius, 24
     )  # its column
-    ledger.write(raise_effect("bot-1"))  # nothing in the bank
-    assert ledger.state["towers"]["bot-1"]["levels"] == 0
-    stock_tower(ledger.state, "bot-1", 1)
-    tower = ledger.state["towers"]["bot-1"]
+    ledger.write(raise_effect("player-1"))  # nothing in the bank
+    assert ledger.state["towers"]["player-1"]["levels"] == 0
+    stock_tower(ledger.state, "player-1", 1)
+    tower = ledger.state["towers"]["player-1"]
     tower["power"] = level_power(0)
-    ledger.write(raise_effect("bot-1"))
-    tower = ledger.state["towers"]["bot-1"]
+    ledger.write(raise_effect("player-1"))
+    tower = ledger.state["towers"]["player-1"]
     assert (tower["levels"], tower[SEGMENT], tower[CRYSTAL_SHARDS], tower["power"]) == (
         1,
         0,
@@ -535,15 +535,15 @@ def test_a_tower_rises_a_level_at_a_time_from_its_bank_and_power(world):
 
 
 def test_the_first_tower_to_the_goal_wins(world):
-    ledger = make_peer("bot-1", world, flies_ship=False).ledger
-    for owner, x in (("bot-1", 4), ("bot-2", 20)):
+    ledger = make_peer("player-1", world, flies_ship=False).ledger
+    for owner, x in (("player-1", 4), ("player-2", 20)):
         ledger.write(found_effect(owner, (x, 18, 10)))
-    for owner in ("bot-2", "bot-1"):
+    for owner in ("player-2", "player-1"):
         stock_tower(ledger.state, owner, ECONOMY.tower_goal + 1)
         for _ in range(ECONOMY.tower_goal + 1):  # one too many: it stops at the goal
             ledger.write(raise_effect(owner))
-    assert ledger.state["towers"]["bot-1"]["levels"] == ECONOMY.tower_goal
-    assert ledger.state["winner"] == "bot-2"
+    assert ledger.state["towers"]["player-1"]["levels"] == ECONOMY.tower_goal
+    assert ledger.state["winner"] == "player-2"
 
 
 # ===================================================================
@@ -552,9 +552,9 @@ def test_the_first_tower_to_the_goal_wins(world):
 
 
 def test_stores_replay_to_one_state_in_any_order(tmp_path, world):
-    you, bot = make_two_peers(world)
-    stores = [tmp_path / "you", tmp_path / "bot-1"]
-    for store, peer in zip(stores, (you, bot)):
+    you, player = make_two_peers(world)
+    stores = [tmp_path / "you", tmp_path / "player-1"]
+    for store, peer in zip(stores, (you, player)):
         open_store(store, Recipe(peer.name, SMALL, peer.flies_ship))
         journal = journal_to(store)
         for change in peer.ledger.arrivals:
@@ -562,8 +562,8 @@ def test_stores_replay_to_one_state_in_any_order(tmp_path, world):
         peer.ledger.journal = journal
     for _ in range(30):
         step_peer(you)
-        step_peer(bot)
-    you.ledger.merge(bot.ledger.arrivals)
+        step_peer(player)
+    you.ledger.merge(player.ledger.arrivals)
     assert len(read_changes(stores[0])) == you.ledger.change_count()
     _, forward = replay_stores(stores)
     _, backward = replay_stores(stores[::-1])
@@ -571,14 +571,14 @@ def test_stores_replay_to_one_state_in_any_order(tmp_path, world):
 
 
 def test_a_store_keeps_to_its_peer(tmp_path):
-    recipe = Recipe("bot-1", SMALL, False)
+    recipe = Recipe("player-1", SMALL, False)
     open_store(tmp_path, recipe)
     open_store(tmp_path, recipe)
     assert read_recipe(tmp_path) == recipe
     for other in [
-        Recipe("bot-2", SMALL, False),
-        Recipe("bot-1", WorldSpec(8), False),
-        Recipe("bot-1", SMALL, True),
+        Recipe("player-2", SMALL, False),
+        Recipe("player-1", WorldSpec(8), False),
+        Recipe("player-1", SMALL, True),
     ]:
         with pytest.raises(StoreError):
             open_store(tmp_path, other)
@@ -587,7 +587,7 @@ def test_a_store_keeps_to_its_peer(tmp_path):
 def test_each_recipe_has_its_own_store_path(tmp_path):
     recipes = [
         Recipe(name, WorldSpec(seed), ship)
-        for name in ["you", "bot-1"]
+        for name in ["you", "player-1"]
         for seed in [7, 8]
         for ship in [False, True]
     ]
@@ -763,7 +763,7 @@ def test_surface_cells_carry_their_exposed_faces(world):
 
 
 def test_a_peer_serves_its_changes_and_frames_over_http(world, tmp_path):
-    peer = make_peer("bot-1", world, flies_ship=False)
+    peer = make_peer("player-1", world, flies_ship=False)
     start_peer(peer)
     game = PeerGame(peer, [], [], tmp_path)
     server = PeerServer(("127.0.0.1", 0), game)
@@ -786,9 +786,10 @@ def test_a_peer_serves_its_changes_and_frames_over_http(world, tmp_path):
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(f"{url}/sync?since=0", timeout=5)
         frame = entity_frame(peer, game.certified, game.isolated)
-        assert frame["isolated"] and frame["colonies"]["bot-1"]["drones"] == 1
+        assert frame["isolated"] and frame["colonies"]["player-1"]["bots"] == 1
         assert (
-            frame["towers"][0][:1] == ["bot-1"] and frame["goal"] == ECONOMY.tower_goal
+            frame["towers"][0][:1] == ["player-1"]
+            and frame["goal"] == ECONOMY.tower_goal
         )
     finally:
         server.shutdown()

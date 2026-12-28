@@ -64,9 +64,9 @@ def test_the_defaults_are_the_games_numbers():
     config = load_config()
     assert config.rules.reach == 2.5
     assert config.paths.plan_budget == 800
-    assert config.motion.drone_radius == 0.42
+    assert config.motion.bot_radius == 0.42
     assert config.economy.tower_goal == 12
-    assert config.plans.strategy_of["bot-2"] == "drills"
+    assert config.plans.strategy_of["player-2"] == "drills"
     assert config.runtime.ticks_per_second == 10
 
 
@@ -116,9 +116,9 @@ def test_nested_objects_merge_key_by_key(tmp_path):
 
 
 def test_a_custom_strategy_may_be_added(tmp_path):
-    custom = {"plans": {"strategies": {"rush": "workers:2 factory:1 tower"}}}
+    custom = {"plans": {"strategies": {"rush": "bots:2 factory:1 tower"}}}
     config = load_config(write_config(tmp_path, custom))
-    assert config.plans.strategies["rush"] == "workers:2 factory:1 tower"
+    assert config.plans.strategies["rush"] == "bots:2 factory:1 tower"
     assert "grid" in config.plans.strategies
 
 
@@ -167,13 +167,18 @@ def test_installing_copies_so_the_config_given_stays_apart():
         ({"plans": {"default_strategy": 3}}, "text"),
         ({"plans": {"default_strategy": "nope"}}, "default_strategy is one of"),
         ({"controls": {"ship_speed": 2.0}}, "ship_move"),
-        ({"bots": {"drone_speed": 1.0}}, "drone_move"),
-        ({"motion": {"drone_radius": 0.5}}, "radii"),
-        ({"motion": {"drone_radius": -0.1}}, "radii"),
+        ({"bots": {"bot_speed": 1.0}}, "bot_move"),
+        ({"motion": {"bot_radius": 0.5}}, "radii"),
+        ({"motion": {"bot_radius": -0.1}}, "radii"),
         ({"breaking": {"rock_level": 3}}, "break levels"),
-        ({"economy": {"max_workers": 0}}, "a worker at least"),
+        ({"economy": {"max_bots": 0}}, "a bot at least"),
         ({"runtime": {"ticks_per_second": 0}}, "at least 1"),
         ({"world": {"settle_band": [2, -2]}}, "settle_band"),
+        ({"plans": {"players": 0}}, "players is at least 1"),
+        ({"plans": {"players": 1.5}}, "a whole number"),
+        ({"plans": {"strategy_of": {"player-3": "nope"}}}, "strategy_of names only"),
+        ({"runtime": {"first_port": 65534}}, "a port for you and each player"),
+        ({"runtime": {"first_port": 0}}, "a port for you and each player"),
     ],
 )
 def test_a_bad_setting_is_refused_with_where_it_is(tmp_path, custom, says):
@@ -285,6 +290,74 @@ def test_the_command_line_puts_a_config_in_use(tmp_path):
     path = write_config(tmp_path, {"world": {"width": 16, "depth": 16}})
     assert cli.main(["headless", "--ticks", "0", "--config", str(path)]) == 0
     assert WORLD.width == 16 and WorldSpec(1).width == 16
+
+
+def test_the_players_follow_the_config(tmp_path):
+    from star_seed.session import peer_names, player_names, strategy_for
+
+    assert player_names() == ("player-1", "player-2")
+    use_config_file(write_config(tmp_path, {"plans": {"players": 4}}))
+    assert player_names() == ("player-1", "player-2", "player-3", "player-4")
+    assert peer_names()[0] == "you" and len(peer_names()) == 5
+    assert strategy_for("player-1") == "couriers"
+    assert strategy_for("player-4") == "grid"  # not named: the default
+
+
+def test_a_session_has_a_peer_for_you_and_each_player(tmp_path):
+    from star_seed.session import start_session, step_session
+
+    custom = {"plans": {"players": 3}, "world": {"width": 32, "depth": 32}}
+    use_config_file(write_config(tmp_path, custom))
+    session = start_session(WorldSpec(3))
+    assert list(session.peers) == ["you", "player-1", "player-2", "player-3"]
+    for _ in range(5):
+        step_session(session)
+    digests = {peer.ledger.digest() for peer in session.peers.values()}
+    assert len(digests) == 1
+
+
+def test_play_starts_nothing_when_a_port_is_taken(tmp_path, capsys, monkeypatch):
+    import socket
+    import subprocess
+
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: started.append(a))
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        path = write_config(tmp_path, {"runtime": {"first_port": port - 1}})
+        assert cli.main(["play", "--config", str(path)]) == 1
+    assert started == []
+    err = capsys.readouterr().err
+    assert f"port {port} in use" in err and "another star_seed" in err
+
+
+def test_a_peer_on_a_taken_port_says_so(capsys):
+    import socket
+
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        with pytest.raises(SystemExit):
+            cli.main(["peer", "you", "--port", str(port)])
+    assert f"port {port} in use" in capsys.readouterr().err
+
+
+def test_free_and_taken_ports():
+    import socket
+
+    from star_seed.process import is_port_free, ports_in_use
+
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        assert not is_port_free(port)
+        assert ports_in_use([port]) == [port]
+    assert is_port_free(port)
+    assert ports_in_use([]) == []
 
 
 def test_every_action_takes_a_config():

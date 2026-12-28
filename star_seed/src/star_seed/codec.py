@@ -6,8 +6,8 @@ kinds are known, so each has an Opcode: one letter, and a type for each
 field. A payload is the letter, then each field in its shortest exact form,
 separated by spaces:
 
-    ["move","bot-1.5",38.875,8.078125,39.65625,"home"]    JSON: 50 bytes
-    m bot-1.5 2488 517 2538 h                             here: 25 bytes
+    ["move","player-1.5",38.875,8.078125,39.65625,"home"]    JSON: 50 bytes
+    m player-1.5 2488 517 2538 h                             here: 25 bytes
 
 Positions sit on the 1/64 grid (motion.QUANTUM), so they're written as
 whole sixty-fourths, and a task is one letter. Every peer applies the
@@ -17,7 +17,7 @@ effect no rule knows, which changes nothing.
 
 A change is one line, in stores and in sync batches:
 
-    <clock> <replica> <payload>          8401 bot-1 m bot-1.5 2488 517 2538 h
+    <clock> <replica> <payload>          8401 player-1 m player-1.5 2488 517 2538 h
 
 Older stores hold JSON: JSON-list payloads and JSON-object lines are
 still read.
@@ -103,17 +103,17 @@ class Opcode:
 
 OPCODES = (
     Opcode("found", "f", (NAME, INT, INT, INT)),  # owner, cube
-    Opcode("spawn", "s", (NAME, NAME, AT, AT, AT)),  # drone, owner, point
-    Opcode("move", "m", (NAME, AT, AT, AT, TASK)),  # drone, point, task
-    Opcode("strike", "k", (NAME, NAME, TASK)),  # drone, cell key, task
-    Opcode("build", "b", (NAME, NAME)),  # owner, new drone
+    Opcode("spawn", "s", (NAME, NAME, AT, AT, AT)),  # bot, owner, point
+    Opcode("move", "m", (NAME, AT, AT, AT, TASK)),  # bot, point, task
+    Opcode("strike", "k", (NAME, NAME, TASK)),  # bot, cell key, task
+    Opcode("build", "b", (NAME, NAME)),  # owner, new bot
     Opcode("pulse", "p", (NAME,)),  # owner
-    Opcode("erect", "e", (NAME, NAME, NAME, INT, INT, INT)),  # drone, kind, id, cube
-    Opcode("wire", "w", (NAME, NAME, NAME)),  # drone, one end, the other
+    Opcode("erect", "e", (NAME, NAME, NAME, INT, INT, INT)),  # bot, kind, id, cube
+    Opcode("wire", "w", (NAME, NAME, NAME)),  # bot, one end, the other
     Opcode("charge", "c", (NAME, NAME, INT)),  # carrier, source, power
-    Opcode("share", "h", (NAME, NAME, INT)),  # drone, target, power
+    Opcode("share", "h", (NAME, NAME, INT)),  # bot, target, power
     Opcode("order", "o", (NAME, NAME, NAME)),  # owner, factory, part
-    Opcode("fit", "t", (NAME, NAME, NAME)),  # owner, drone, add-on
+    Opcode("fit", "t", (NAME, NAME, NAME)),  # owner, bot, add-on
     Opcode("raise", "r", (NAME,)),  # owner
     Opcode("deposit", "d", (NAME,)),  # carrier
     Opcode("launch", "l", (NAME, AT, AT, AT, INT)),  # ship, point, yaw

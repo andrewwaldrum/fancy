@@ -286,6 +286,15 @@ macro_rules! log_methods {
                 Ok(())
             }
 
+            /// Retires each of `run` that isn't a replacement, then merges
+            /// the replacements: a squash, in one call.
+            fn replace(&mut self, run: &Bound<'_, PyAny>, replacements: &Bound<'_, PyAny>) -> PyResult<()> {
+                let run = changes_from(run)?;
+                let replaced = done(self.log.replace(&run, changes_from(replacements)?));
+                self.changed();
+                replaced
+            }
+
             fn retire(&mut self, digest: &str, clock: u64) -> PyResult<()> {
                 if let Ok(digest) = digest.parse() {
                     self.log.retire(digest, clock);
@@ -323,6 +332,10 @@ macro_rules! log_methods {
             #[pyo3(signature = (through = None))]
             fn changes_through(&self, through: Option<u64>) -> Vec<PyChange> {
                 changes_of(self.log.changes_through(through))
+            }
+
+            fn active_through(&self, through: Option<u64>) -> Vec<PyChange> {
+                changes_of(self.log.active_through(through))
             }
 
             fn active(&self) -> Vec<PyChange> {

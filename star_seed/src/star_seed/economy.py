@@ -7,11 +7,11 @@ effects.py.
                its carriers gather (crystal, bloom), and the parts its
                factories make (segments, cells, and the add-ons batteries
                and drills)
-    power      what every worker, ship, tower and building holds, up to
-               its capacity. Doing anything spends it: a worker's move or
+    power      what every bot, ship, tower and building holds, up to
+               its capacity. Doing anything spends it: a bot's move or
                strike, a ship's flight or blast, a building's erection, a
                factory's work. Towers and solar panels generate it, once a
-               pulse; ships charge themselves slowly. Workers carry it
+               pulse; ships charge themselves slowly. Bots carry it
                (charge at one holder, share with another), and power lines
                even it out between the buildings they join, once a pulse.
     pulse      a colony's clock: one a second, written by its peer
@@ -37,9 +37,9 @@ SEGMENT: Good = "segment"
 CELL: Good = "cell"
 """A solar part: a panel is built of one."""
 BATTERY: Good = "battery"
-"""A worker add-on: doubles what it holds."""
+"""A bot add-on: doubles what it holds."""
 DRILL: Good = "drill"
-"""A worker add-on: each piece it gathers counts twice."""
+"""A bot add-on: each piece it gathers counts twice."""
 ADDONS: tuple[Good, ...] = (BATTERY, DRILL)
 PARTS: tuple[Good, ...] = (SEGMENT, CELL, *ADDONS)
 GOODS: tuple[Good, ...] = (*RESOURCES, *PARTS)
@@ -88,9 +88,9 @@ def add_power(holder: dict, amount: Power, capacity: Power) -> Power:
     return added
 
 
-def worker_capacity(drone: dict) -> Power:
-    return ECONOMY.worker_capacity + (
-        ECONOMY.battery_capacity if BATTERY in drone["addons"] else 0
+def bot_capacity(bot: dict) -> Power:
+    return ECONOMY.bot_capacity + (
+        ECONOMY.battery_capacity if BATTERY in bot["addons"] else 0
     )
 
 
@@ -117,7 +117,7 @@ FACTORY: BuildingKind = "factory"
 
 
 # endregion
-# region workers and towers
+# region bots and towers
 
 
 def level_cost(levels: int) -> Cost:

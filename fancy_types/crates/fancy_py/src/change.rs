@@ -41,6 +41,19 @@ impl PyChange {
         Ok(PyChange::of(Change::new(clock, replica, payload, covers)))
     }
 
+    /// The change that replaces a run of changes: at the run's latest
+    /// clock, covering each of them and whatever they covered. None for an
+    /// empty run.
+    #[staticmethod]
+    fn combining(
+        replica: &str,
+        payload: &[u8],
+        run: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<PyChange>> {
+        let run = crate::log::changes_from(run)?;
+        Ok(Change::combining(replica, payload, &run).map(PyChange::of))
+    }
+
     #[getter]
     fn clock(&self) -> u64 {
         self.inner.clock()

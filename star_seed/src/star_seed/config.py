@@ -14,7 +14,7 @@ Some sections are shared: they change the game itself, the world made
 from a seed and the rules every peer replays (`SHARED`). Every peer must
 use the same, so their digest (`shared_digest`) is part of each peer's
 recipe, and a game under other shared numbers keeps its own store. The
-others are each peer's own: its workers' brains, its controls, its
+others are each peer's own: its bots' brains, its controls, its
 timings.
 """
 
@@ -113,16 +113,16 @@ class BreakingConfig:
 
 @dataclass
 class MotionConfig:
-    drone_radius: float
+    bot_radius: float
     ship_radius: float
     step_up: float
     """How high a ship's blocked step may climb."""
     climb: float
-    """How high a worker's blocked step may climb."""
+    """How high a bot's blocked step may climb."""
     fall: float
-    """The furthest a worker falls in a step."""
+    """The furthest a bot falls in a step."""
     support: float
-    """How far under a worker's feet what holds it up is looked for."""
+    """How far under a bot's feet what holds it up is looked for."""
     probe_margin: float
 
 
@@ -158,9 +158,9 @@ class EconomyConfig:
     strike_power: Power
     fly_power: Power
     blast_power: Power
-    worker_capacity: Power
-    worker_trickle: Power
-    """What a worker's own cell makes each pulse."""
+    bot_capacity: Power
+    bot_trickle: Power
+    """What a bot's own cell makes each pulse."""
     battery_capacity: Power
     ship_capacity: Power
     ship_generation: Power
@@ -175,12 +175,12 @@ class EconomyConfig:
     buildings: dict[str, BuildingSpec]
     part_recipes: dict[Good, PartRecipe]
     factory_power: Power
-    worker_cost: Cost
-    worker_power: Power
-    """What a tower gives a new worker, from its own power."""
-    worker_every: int
-    """Pulses (seconds) between a tower's workers."""
-    max_workers: int
+    bot_cost: Cost
+    bot_power: Power
+    """What a tower gives a new bot, from its own power."""
+    bot_every: int
+    """Pulses (seconds) between a tower's bots."""
+    max_bots: int
     drill_yield: int
     tower_goal: int
     level_segments: tuple[int, int]
@@ -194,11 +194,11 @@ class EconomyConfig:
 @dataclass
 class RulesConfig:
     reach: float
-    """How far from a worker's centre it can strike a piece's centre."""
+    """How far from a bot's centre it can strike a piece's centre."""
     build_reach: float
     ship_reach: float
-    drone_move: float
-    """The longest legal worker step: a walking step and a climb."""
+    bot_move: float
+    """The longest legal bot step: a walking step and a climb."""
     ship_move: float
     blast_radius: float
     blast_reach: float
@@ -209,45 +209,45 @@ class RulesConfig:
     """How far over the world's top a ship may fly."""
     cube_radius: float
     build_spots: tuple[Point3, ...]
-    """Where a new worker appears, from the middle of its tower's top
+    """Where a new bot appears, from the middle of its tower's top
     level: the first spot that's free."""
 
 
 @dataclass
 class BotsConfig:
     sight: float
-    """How far a worker sees ore."""
+    """How far a bot sees ore."""
     carry: int
-    """Shards a worker gathers before it goes home."""
-    drone_speed: float
+    """Shards a bot gathers before it goes home."""
+    bot_speed: float
     along: float
     """How finely the way to a goal is looked along for what to dig."""
     min_step: float
     """A step shorter than this is stuck: dig instead."""
     stuck_turns: int
     stuck_span: float
-    """A worker that's spread no further than this in stuck_turns is stuck."""
+    """A bot that's spread no further than this in stuck_turns is stuck."""
     wander_turns: int
-    """Turns a stuck worker roams for before it tries again."""
+    """Turns a stuck bot roams for before it tries again."""
     turn_chance: float
     low_power: float
-    """The share of its capacity below which a worker goes to charge."""
+    """The share of its capacity below which a bot goes to charge."""
     courier_loaded: float
     """A courier sets out with at least this share of its capacity..."""
     courier_keeps: float
     """...and keeps this share for itself."""
     flat: Power
-    """A worker this low can't get anywhere: a courier brings it power."""
+    """A bot this low can't get anywhere: a courier brings it power."""
     source_min: Power
-    """The least a tower or panel must hold for a worker to charge there."""
+    """The least a tower or panel must hold for a bot to charge there."""
     build_ring: tuple[int, int]
     """How far (in columns) from its tower a colony builds: (from, to)."""
     get_back: float
-    """How many times the straight way home a worker keeps power for."""
+    """How many times the straight way home a bot keeps power for."""
     beside: float
-    """How far from a building's (or tower's) cube a worker stands."""
+    """How far from a building's (or tower's) cube a bot stands."""
     reach_margin: float
-    """How far inside a reach a worker goes before it acts."""
+    """How far inside a reach a bot goes before it acts."""
     roam_ahead: float
     start_search: int
     """How far (in columns) a colony looks for where to start."""
@@ -273,7 +273,7 @@ class PathsConfig:
     """How much a plan favours heading straight for its goal."""
     arrived: float
     give_up_turns: int
-    """Turns a worker can't walk on along its path before it plans again."""
+    """Turns a bot can't walk on along its path before it plans again."""
     goal_slack: float
     """A path's kept while its goal stays this near where it was planned to."""
     at_across: float
@@ -283,10 +283,14 @@ class PathsConfig:
 
 @dataclass
 class PlansConfig:
+    players: int
+    """How many automated players a game has, besides you: player-1 to
+    player-N, each a colony and a peer of its own."""
     default_strategy: str
     strategies: dict[str, str]
     strategy_of: dict[str, str]
-    """Who plays which, in a session or `play`."""
+    """Who plays which, in a session or `play`; a peer not named here plays
+    the default."""
 
 
 @dataclass
@@ -303,8 +307,8 @@ class ControlsConfig:
 @dataclass
 class RuntimeConfig:
     ticks_per_second: int
-    drone_step_every: int
-    """Ticks between a colony's workers' steps."""
+    bot_step_every: int
+    """Ticks between a colony's bots' steps."""
     sync_seconds: float
     sync_every: int
     """Ticks between syncs, in a session."""
@@ -449,12 +453,12 @@ def check_config(config: GameConfig) -> None:
     motion, rules, controls = config.motion, config.rules, config.controls
     economy, plans = config.economy, config.plans
     problems = []
-    if not 0 < motion.drone_radius < 0.5 or not 0 < motion.ship_radius < 0.5:
+    if not 0 < motion.bot_radius < 0.5 or not 0 < motion.ship_radius < 0.5:
         problems.append("bodies' radii are between 0 and half a cube")
     if math.hypot(controls.ship_speed, controls.climb_speed) > rules.ship_move:
         problems.append("a ship's speed and climb fit in rules.ship_move")
-    if math.hypot(config.bots.drone_speed, motion.climb) > rules.drone_move:
-        problems.append("a worker's step and climb fit in rules.drone_move")
+    if math.hypot(config.bots.bot_speed, motion.climb) > rules.bot_move:
+        problems.append("a bot's step and climb fit in rules.bot_move")
     if config.world.settle_band[0] > config.world.settle_band[1]:
         problems.append("world.settle_band is (low, high)")
     if (
@@ -462,12 +466,18 @@ def check_config(config: GameConfig) -> None:
         or not 0 <= config.breaking.bloom_level <= 2
     ):
         problems.append("break levels are 0 to 2")
-    if economy.tower_goal < 1 or economy.max_workers < 1:
-        problems.append("a tower goal and a worker at least")
+    if economy.tower_goal < 1 or economy.max_bots < 1:
+        problems.append("a tower goal and a bot at least")
     if plans.default_strategy not in plans.strategies:
         problems.append("plans.default_strategy is one of plans.strategies")
-    if config.runtime.ticks_per_second < 1 or config.runtime.drone_step_every < 1:
-        problems.append("ticks and worker steps are at least 1")
+    if any(strategy not in plans.strategies for strategy in plans.strategy_of.values()):
+        problems.append("plans.strategy_of names only plans.strategies")
+    if plans.players < 1:
+        problems.append("plans.players is at least 1")
+    if not 0 < config.runtime.first_port <= 65535 - plans.players:
+        problems.append("runtime.first_port leaves a port for you and each player")
+    if config.runtime.ticks_per_second < 1 or config.runtime.bot_step_every < 1:
+        problems.append("ticks and bot steps are at least 1")
     if problems:
         raise ConfigError("config: " + "; ".join(problems))
 

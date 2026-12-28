@@ -87,7 +87,7 @@ def history(ticks=500):
 def played_ledger():
     """A ledger holding a whole session's history, with no keyframe yet."""
     world, everything = history()
-    ledger = make_ledger(world, "bot-1")
+    ledger = make_ledger(world, "player-1")
     ledger.merge(everything)
     assert ledger.base is None and ledger.latest_clock() > 440
     return ledger
@@ -265,12 +265,12 @@ def test_a_peer_cut_off_holds_everyone_back():
 
 def test_a_compacted_store_loads_the_same_game(played, tmp_path):
     session, _ = played
-    ledger = session.peers["bot-2"].ledger
+    ledger = session.peers["player-2"].ledger
     open_store(tmp_path, Recipe("x", SMALL, False))
     compact_store(tmp_path, ledger)
     assert read_keyframe(tmp_path).clock == ledger.base_clock
     assert len(read_changes(tmp_path)) == len(ledger.arrivals)
-    fresh = make_ledger(session.world, "bot-2")
+    fresh = make_ledger(session.world, "player-2")
     load_store(tmp_path, fresh)
     assert fresh.digest() == ledger.digest()
 

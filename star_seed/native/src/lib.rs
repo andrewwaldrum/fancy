@@ -380,7 +380,7 @@ impl Scene<'_> {
         true
     }
 
-    /// Whether something holds a worker up (motion.is_supported).
+    /// Whether something holds a bot up (motion.is_supported).
     pub fn is_supported(&mut self, p: [f64; 3], radius: f64) -> bool {
         let support = self.motion.support;
         if !self.is_free([p[0], p[1] - support, p[2]], radius, f64::INFINITY) {
@@ -422,7 +422,7 @@ impl Scene<'_> {
         [x, free_y, z]
     }
 
-    /// Where a worker held up by nothing falls to in a step (motion.landing).
+    /// Where a bot held up by nothing falls to in a step (motion.landing).
     pub fn landing(&mut self, here: [f64; 3], radius: f64, top: f64) -> Option<[f64; 3]> {
         if self.is_supported(here, radius) {
             return None;

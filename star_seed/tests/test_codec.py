@@ -42,19 +42,19 @@ from star_seed.world import WorldSpec
 SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
 
 ONE_OF_EACH = [
-    found_effect("bot-1", (3, 4, 5)),
-    spawn_effect("bot-1.0", "bot-1", (3.5, 4.5, 5.5)),
-    move_effect("bot-1.0", (38.875, 8.078125, 39.65625), "home"),
-    strike_effect("bot-1.0", "O2:153,31,135", "mine"),
-    build_effect("bot-1", "bot-1.1"),
-    pulse_effect("bot-1"),
-    erect_effect("bot-1.0", "solar", "bot-1.solar0", (4, 5, -6)),
-    wire_effect("bot-1.0", "bot-1.solar0", "bot-1.tower"),
-    charge_effect("bot-1.0", "bot-1.tower", 600),
-    share_effect("bot-1.0", "bot-1.factory0", 120),
-    order_effect("bot-1", "bot-1.factory0", "segment"),
-    fit_effect("bot-1", "bot-1.0", "battery"),
-    raise_effect("bot-1"),
+    found_effect("player-1", (3, 4, 5)),
+    spawn_effect("player-1.0", "player-1", (3.5, 4.5, 5.5)),
+    move_effect("player-1.0", (38.875, 8.078125, 39.65625), "home"),
+    strike_effect("player-1.0", "O2:153,31,135", "mine"),
+    build_effect("player-1", "player-1.1"),
+    pulse_effect("player-1"),
+    erect_effect("player-1.0", "solar", "player-1.solar0", (4, 5, -6)),
+    wire_effect("player-1.0", "player-1.solar0", "player-1.tower"),
+    charge_effect("player-1.0", "player-1.tower", 600),
+    share_effect("player-1.0", "player-1.factory0", 120),
+    order_effect("player-1", "player-1.factory0", "segment"),
+    fit_effect("player-1", "player-1.0", "battery"),
+    raise_effect("player-1"),
     deposit_effect("you"),
     launch_effect("you", (10.5, 20.5, 30.5), 225),
     fly_effect("you", (-0.015625, 0.0, 63.984375), 0),
@@ -86,9 +86,9 @@ def test_each_kind_round_trips(effect):
 
 def test_a_move_is_one_short_line():
     payload = encode_effect(
-        move_effect("bot-1.5", (38.875, 8.078125, 39.65625), "home")
+        move_effect("player-1.5", (38.875, 8.078125, 39.65625), "home")
     )
-    assert payload == b"m bot-1.5 2488 517 2538 h"
+    assert payload == b"m player-1.5 2488 517 2538 h"
 
 
 def test_every_effect_a_game_makes_round_trips():
@@ -106,8 +106,8 @@ def test_every_effect_a_game_makes_round_trips():
         ["deposit", "a", "b"],
         ["deposit", "has space"],
         ["deposit", ""],
-        ["found", "bot-1", 1.5, 2, 3],
-        ["found", "bot-1", True, 2, 3],
+        ["found", "player-1", 1.5, 2, 3],
+        ["found", "player-1", True, 2, 3],
         ["move", "d", 0.01, 0.0, 0.0, "mine"],
         ["move", "d", 0.0, 0.0, 0.0, "dance"],
         ["fly", "you", 1.0, 2.0, 3.0, "90"],
@@ -123,8 +123,8 @@ def test_effects_that_dont_fit_are_refused(effect):
     [
         b"",
         b"z 1 2",
-        b"m bot-1.5 1 2 3",
-        b"m bot-1.5 a b c h",
+        b"m player-1.5 1 2 3",
+        b"m player-1.5 a b c h",
         b"m d 1 2 3 q",
         b"\xff",
         b"[",
@@ -136,13 +136,13 @@ def test_unreadable_payloads_decode_to_nothing_a_rule_applies(payload):
 
 
 def test_older_json_payloads_are_still_read():
-    effect = ["move", "bot-1.5", 38.875, 8.078125, 39.65625, "home"]
+    effect = ["move", "player-1.5", 38.875, 8.078125, 39.65625, "home"]
     assert decode_effect(json.dumps(effect).encode()) == effect
 
 
 def test_a_change_is_one_line_and_back():
-    change = Change(8401, "bot-1", b"m bot-1.5 2488 517 2538 h")
-    assert change_line(change) == "8401 bot-1 m bot-1.5 2488 517 2538 h"
+    change = Change(8401, "player-1", b"m player-1.5 2488 517 2538 h")
+    assert change_line(change) == "8401 player-1 m player-1.5 2488 517 2538 h"
     assert change_of_line(change_line(change)) == change
 
 

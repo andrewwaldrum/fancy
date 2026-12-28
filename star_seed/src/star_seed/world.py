@@ -16,7 +16,7 @@ from the same seed, and only the changes to it go into the shared log.
                 no lone spikes or pits
     soil        the top two units of land
     caves       worms: random walks that carve tunnels through the stone
-    crystal     clusters of ore, mostly underground: drones are built of it
+    crystal     clusters of ore, mostly underground: bots are built of it
     bloom       patches of growth in the land's top layer, never deeper:
                 towers are built of it (and crystal)
     spires      columns of light standing on the land
@@ -65,12 +65,12 @@ MATERIALS = {
     BLOOM: "bloom",
 }
 ORES: tuple[Material, ...] = (CRYSTAL, BLOOM)
-"""What drones gather: indexed by bucket, for them to find."""
+"""What bots gather: indexed by bucket, for them to find."""
 
 CHUNK = 16
 """Columns per chunk side: what's generated, and redrawn, together."""
 BUCKET = 8
-"""The side of the boxes ore is indexed by, for drones to find it."""
+"""The side of the boxes ore is indexed by, for bots to find it."""
 
 HEIGHT_NEIGHBOURS: tuple[tuple[int, int], ...] = (
     (1, 1),
