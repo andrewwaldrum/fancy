@@ -25,7 +25,6 @@ arrival ever), and ignores such changes if they arrive later.
 from __future__ import annotations
 
 import bisect
-import copy
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -38,6 +37,27 @@ from .codec import decode_effect, encode_effect
 from .config import RUNTIME
 
 State = Any
+
+CONTAINERS = (dict, list)
+
+
+def copy_json(value: Any) -> Any:
+    """A deep copy of JSON data (dicts, lists and scalars), as
+    copy.deepcopy makes, but quicker: no memo (JSON shares nothing), and
+    a dict is copied whole before its containers are (the marks are
+    thousands of strings)."""
+    kind = type(value)
+    if kind is dict:
+        copied = value.copy()
+        for key, item in copied.items():
+            if type(item) in CONTAINERS:
+                copied[key] = copy_json(item)
+        return copied
+    if kind is list:
+        return [copy_json(v) if type(v) in CONTAINERS else v for v in value]
+    return value
+
+
 Effect = Any
 ApplyInPlace = Callable[[State, Effect], State]
 """Applies one effect to a state, changing it, and returns it."""
@@ -69,10 +89,10 @@ class Ledger:
     ):
         self.replica = replica
         self.log: Versioned = Versioned(
-            copy.deepcopy(initial),
+            copy_json(initial),
             encode=encode_effect,
             decode=decode_effect,
-            apply=lambda s, e: apply_in_place(copy.deepcopy(s), e),
+            apply=lambda s, e: apply_in_place(copy_json(s), e),
         )
         self.arrivals: list[Change] = []
         """Every change held, in the order it came to this ledger, from
@@ -86,15 +106,15 @@ class Ledger:
         self._frames: dict[int, State] = {}
         self.rollbacks = 0
         """How many times a late change made it replay (for the HUD)."""
-        self._initial = copy.deepcopy(initial)
+        self._initial = copy_json(initial)
         self._apply = apply_in_place
         self.journal = journal
         """Told of each new change; set it after loading saved changes."""
         self._sorted: list[OrderedChange] = []
         self._seen: set[Hash] = set()
-        self._state = copy.deepcopy(initial)
+        self._state = copy_json(initial)
         self._applied = 0
-        self._checkpoints: list[tuple[int, State]] = [(0, copy.deepcopy(initial))]
+        self._checkpoints: list[tuple[int, State]] = [(0, copy_json(initial))]
 
     # --- writing and merging ---
 
@@ -189,7 +209,7 @@ class Ledger:
         position, kept = max(
             (c for c in self._checkpoints if c[0] <= end), key=lambda c: c[0]
         )
-        state = copy.deepcopy(kept)
+        state = copy_json(kept)
         for entry in self._sorted[position:end]:
             state = self._apply(state, decode_effect(entry[3].payload))
         return state
@@ -220,7 +240,7 @@ class Ledger:
         Raises:
             KeyError: If it marked none at `clock`.
         """
-        return Keyframe(clock, copy.deepcopy(self._frames[clock]))
+        return Keyframe(clock, copy_json(self._frames[clock]))
 
     def rebase_to_mark(self, clock: int) -> None:
         """Starts again from a keyframe marked here, forgetting the history
@@ -234,7 +254,7 @@ class Ledger:
         if self._applied >= removed:
             later = [(p - removed, s) for p, s in self._checkpoints if p > removed]
             self._applied -= removed
-            self._checkpoints = [(0, copy.deepcopy(self._frames[clock])), *later]
+            self._checkpoints = [(0, copy_json(self._frames[clock])), *later]
         else:
             self._restart_from_base()
 
@@ -258,7 +278,7 @@ class Ledger:
                 f"{self.base_clock}"
             )
         self.log.rebase(keyframe)
-        self.base = Keyframe(keyframe.clock, copy.deepcopy(keyframe.state))
+        self.base = Keyframe(keyframe.clock, copy_json(keyframe.state))
         self._base_digest: Hash | None = None
         removed = bisect.bisect_right(self._sorted, (keyframe.clock, "\U0010ffff"))
         self._sorted = self._sorted[removed:]
@@ -276,8 +296,8 @@ class Ledger:
 
     def _restart_from_base(self) -> None:
         assert self.base is not None
-        self._applied, self._state = 0, copy.deepcopy(self.base.state)
-        self._checkpoints = [(0, copy.deepcopy(self.base.state))]
+        self._applied, self._state = 0, copy_json(self.base.state)
+        self._checkpoints = [(0, copy_json(self.base.state))]
 
     # --- keeping up ---
 
@@ -286,7 +306,7 @@ class Ledger:
         while self._checkpoints[-1][0] > position:
             self._checkpoints.pop()
         self._applied, kept = self._checkpoints[-1]
-        self._state = copy.deepcopy(kept)
+        self._state = copy_json(kept)
         self.rollbacks += 1
 
     def _apply_pending(self) -> None:
@@ -295,4 +315,4 @@ class Ledger:
             self._state = self._apply(self._state, decode_effect(change.payload))
             self._applied += 1
             if self._applied % RUNTIME.checkpoint_every == 0:
-                self._checkpoints.append((self._applied, copy.deepcopy(self._state)))
+                self._checkpoints.append((self._applied, copy_json(self._state)))

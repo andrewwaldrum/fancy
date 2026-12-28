@@ -32,8 +32,9 @@ from dataclasses import dataclass, field
 
 from .fractal import base_material, solid_leaf_at
 from .honeycomb import Cell, Point, cell_of_key, centre_of, corners_of
-from .motion import Position, building_box, is_in_box, tower_box
+from .motion import Position, boxes_of, is_in_box
 from .world import BEDROCK, World
+from . import native
 from .config import PATHS
 
 # region cubes
@@ -63,13 +64,6 @@ def survey_of(state: dict) -> Survey:
     survey = Survey()
     survey_state(survey, state)
     return survey
-
-
-def boxes_of(state: dict) -> tuple[Box, ...]:
-    """The towers' and buildings' boxes."""
-    towers = (tower_box(t) for t in state["towers"].values())
-    buildings = (building_box(b) for b in state.get("buildings", {}).values())
-    return (*towers, *buildings)
 
 
 def cubes_about(cell: Cell) -> list[Cube]:
@@ -113,6 +107,8 @@ def cube_centre(cube: Cube, radius: float) -> Position:
 
 def cube_solids(world: World, marks: dict, cube: Cube) -> list[Cell]:
     """The solid pieces at a cube's sample points."""
+    if native.LIB is not None:
+        return native.cube_solids(world, marks, cube, PATHS.samples)
     x, y, z = cube
     found = (
         solid_leaf_at(world, marks, (x + dx, y + dy, z + dz))

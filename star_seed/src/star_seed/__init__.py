@@ -13,6 +13,8 @@ fancy_types Versioned log of effects.
                what's been carved out (the changes from the seed)
     motion     bodies between the cells: workers walk, fall and climb a
                slab; ships fly
+    native     the hot geometry in Rust (native/), if it's built; the same
+               answers as fractal's and motion's Python
     economy    goods, parts, buildings and power: the data and arithmetic
     effects    the log's entries, and the rules (pulses, buildings, lines,
                power, workers, towers, the goal)

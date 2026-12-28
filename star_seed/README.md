@@ -24,6 +24,7 @@ scripts/star_seed play --seed 3        # another world
 scripts/star_seed headless --ticks 600 # the same peers in one process, no view
 scripts/star_seed replay runs/*        # each stored world's final state
 scripts/star_seed play --config mine.json  # your own numbers (any action)
+scripts/build_native                   # the hot geometry in Rust (optional: needs cargo)
 pytest tests                           # (conftest finds fancy_types beside it)
 ```
 
@@ -39,31 +40,48 @@ is part of each peer's recipe, and a game under other shared numbers
 keeps its own store (and `replay` needs the same `--config`). The rest
 are each peer's own. `play` hands its config to its peers.
 
-You start as an **observer**: a free camera with no fog, so the whole
-world shows, and status tags show from far off. **Click** your pane for
-mouse look (Esc releases it), or look with the **arrow keys**. **WASD**
-flies along where you look, and **Space** and **Shift** go straight up
-and down. The cutaway opens the ground a little ahead of you.
+The page has **one view**, of one replica at a time, and a **map**. The
+tabs at its foot (or **Tab**, **F1–F3**) pick whose replica it shows:
+yours, or a colony's. They're the same game, so the camera stays put;
+each tab shows whether that replica agrees (✓) at its last certified
+point. **M** shows or hides the map.
 
-**V** switches to the **player**, flying your ship from a chase camera.
-The mouse steers and looks up and down. **W/S** fly forward and back,
-**A/D** strafe, **Space/Shift** climb and descend. **Click** blasts at the
-crosshair. **B** docks: near your tower, your shards go into its bank
-and your ship charges from its power. **V** again goes back to
-observing, from where the chase camera was. **P** cuts your link to the
-other peers and restores it.
+You start as an **observer**: a free camera with no fog, so the whole
+world shows, and status tags show from far off. **Drag** to look (or
+the **arrow keys**); **WASD** flies along where you look, **Space** and
+**Shift** go straight up and down, and the **wheel** flies forward and
+back. The mouse is never captured while you observe. **Click** a worker,
+ship, building or tower to **follow** it: the camera circles it, **drag**
+circles round, the **wheel** goes nearer or further, and **WASD** or
+**Esc** goes back to observing from there. **N** follows the shown
+colony's next worker. The cutaway opens the ground a little ahead of
+you, or round what you follow.
+
+The **map** is the shown replica from above: the land by height and
+material, everything carved out of it (bright), towers, buildings,
+lines, workers and ships, and your camera's view. **Click** something on
+it to follow it, or the land to look at it from there; **drag** to fly
+over.
+
+**V** switches to the **player** (in your replica), flying your ship from
+a chase camera. **Click** to steer: only then is the mouse captured, and
+**Esc** lets it go. The mouse steers and looks up and down; click again to
+blast at the crosshair. **W/S** fly forward and back, **A/D** strafe,
+**Space/Shift** climb and descend. **B** docks: near your tower, your
+shards go into its bank and your ship charges from its power. **V** again
+goes back to observing, from where the chase camera was. **P** cuts your
+link to the other peers and restores it.
 
 View: **T** status tags (each worker's task, add-ons, power and cargo;
 each building's power and what its factory is making; each tower's
 height, power, bank of goods, strategy and step, and what its next
-level needs), **X** underground:
-carved, cutaway or off. **Click a colony's pane** to follow its next
-drone. **G** the graphics panel, **1–7** cycle its options: shape
-(smooth, soft, faceted), edges (outline, all, none), bloom, fog,
-scanlines, resolution, and **cosmic liminal** (off by default): the old
-neon grid sea, now level with the plain and drawn only past the world's
-edge, so the plain carries on as grid to the horizon. They're kept in
-the browser's local storage.
+level needs), **X** underground: carved, cutaway or off. **G** the
+graphics panel, **1–7** cycle its options: shape (smooth, soft, faceted),
+edges (outline, all, none), bloom, fog, scanlines, resolution, and
+**cosmic liminal** (off by default): the old neon grid sea, now level
+with the plain and drawn only past the world's edge, so the plain
+carries on as grid to the horizon. They're kept in the browser's local
+storage.
 
 Underground, **carved** (the default) shows what's been taken out of
 the world, glowing through the ground: every tunnel, stair and pit the
@@ -78,9 +96,9 @@ the ground hides show as glowing ghosts.
 ## How it's built
 
 ```
-  browser (web/index.html)   WebGL2: per-chunk meshes, bloom, sky
-     ^ frames (SSE)      | input (POST)        one pane per peer, each
-     |                   v                     from that peer's server
+  browser (web/index.html)   WebGL2: one view, a map; meshing in a worker
+     ^ frames (SSE)      | input (POST)        every peer streams; the
+     |                   v                     shown replica is drawn
   ┌────────────────┐  ┌────────────────┐  ┌────────────────┐
   │ peer you :8090 │  │ peer bot-1     │  │ peer bot-2     │
   │ ship inputs    │  │ its drones     │  │ its drones     │  process.py
@@ -234,9 +252,38 @@ the ground hides show as glowing ghosts.
   so smooth normals, soft relaxing, and outline edges agree across chunk
   borders. Outline edges are creases (over 30°) and boundaries; finer
   pieces get quieter edges, so craters don't glitter.
+- **Meshing runs in a Web Worker** (the `mesher` script, which is also the
+  worker's source), off the page's thread: the page sends the shown
+  replica's chunks as they change and uploads meshes as they come. A
+  change remeshes a neighbour only if a changed cell is within its
+  margin (about a fifth of the meshing it was, and the same meshes), a
+  chunk changed twice before it's built is built once, and the chunks
+  nearest the camera go first. Without a worker, the same queue runs on
+  the page, 8 ms a frame at most.
 - **Entities are assemblies** of plain solids (octahedra, boxes,
   cylinders, a tetrahedron) tinted by team, drawn easing toward where
   the latest frame puts them, so motion is fluid at 10 ticks a second.
+
+### Speed
+
+- **Where a tick's time went** (three peers in one process, seed 7,
+  ticks 1000–1300): 12.3 ms a tick, nearly all of it asking which solid
+  piece a point is in, for the rules' physics (every peer replays every
+  move) and the workers' paths. `cell_at` is plain arithmetic now (no
+  generators), each cell's lineage of mark keys is cached, the rules'
+  room checks don't rebuild boxes, and the ledger copies states as JSON
+  (its marks whole): 6.0 ms, the same game to the digest.
+- **The hot geometry is in Rust** (`native/`, the `star_core` crate, by
+  `native.py`): which piece a point is in, presence under the marks, and
+  room, footing, falls, climbs and walks. It's a port of the Python,
+  operation for operation (Python's `round` is round-half-even, so is
+  its), and plain C functions for ctypes, so it needs no crates. Marks
+  are mirrored a dict at a time; `fractal.mark_cell` tells the mirror of
+  each change. 3.5 ms a tick. Without the library (or with
+  `STAR_SEED_NATIVE=off`) the Python runs. `tests/test_native.py` checks
+  that both answer the same on thousands of points and bodies, and that
+  a whole game plays out the same, digest for digest, so peers agree
+  whichever they run.
 
 ### The sync
 

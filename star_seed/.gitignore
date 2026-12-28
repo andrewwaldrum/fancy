@@ -1,1 +1,3 @@
 runs/
+native/target/
+src/star_seed/libstar_core.*

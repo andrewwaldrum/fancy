@@ -1,0 +1,16 @@
+[package]
+name = "star_core"
+version = "0.1.0"
+edition = "2021"
+description = "star_seed's hot geometry, natively: the honeycomb's solids and how bodies move between them."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

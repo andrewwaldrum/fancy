@@ -13,4 +13,4 @@ dependencies = ["fancy-types"]
 star_seed = "star_seed.__main__:main"
 
 [tool.setuptools.package-data]
-star_seed = ["web/*.html"]
+star_seed = ["web/*.html", "game_config.json", "libstar_core.*"]

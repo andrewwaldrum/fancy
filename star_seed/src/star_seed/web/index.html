@@ -6,12 +6,23 @@
 <style>
   html, body { margin: 0; height: 100%; background: #07031a; overflow: hidden;
     font-family: "Courier New", ui-monospace, monospace; color: #9ff; }
-  #panes { position: fixed; inset: 52px 12px 34px 12px; display: grid;
-    grid-template-columns: 2fr 1fr; grid-template-rows: 1fr 1fr; gap: 12px; }
-  .pane { position: relative; border: 2px solid var(--c); border-radius: 2px;
-    box-shadow: 0 0 14px var(--c), inset 0 0 14px rgba(0,0,0,.6); overflow: hidden; }
-  .pane:first-child { grid-row: 1 / 3; }
-  .pane canvas { width: 100%; height: 100%; display: block; }
+  #main { position: fixed; inset: 52px 12px 34px 12px; border: 2px solid var(--c); border-radius: 2px;
+    box-shadow: 0 0 14px var(--c), inset 0 0 14px rgba(0,0,0,.6); overflow: hidden; --c: #00f0ff; }
+  #main canvas.scene { width: 100%; height: 100%; display: block; cursor: crosshair; }
+  #main.dragging canvas.scene { cursor: grabbing; }
+  #main.player.locked canvas.scene { cursor: none; }
+  #views { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 8px; z-index: 4; }
+  .view { cursor: pointer; padding: 4px 10px; font: inherit; font-size: 12px; letter-spacing: 2px; color: var(--c);
+    background: rgba(7,3,26,.75); border: 1px solid var(--c); box-shadow: 0 0 6px var(--c); text-shadow: 0 0 6px var(--c); }
+  .view kbd { font: inherit; opacity: .6; }
+  .view.shown { background: var(--c); color: #07031a; text-shadow: none; }
+  .view.shown .ok, .view.shown .apart { color: #07031a; text-shadow: none; }
+  #minimap { position: absolute; right: 10px; bottom: 10px; width: 240px; height: 240px; z-index: 4; cursor: pointer;
+    border: 1px solid var(--c); background: rgba(7,3,26,.85); box-shadow: 0 0 10px var(--c); }
+  #minimap.hidden { display: none; }
+  #lock { position: absolute; left: 50%; top: 60%; transform: translate(-50%, 0); z-index: 3; display: none;
+    pointer-events: none; font-size: 13px; letter-spacing: 3px; color: #ffe66d; text-shadow: 0 0 8px #ff8a3d; }
+  #main.player:not(.locked) #lock { display: block; }
   .label { position: absolute; left: 0; right: 0; top: 0; padding: 5px 10px; display: flex; flex-wrap: wrap;
     justify-content: space-between; gap: 2px 14px; font-size: 12px; letter-spacing: 2px;
     background: linear-gradient(rgba(7,3,26,.85), rgba(7,3,26,0)); pointer-events: none; z-index: 2; }
@@ -38,7 +49,8 @@
     box-shadow: 0 0 6px #ff2bd6; }
   #crosshair::before { left: 10px; top: 0; width: 2px; height: 22px; }
   #crosshair::after { top: 10px; left: 0; height: 2px; width: 22px; }
-  .pane.player #crosshair { display: block; }
+  #main.player #crosshair { display: block; }
+  .tag.followed { border-width: 2px; box-shadow: 0 0 8px var(--c); }
   .mode { color: #ffe66d; text-shadow: 0 0 8px #ff8a3d; }
   #title { position: fixed; left: 16px; top: 8px; font-size: 28px; font-weight: bold; letter-spacing: 6px;
     background: linear-gradient(#ffe66d, #ff8a3d 45%, #ff2fa0); -webkit-background-clip: text; color: transparent;
@@ -69,18 +81,18 @@
 <body>
 <div id="title">STAR SEED</div>
 <div id="status"><span id="teams"></span><span id="link"></span></div>
-<div id="panes"></div>
+<div id="main"><canvas class="scene"></canvas><div class="tags"></div><div class="label"></div>
+  <div id="crosshair"></div><div id="lock">CLICK TO STEER · ESC FREES THE MOUSE</div>
+  <div id="views"></div><canvas id="minimap"></canvas></div>
 <div id="winner"></div>
 <div id="options"><h3>GRAPHICS</h3></div>
-<div id="help"><span id="keys"></span> &nbsp; <b>V</b> OBSERVE/PLAY &nbsp; <b>T</b> TAGS
-  &nbsp; <b>X</b> UNDERGROUND &nbsp; <b>CLICK A COLONY</b> NEXT WORKER &nbsp; <b>G</b> GRAPHICS &nbsp; <b>P</b> CUT LINK</div>
-<script>
+<div id="help"><span id="keys"></span> &nbsp; <b>TAB/F1-F3</b> REPLICA &nbsp; <b>V</b> OBSERVE/PLAY
+  &nbsp; <b>N</b> NEXT WORKER &nbsp; <b>M</b> MAP &nbsp; <b>T</b> TAGS &nbsp; <b>X</b> UNDERGROUND &nbsp; <b>G</b> GRAPHICS &nbsp; <b>P</b> CUT LINK</div>
+<script id="mesher">
 "use strict";
-
+// The mesher: what the page and its Web Worker share (this script is the worker's source too).
 // =================================================================== palette
-const TEAM_COLORS = { you: "#00f0ff", "bot-1": "#ff8a3d", "bot-2": "#b4ff3a" };
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
-const teamColor = (owner) => hex(TEAM_COLORS[owner] || "#ffffff");
 // By material: [face color, edge color]. 1 stone, 2 soil, 3 crystal, 4 light, 5 bedrock, 6 bloom.
 const MATERIALS = {
   1: [hex("#1a1160"), hex("#2fd8ff")],
@@ -90,124 +102,18 @@ const MATERIALS = {
   5: [hex("#1f0a42"), hex("#8a46ff")],
   6: [hex("#6a4a08"), hex("#ffd23d")],
 };
-// The two resources, as the frame lists them: [crystal, bloom].
-const CRYSTAL_GLOW = [1.4, 0.25, 1.2];
-const BLOOM_GLOW = [1.5, 1.05, 0.2];
-const RESOURCE_GLYPHS = ["◆", "✿"];
-const BLAST_COLOR = [1.0, 0.55, 0.18];
 const EDGE_BY_LEVEL = [1.0, 0.7, 0.45];   // finer pieces, quieter edges
 // What's been carved out, by the material taken: ore in its own colour, dug rock and soil pale,
 // apart from the land's own edges.
 const CARVED_COLORS = { 1: hex("#e6dcff"), 2: hex("#c8d4ff"), 3: MATERIALS[3][1], 4: MATERIALS[4][1],
   5: MATERIALS[5][1], 6: MATERIALS[6][1] };
-const TASKS = { seek: "◎ SEEK ◆", mine: "✦ MINE ◆", forage: "◎ FORAGE ✿", pick: "✦ PICK ✿",
-  dig: "▼ DIG", home: "⌂ HOME", roam: "~ ROAM", charge: "⚡ CHARGE", courier: "⇄ COURIER", build: "▲ BUILD" };
-// Every good, as the frame's `goods` lists them: [glyph, class].
-const GOOD_GLYPHS = { crystal: ["◆", "crystal"], bloom: ["✿", "bloom"], segment: ["▮", "part"],
-  cell: ["☀", "part"], battery: ["▣", "part"], drill: ["⚒", "part"] };
-const POWER_GLOW = [0.55, 1.6, 0.45];
-const SOLAR_GLOW = [0.35, 0.75, 1.7];
-const CUT_RADIUS = 4.5;   // how much ground the cutaway opens around what a pane follows
 const CHUNK = 16;
-const TICK_MS = 100;
-const LIGHT = normalize([0.4, 0.8, -0.45]);
-
-// =================================================================== options
-const OPTIONS = [
-  { key: "shape", label: "SHAPE", hotkey: "1", values: ["smooth", "soft", "faceted"] },
-  { key: "edges", label: "EDGES", hotkey: "2", values: ["outline", "all", "none"] },
-  { key: "bloom", label: "BLOOM", hotkey: "3", values: ["soft", "strong", "off"] },
-  { key: "fog", label: "FOG", hotkey: "4", values: ["on", "off"] },
-  { key: "crt", label: "SCANLINES", hotkey: "5", values: ["on", "off"] },
-  { key: "resolution", label: "RESOLUTION", hotkey: "6", values: ["100%", "75%", "50%"] },
-  { key: "tags", label: "STATUS TAGS", hotkey: "T", values: ["on", "off"] },
-  // carved: what's been dug, mined and blasted out of the world (the changes from its seed), glowing
-  // through the ground; cutaway: the ground opened around what a pane follows.
-  { key: "underground", label: "UNDERGROUND", hotkey: "X", values: ["carved", "cutaway", "off"] },
-  // The old neon sea: a grid to the horizon, level with the plain, drawn only past the world's
-  // edge, so the plain carries on as grid. Off, the world stands alone.
-  { key: "cosmic_liminal", label: "COSMIC LIMINAL", hotkey: "7", values: ["off", "on"] },
-];
-const options = Object.fromEntries(OPTIONS.map((o) => [o.key, o.values[0]]));
-for (const [key, value] of Object.entries(JSON.parse(localStorage.getItem("star_seed.options") || "{}"))) {
-  const option = OPTIONS.find((o) => o.key === key);   // a value from before (gone now) is dropped
-  if (option && option.values.includes(value)) options[key] = value;
-}
-
-function cycleOption(key) {
-  const option = OPTIONS.find((o) => o.key === key);
-  const i = option.values.indexOf(options[key]);
-  options[key] = option.values[(i + 1) % option.values.length];
-  localStorage.setItem("star_seed.options", JSON.stringify(options));
-  if (key === "shape" || key === "edges") for (const pane of panes) pane.rebuildAll();
-  drawOptions();
-}
-
-function drawOptions() {
-  const panel = document.getElementById("options");
-  panel.querySelectorAll(".opt").forEach((row) => row.remove());
-  for (const option of OPTIONS) {
-    const row = document.createElement("div");
-    row.className = "opt";
-    row.innerHTML = `<kbd>${option.hotkey}</kbd><span>${option.label}</span><b>${options[option.key].toUpperCase()}</b>`;
-    row.onclick = () => cycleOption(option.key);
-    panel.append(row);
-  }
-}
 
 // =================================================================== math
 function normalize(v) { const l = Math.hypot(...v) || 1; return v.map((c) => c / l); }
 function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
 function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
 function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-function perspective(fovy, aspect, near, far) {
-  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
-  return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0];
-}
-function lookAt(eye, target, up) {
-  const z = normalize(sub(eye, target)), x = normalize(cross(up, z)), y = cross(z, x);
-  return [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0,
-          -dot(x, eye), -dot(y, eye), -dot(z, eye), 1];
-}
-function multiply(a, b) {   // column-major a * b
-  const out = new Array(16).fill(0);
-  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++)
-    for (let k = 0; k < 4; k++) out[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
-  return out;
-}
-const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-const translate = (t) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, t[0], t[1], t[2], 1];
-const scale = (s) => [s[0], 0, 0, 0, 0, s[1], 0, 0, 0, 0, s[2], 0, 0, 0, 0, 1];
-function rotateY(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]; }
-function rotateX(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]; }
-const compose = (...ms) => ms.reduce((a, b) => multiply(a, b));
-function transformPoint(m, v) {
-  return [0, 1, 2].map((i) => m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2] + m[12 + i]);
-}
-function invert(m) {
-  const inv = new Array(16);
-  inv[0] = m[5]*m[10]*m[15]-m[5]*m[11]*m[14]-m[9]*m[6]*m[15]+m[9]*m[7]*m[14]+m[13]*m[6]*m[11]-m[13]*m[7]*m[10];
-  inv[4] = -m[4]*m[10]*m[15]+m[4]*m[11]*m[14]+m[8]*m[6]*m[15]-m[8]*m[7]*m[14]-m[12]*m[6]*m[11]+m[12]*m[7]*m[10];
-  inv[8] = m[4]*m[9]*m[15]-m[4]*m[11]*m[13]-m[8]*m[5]*m[15]+m[8]*m[7]*m[13]+m[12]*m[5]*m[11]-m[12]*m[7]*m[9];
-  inv[12] = -m[4]*m[9]*m[14]+m[4]*m[10]*m[13]+m[8]*m[5]*m[14]-m[8]*m[6]*m[13]-m[12]*m[5]*m[10]+m[12]*m[6]*m[9];
-  inv[1] = -m[1]*m[10]*m[15]+m[1]*m[11]*m[14]+m[9]*m[2]*m[15]-m[9]*m[3]*m[14]-m[13]*m[2]*m[11]+m[13]*m[3]*m[10];
-  inv[5] = m[0]*m[10]*m[15]-m[0]*m[11]*m[14]-m[8]*m[2]*m[15]+m[8]*m[3]*m[14]+m[12]*m[2]*m[11]-m[12]*m[3]*m[10];
-  inv[9] = -m[0]*m[9]*m[15]+m[0]*m[11]*m[13]+m[8]*m[1]*m[15]-m[8]*m[3]*m[13]-m[12]*m[1]*m[11]+m[12]*m[3]*m[9];
-  inv[13] = m[0]*m[9]*m[14]-m[0]*m[10]*m[13]-m[8]*m[1]*m[14]+m[8]*m[2]*m[13]+m[12]*m[1]*m[10]-m[12]*m[2]*m[9];
-  inv[2] = m[1]*m[6]*m[15]-m[1]*m[7]*m[14]-m[5]*m[2]*m[15]+m[5]*m[3]*m[14]+m[13]*m[2]*m[7]-m[13]*m[3]*m[6];
-  inv[6] = -m[0]*m[6]*m[15]+m[0]*m[7]*m[14]+m[4]*m[2]*m[15]-m[4]*m[3]*m[14]-m[12]*m[2]*m[7]+m[12]*m[3]*m[6];
-  inv[10] = m[0]*m[5]*m[15]-m[0]*m[7]*m[13]-m[4]*m[1]*m[15]+m[4]*m[3]*m[13]+m[12]*m[1]*m[7]-m[12]*m[3]*m[5];
-  inv[14] = -m[0]*m[5]*m[14]+m[0]*m[6]*m[13]+m[4]*m[1]*m[14]-m[4]*m[2]*m[13]-m[12]*m[1]*m[6]+m[12]*m[2]*m[5];
-  inv[3] = -m[1]*m[6]*m[11]+m[1]*m[7]*m[10]+m[5]*m[2]*m[11]-m[5]*m[3]*m[10]-m[9]*m[2]*m[7]+m[9]*m[3]*m[6];
-  inv[7] = m[0]*m[6]*m[11]-m[0]*m[7]*m[10]-m[4]*m[2]*m[11]+m[4]*m[3]*m[10]+m[8]*m[2]*m[7]-m[8]*m[3]*m[6];
-  inv[11] = -m[0]*m[5]*m[11]+m[0]*m[7]*m[9]+m[4]*m[1]*m[11]-m[4]*m[3]*m[9]-m[8]*m[1]*m[7]+m[8]*m[3]*m[5];
-  inv[15] = m[0]*m[5]*m[10]-m[0]*m[6]*m[9]-m[4]*m[1]*m[10]+m[4]*m[2]*m[9]+m[8]*m[1]*m[6]-m[8]*m[2]*m[5];
-  const det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
-  return inv.map((v) => v / det);
-}
-function project(m, v) {   // m * [v, 1] -> [x, y, z, w]
-  return [0, 1, 2, 3].map((i) => m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2] + m[12 + i]);
-}
 
 // =================================================================== the honeycomb's faces
 // A surface cell is (code, x, y, z): code = kind (tetrahedron 0, octahedron 1, upright pyramid
@@ -270,7 +176,7 @@ const OUTLINE_COS = Math.cos((30 * Math.PI) / 180);
 
 function edgeKey(a, b) { return a < b ? a * 1e7 + b : b * 1e7 + a; }
 
-function buildChunk(name, chunks) {
+function buildChunk(name, chunks, look) {
   const [cx, cz] = name.split(",").map(Number);
   const x0 = cx * CHUNK, z0 = cz * CHUNK, x1 = x0 + CHUNK, z1 = z0 + CHUNK;
   const index = new Map(), points = [], tris = [];
@@ -297,14 +203,14 @@ function buildChunk(name, chunks) {
     }
   }
   const P = Float64Array.from(points), count = points.length / 3;
-  if (options.shape === "soft") relax(P, count, tris);
+  if (look.shape === "soft") relax(P, count, tris);
   const faceNormal = (t) => {
     const p = t.v.map((i) => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]);
     return cross(sub(p[1], p[0]), sub(p[2], p[0]));   // unnormalized: weighted by area
   };
   for (const t of tris) { t.n = faceNormal(t); t.unit = normalize(t.n); }
   let normals = null;
-  if (options.shape !== "faceted") {
+  if (look.shape !== "faceted") {
     normals = new Float64Array(count * 3);
     for (const t of tris) for (const i of t.v) for (let k = 0; k < 3; k++) normals[i * 3 + k] += t.n[k];
   }
@@ -318,7 +224,7 @@ function buildChunk(name, chunks) {
     }
   }
   const lines = [];
-  if (options.edges !== "none") {
+  if (look.edges !== "none") {
     const edges = new Map();
     for (const t of tris) for (let k = 0; k < 3; k++) {
       const a = t.v[k], b = t.v[(k + 1) % 3], key = edgeKey(a, b);
@@ -328,7 +234,7 @@ function buildChunk(name, chunks) {
     for (const { a, b, tris: around } of edges.values()) {
       const mx = (P[a * 3] + P[b * 3]) / 2, mz = (P[a * 3 + 2] + P[b * 3 + 2]) / 2;
       if (mx < x0 || mx >= x1 || mz < z0 || mz >= z1) continue;   // its own chunk draws it
-      if (options.edges === "outline" && around.length === 2 && dot(around[0].unit, around[1].unit) > OUTLINE_COS) continue;
+      if (look.edges === "outline" && around.length === 2 && dot(around[0].unit, around[1].unit) > OUTLINE_COS) continue;
       const level = Math.max(...around.map((t) => t.level));
       const color = (MATERIALS[around[0].material] || MATERIALS[1])[1].map((c) => c * EDGE_BY_LEVEL[level]);
       for (const i of [a, b]) lines.push(P[i * 3], P[i * 3 + 1], P[i * 3 + 2], 0, 0, 0, ...color);
@@ -378,6 +284,230 @@ function relax(P, count, tris) {
     }
     P.set(next);
   }
+}
+
+
+// =================================================================== the mesh queue
+// Meshing runs here, in a Web Worker (or, if one can't start, in short slices on the page): the
+// page sends the shown replica's chunks as they change, and gets meshes back as they're built.
+// A chunk's change remeshes its neighbours only if a changed cell is within their MARGIN; a chunk
+// changed again before it's built is built once, from the latest. The nearest chunks go first.
+const SLICE_MS = 8;
+
+// The chunks whose meshes a chunk's new cells change: its own, and each neighbour (held) that a
+// changed cell is within the margin of (as buildChunk takes its neighbours' cells).
+function chunksTouched(name, old, flat, held) {
+  const touched = new Set([name]);
+  const [cx, cz] = name.split(",").map(Number);
+  const keysOf = (cells) => {
+    const keys = new Set();
+    if (cells) for (let i = 0; i < cells.length; i += 4) keys.add(`${cells[i]},${cells[i + 1]},${cells[i + 2]},${cells[i + 3]}`);
+    return keys;
+  };
+  const before = keysOf(old), after = keysOf(flat), changed = [];
+  for (const key of after) if (!before.has(key)) changed.push(key);
+  for (const key of before) if (!after.has(key)) changed.push(key);
+  const neighbours = [];
+  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+    const other = `${cx + dx},${cz + dz}`;
+    if ((dx || dz) && held.has(other)) neighbours.push([other, (cx + dx) * CHUNK, (cz + dz) * CHUNK]);
+  }
+  for (const key of changed) {
+    if (touched.size === neighbours.length + 1) break;
+    const [code, x, y, z] = key.split(",").map(Number), centre = centreOf(code, x, y, z);
+    for (const [other, x0, z0] of neighbours)
+      if (centre[0] >= x0 - MARGIN && centre[0] <= x0 + CHUNK + MARGIN &&
+          centre[2] >= z0 - MARGIN && centre[2] <= z0 + CHUNK + MARGIN) touched.add(other);
+  }
+  return touched;
+}
+
+class MeshQueue {
+  constructor(post, later) {
+    this.post = post; this.later = later;   // post(message, transfer); later(fn): run fn soon
+    this.chunks = new Map(); this.dirty = new Set(); this.carving = new Map();
+    this.look = { shape: "smooth", edges: "outline" }; this.near = [0, 0]; this.epoch = 0;
+    this.scheduled = false; this.built = 0;
+  }
+
+  // reset {epoch, chunks, carved, look, near}: a replica afresh. update {chunks, carved}: what
+  // changed. look {look}: other shapes or edges, so everything again. near {near}: the camera.
+  receive(message) {
+    if (message.kind === "reset") {
+      this.epoch = message.epoch; this.look = message.look; this.near = message.near;
+      this.chunks = new Map(Object.entries(message.chunks));
+      this.dirty = new Set(this.chunks.keys());
+      this.carving = new Map(Object.entries(message.carved));
+    } else if (message.kind === "update") {
+      for (const [name, flat] of Object.entries(message.chunks)) {
+        const old = this.chunks.get(name);
+        this.chunks.set(name, flat);
+        for (const other of chunksTouched(name, old, flat, this.chunks)) this.dirty.add(other);
+      }
+      for (const [name, flat] of Object.entries(message.carved)) this.carving.set(name, flat);
+    } else if (message.kind === "look") {
+      this.look = message.look;
+      for (const name of this.chunks.keys()) this.dirty.add(name);
+    } else if (message.kind === "near") {
+      this.near = message.near;
+    }
+    this.schedule();
+  }
+
+  schedule() {
+    if (this.scheduled || (!this.dirty.size && !this.carving.size)) return;
+    this.scheduled = true;
+    this.later(() => this.work());
+  }
+
+  nearest() {
+    let best = null, bestDistance = Infinity;
+    for (const name of this.dirty) {
+      const [cx, cz] = name.split(",").map(Number);
+      const d = Math.hypot((cx + 0.5) * CHUNK - this.near[0], (cz + 0.5) * CHUNK - this.near[1]);
+      if (d < bestDistance) { best = name; bestDistance = d; }
+    }
+    return best;
+  }
+
+  work() {
+    this.scheduled = false;
+    const until = performance.now() + SLICE_MS, epoch = this.epoch;
+    for (const [name, flat] of this.carving) {   // quick, and what's changing: first
+      this.carving.delete(name);
+      const built = flat.length ? buildCarved(flat) : { faces: new Float32Array(0), lines: new Float32Array(0) };
+      this.post({ kind: "carved", epoch, name, ...built }, [built.faces.buffer, built.lines.buffer]);
+    }
+    do {
+      const name = this.nearest();
+      if (name === null) break;
+      this.dirty.delete(name);
+      const started = performance.now(), built = buildChunk(name, this.chunks, this.look);
+      this.built += 1;
+      this.post({ kind: "chunk", epoch, name, ms: performance.now() - started, ...built }, [built.faces.buffer, built.lines.buffer]);
+    } while (performance.now() < until);
+    this.schedule();
+  }
+}
+
+if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope) {
+  const queue = new MeshQueue((message, transfer) => self.postMessage(message, transfer), (fn) => setTimeout(fn, 0));
+  self.onmessage = (event) => queue.receive(event.data);
+}
+</script>
+<script>
+"use strict";
+
+// =================================================================== palette
+const TEAM_COLORS = { you: "#00f0ff", "bot-1": "#ff8a3d", "bot-2": "#b4ff3a" };
+const teamColor = (owner) => hex(TEAM_COLORS[owner] || "#ffffff");
+// The two resources, as the frame lists them: [crystal, bloom].
+const CRYSTAL_GLOW = [1.4, 0.25, 1.2];
+const BLOOM_GLOW = [1.5, 1.05, 0.2];
+const RESOURCE_GLYPHS = ["◆", "✿"];
+const BLAST_COLOR = [1.0, 0.55, 0.18];
+const TASKS = { seek: "◎ SEEK ◆", mine: "✦ MINE ◆", forage: "◎ FORAGE ✿", pick: "✦ PICK ✿",
+  dig: "▼ DIG", home: "⌂ HOME", roam: "~ ROAM", charge: "⚡ CHARGE", courier: "⇄ COURIER", build: "▲ BUILD" };
+// Every good, as the frame's `goods` lists them: [glyph, class].
+const GOOD_GLYPHS = { crystal: ["◆", "crystal"], bloom: ["✿", "bloom"], segment: ["▮", "part"],
+  cell: ["☀", "part"], battery: ["▣", "part"], drill: ["⚒", "part"] };
+const POWER_GLOW = [0.55, 1.6, 0.45];
+const SOLAR_GLOW = [0.35, 0.75, 1.7];
+const CUT_RADIUS = 4.5;   // how much ground the cutaway opens around what a pane follows
+const TICK_MS = 100;
+const LIGHT = normalize([0.4, 0.8, -0.45]);
+
+// =================================================================== options
+const OPTIONS = [
+  { key: "shape", label: "SHAPE", hotkey: "1", values: ["smooth", "soft", "faceted"] },
+  { key: "edges", label: "EDGES", hotkey: "2", values: ["outline", "all", "none"] },
+  { key: "bloom", label: "BLOOM", hotkey: "3", values: ["soft", "strong", "off"] },
+  { key: "fog", label: "FOG", hotkey: "4", values: ["on", "off"] },
+  { key: "crt", label: "SCANLINES", hotkey: "5", values: ["on", "off"] },
+  { key: "resolution", label: "RESOLUTION", hotkey: "6", values: ["100%", "75%", "50%"] },
+  { key: "tags", label: "STATUS TAGS", hotkey: "T", values: ["on", "off"] },
+  // carved: what's been dug, mined and blasted out of the world (the changes from its seed), glowing
+  // through the ground; cutaway: the ground opened around what a pane follows.
+  { key: "underground", label: "UNDERGROUND", hotkey: "X", values: ["carved", "cutaway", "off"] },
+  // The old neon sea: a grid to the horizon, level with the plain, drawn only past the world's
+  // edge, so the plain carries on as grid. Off, the world stands alone.
+  { key: "cosmic_liminal", label: "COSMIC LIMINAL", hotkey: "7", values: ["off", "on"] },
+];
+const options = Object.fromEntries(OPTIONS.map((o) => [o.key, o.values[0]]));
+for (const [key, value] of Object.entries(JSON.parse(localStorage.getItem("star_seed.options") || "{}"))) {
+  const option = OPTIONS.find((o) => o.key === key);   // a value from before (gone now) is dropped
+  if (option && option.values.includes(value)) options[key] = value;
+}
+
+function cycleOption(key) {
+  const option = OPTIONS.find((o) => o.key === key);
+  const i = option.values.indexOf(options[key]);
+  options[key] = option.values[(i + 1) % option.values.length];
+  localStorage.setItem("star_seed.options", JSON.stringify(options));
+  if (key === "shape" || key === "edges") mesher.restyle();
+  drawOptions();
+}
+
+function drawOptions() {
+  const panel = document.getElementById("options");
+  panel.querySelectorAll(".opt").forEach((row) => row.remove());
+  for (const option of OPTIONS) {
+    const row = document.createElement("div");
+    row.className = "opt";
+    row.innerHTML = `<kbd>${option.hotkey}</kbd><span>${option.label}</span><b>${options[option.key].toUpperCase()}</b>`;
+    row.onclick = () => cycleOption(option.key);
+    panel.append(row);
+  }
+}
+
+// =================================================================== math
+function perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0];
+}
+function lookAt(eye, target, up) {
+  const z = normalize(sub(eye, target)), x = normalize(cross(up, z)), y = cross(z, x);
+  return [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0,
+          -dot(x, eye), -dot(y, eye), -dot(z, eye), 1];
+}
+function multiply(a, b) {   // column-major a * b
+  const out = new Array(16).fill(0);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++)
+    for (let k = 0; k < 4; k++) out[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
+  return out;
+}
+const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+const translate = (t) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, t[0], t[1], t[2], 1];
+const scale = (s) => [s[0], 0, 0, 0, 0, s[1], 0, 0, 0, 0, s[2], 0, 0, 0, 0, 1];
+function rotateY(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]; }
+function rotateX(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]; }
+const compose = (...ms) => ms.reduce((a, b) => multiply(a, b));
+function transformPoint(m, v) {
+  return [0, 1, 2].map((i) => m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2] + m[12 + i]);
+}
+function invert(m) {
+  const inv = new Array(16);
+  inv[0] = m[5]*m[10]*m[15]-m[5]*m[11]*m[14]-m[9]*m[6]*m[15]+m[9]*m[7]*m[14]+m[13]*m[6]*m[11]-m[13]*m[7]*m[10];
+  inv[4] = -m[4]*m[10]*m[15]+m[4]*m[11]*m[14]+m[8]*m[6]*m[15]-m[8]*m[7]*m[14]-m[12]*m[6]*m[11]+m[12]*m[7]*m[10];
+  inv[8] = m[4]*m[9]*m[15]-m[4]*m[11]*m[13]-m[8]*m[5]*m[15]+m[8]*m[7]*m[13]+m[12]*m[5]*m[11]-m[12]*m[7]*m[9];
+  inv[12] = -m[4]*m[9]*m[14]+m[4]*m[10]*m[13]+m[8]*m[5]*m[14]-m[8]*m[6]*m[13]-m[12]*m[5]*m[10]+m[12]*m[6]*m[9];
+  inv[1] = -m[1]*m[10]*m[15]+m[1]*m[11]*m[14]+m[9]*m[2]*m[15]-m[9]*m[3]*m[14]-m[13]*m[2]*m[11]+m[13]*m[3]*m[10];
+  inv[5] = m[0]*m[10]*m[15]-m[0]*m[11]*m[14]-m[8]*m[2]*m[15]+m[8]*m[3]*m[14]+m[12]*m[2]*m[11]-m[12]*m[3]*m[10];
+  inv[9] = -m[0]*m[9]*m[15]+m[0]*m[11]*m[13]+m[8]*m[1]*m[15]-m[8]*m[3]*m[13]-m[12]*m[1]*m[11]+m[12]*m[3]*m[9];
+  inv[13] = m[0]*m[9]*m[14]-m[0]*m[10]*m[13]-m[8]*m[1]*m[14]+m[8]*m[2]*m[13]+m[12]*m[1]*m[10]-m[12]*m[2]*m[9];
+  inv[2] = m[1]*m[6]*m[15]-m[1]*m[7]*m[14]-m[5]*m[2]*m[15]+m[5]*m[3]*m[14]+m[13]*m[2]*m[7]-m[13]*m[3]*m[6];
+  inv[6] = -m[0]*m[6]*m[15]+m[0]*m[7]*m[14]+m[4]*m[2]*m[15]-m[4]*m[3]*m[14]-m[12]*m[2]*m[7]+m[12]*m[3]*m[6];
+  inv[10] = m[0]*m[5]*m[15]-m[0]*m[7]*m[13]-m[4]*m[1]*m[15]+m[4]*m[3]*m[13]+m[12]*m[1]*m[7]-m[12]*m[3]*m[5];
+  inv[14] = -m[0]*m[5]*m[14]+m[0]*m[6]*m[13]+m[4]*m[1]*m[14]-m[4]*m[2]*m[13]-m[12]*m[1]*m[6]+m[12]*m[2]*m[5];
+  inv[3] = -m[1]*m[6]*m[11]+m[1]*m[7]*m[10]+m[5]*m[2]*m[11]-m[5]*m[3]*m[10]-m[9]*m[2]*m[7]+m[9]*m[3]*m[6];
+  inv[7] = m[0]*m[6]*m[11]-m[0]*m[7]*m[10]-m[4]*m[2]*m[11]+m[4]*m[3]*m[10]+m[8]*m[2]*m[7]-m[8]*m[3]*m[6];
+  inv[11] = -m[0]*m[5]*m[11]+m[0]*m[7]*m[9]+m[4]*m[1]*m[11]-m[4]*m[3]*m[9]-m[8]*m[1]*m[7]+m[8]*m[3]*m[5];
+  inv[15] = m[0]*m[5]*m[10]-m[0]*m[6]*m[9]-m[4]*m[1]*m[10]+m[4]*m[2]*m[9]+m[8]*m[1]*m[6]-m[8]*m[2]*m[5];
+  const det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+  return inv.map((v) => v / det);
+}
+function project(m, v) {   // m * [v, 1] -> [x, y, z, w]
+  return [0, 1, 2, 3].map((i) => m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2] + m[12 + i]);
 }
 
 // =================================================================== models
@@ -709,21 +839,125 @@ function target(gl, width, height, depth) {
   return { texture, framebuffer, width, height };
 }
 
-// =================================================================== a pane
-const FOG_COLOR = [0.42, 0.10, 0.48];
-
-class Pane {
+// =================================================================== replicas
+// A replica: one peer's copy of the game, streamed from that peer's server: its latest frame,
+// and each chunk's surface and carving as they last came. Every replica streams (the HUD compares
+// them); only the shown one is meshed and drawn, in the one view.
+class Replica {
   constructor(view, index) {
-    this.view = view; this.index = index;
-    this.element = document.createElement("div");
-    this.element.className = "pane";
-    this.element.style.setProperty("--c", TEAM_COLORS[view.name] || "#fff");
-    this.canvas = document.createElement("canvas");
-    this.label = document.createElement("div"); this.label.className = "label";
-    this.tagLayer = document.createElement("div"); this.tagLayer.className = "tags";
-    const crosshair = document.createElement("div"); crosshair.id = index === 0 ? "crosshair" : "";
-    this.element.append(this.canvas, this.tagLayer, this.label, crosshair);
-    document.getElementById("panes").append(this.element);
+    this.view = view; this.name = view.name; this.index = index;
+    this.frame = null; this.frameAt = performance.now();
+    this.chunks = new Map(); this.carved = new Map();
+    this.tops = new Map();   // chunk -> its columns' tops and materials, for the map
+    this.dug = new Map();    // chunk -> its columns with something carved out
+    this.events = new EventSource(view.url + "/frames");
+    this.events.onmessage = (message) => this.take(JSON.parse(message.data));
+  }
+
+  take(frame) {
+    const chunks = {}, carved = {};
+    for (const [name, flat] of Object.entries(frame.chunks)) {
+      this.chunks.set(name, flat); chunks[name] = flat;
+      this.tops.set(name, columnTops(name, flat));
+    }
+    for (const [name, flat] of Object.entries(frame.carved || {})) {
+      if (flat.length) this.carved.set(name, flat); else this.carved.delete(name);
+      carved[name] = flat;
+      this.dug.set(name, columnsDug(name, flat));
+    }
+    const first = !this.frame;
+    this.frame = frame; this.frameAt = performance.now();
+    if (this !== shown()) return;
+    if (first) mesher.reset(this);
+    else if (Object.keys(chunks).length || Object.keys(carved).length) mesher.update(chunks, carved);
+    if (Object.keys(chunks).length || Object.keys(carved).length) minimap.stale = true;
+  }
+}
+
+// Each column of a chunk: the top of its highest surface piece, and that piece's material.
+function columnTops(name, flat) {
+  const [cx, cz] = name.split(",").map(Number), top = new Float32Array(CHUNK * CHUNK).fill(-1);
+  const material = new Uint8Array(CHUNK * CHUNK);
+  for (let i = 0; i < flat.length; i += 4) {
+    const code = flat[i], c = centreOf(code, flat[i + 1], flat[i + 2], flat[i + 3]);
+    const x = Math.floor(c[0]) - cx * CHUNK, z = Math.floor(c[2]) - cz * CHUNK;
+    if (x < 0 || z < 0 || x >= CHUNK || z >= CHUNK) continue;
+    const k = z * CHUNK + x;
+    if (c[1] > top[k]) { top[k] = c[1]; material[k] = materialOf(code); }
+  }
+  return { top, material };
+}
+
+// Each column of a chunk with something carved out: what was taken (0 for nothing).
+function columnsDug(name, flat) {
+  const [cx, cz] = name.split(",").map(Number), dug = new Uint8Array(CHUNK * CHUNK);
+  for (let i = 0; i < flat.length; i += 4) {
+    const code = flat[i], c = centreOf(code, flat[i + 1], flat[i + 2], flat[i + 3]);
+    const x = Math.floor(c[0]) - cx * CHUNK, z = Math.floor(c[2]) - cz * CHUNK;
+    if (x >= 0 && z >= 0 && x < CHUNK && z < CHUNK) {
+      const k = z * CHUNK + x, m = materialOf(code);
+      if (!dug[k] || m === 3 || m === 6) dug[k] = m;   // ore shows over dug rock
+    }
+  }
+  return dug;
+}
+
+const replicas = [];
+let shownIndex = 0;
+const shown = () => replicas[shownIndex];
+const yourReplica = () => replicas[0];
+
+// =================================================================== meshing, off the page
+// The mesh queue (the mesher script) in a Web Worker; or, if a worker can't start, on the page in
+// slices between frames. Either way meshes come back to took(), and the view uploads them.
+const mesher = {
+  queue: null, worker: null, epoch: 0, built: 0, ms: 0,
+  start() {
+    try {
+      const source = document.getElementById("mesher").textContent;
+      this.worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
+      this.worker.onmessage = (event) => this.took(event.data);
+      this.worker.onerror = () => { this.worker = null; this.startHere(); this.resend(); };
+    } catch (error) {
+      this.startHere();
+    }
+  },
+  startHere() {
+    this.queue = new MeshQueue((message) => this.took(message), (fn) => requestAnimationFrame(() => fn()));
+  },
+  send(message) { if (this.worker) this.worker.postMessage(message); else if (this.queue) this.queue.receive(message); },
+  look() { return { shape: options.shape, edges: options.edges }; },
+  near() {   // where the camera is (before it's anywhere: your tower)
+    if (view.lastCamera) return [view.lastCamera.eye[0], view.lastCamera.eye[2]];
+    const f = yourReplica() && yourReplica().frame, tower = f && f.towers.find((t) => t[0] === f.name);
+    return tower ? [tower[1], tower[3]] : [0, 0];
+  },
+  reset(replica) {
+    this.epoch += 1;
+    view.dropMeshesNotIn(replica);
+    this.send({ kind: "reset", epoch: this.epoch, chunks: Object.fromEntries(replica.chunks),
+                carved: Object.fromEntries(replica.carved), look: this.look(), near: this.near() });
+  },
+  resend() { if (shown() && shown().frame) this.reset(shown()); },
+  update(chunks, carved) { this.send({ kind: "update", chunks, carved }); },
+  restyle() { this.send({ kind: "look", look: this.look() }); },
+  took(message) {
+    if (message.epoch !== this.epoch) return;   // for a replica no longer shown
+    if (message.kind === "chunk") { this.built += 1; this.ms += message.ms; }
+    view.upload(message);
+  },
+};
+
+// =================================================================== the view
+const FOG_COLOR = [0.42, 0.10, 0.48];
+const FOLLOW_DISTANCE = 11;
+
+class View {
+  constructor(element) {
+    this.element = element;
+    this.canvas = element.querySelector("canvas.scene");
+    this.label = element.querySelector(".label");
+    this.tagLayer = element.querySelector(".tags");
     const gl = this.gl = this.canvas.getContext("webgl2", { antialias: false });
     this.mesh = compile(gl, MESH_VS, MESH_FS);
     this.sky = compile(gl, SCREEN_VS, SKY_FS);
@@ -732,55 +966,33 @@ class Pane {
     this.blur = compile(gl, SCREEN_VS, BLUR_FS);
     this.compose = compile(gl, SCREEN_VS, COMPOSE_FS);
     this.models = makeModels(gl);
-    this.chunkData = new Map(); this.chunkMeshes = new Map(); this.dirty = new Set();
-    this.carvedMeshes = new Map();   // chunk -> what's carved out of it
+    this.chunkMeshes = new Map(); this.carvedMeshes = new Map();
     this.shown = new Map();   // entity -> where it's drawn, easing toward where it is
     this.tags = new Map();
-    this.frame = null; this.seaPlane = null; this.size = [0, 0];
-    this.follow = 0;   // which of its colony's drones a colony pane follows
-    if (index > 0) this.canvas.addEventListener("click", () => { this.follow += 1; });
-    this.lastTime = performance.now(); this.frameAt = this.lastTime; this.frameNumber = 0;
-    this.events = new EventSource(view.url + "/frames");
-    this.events.onmessage = (message) => this.take(JSON.parse(message.data));
+    this.seaPlane = null; this.size = [0, 0]; this.lastTime = performance.now(); this.frameNumber = 0;
+    this.drones = []; this.ships = []; this.buildings = [];
   }
 
-  take(frame) {
-    const gl = this.gl;
-    for (const [name, flat] of Object.entries(frame.carved || {})) {
-      const old = this.carvedMeshes.get(name);
-      if (old) { freeArray(gl, old.faces); freeArray(gl, old.lines); }
-      if (!flat.length) { this.carvedMeshes.delete(name); continue; }
-      const built = buildCarved(flat);
-      this.carvedMeshes.set(name, { faces: vertexArray(gl, built.faces), lines: vertexArray(gl, built.lines) });
-    }
-    for (const [name, flat] of Object.entries(frame.chunks)) {
-      this.chunkData.set(name, flat);
-      this.dirty.add(name);
-      const [cx, cz] = name.split(",").map(Number);   // its margin is in its neighbours' meshes
-      for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
-        const other = `${cx + dx},${cz + dz}`;
-        if (this.chunkData.has(other)) this.dirty.add(other);
-      }
-    }
-    if (!this.seaPlane) {
-      const y = frame.sea, a = -600, b = 700;   // level with the plain: it carries on past the world
-      this.seaPlane = vertexArray(this.gl, new Float32Array([a, y, a, b, y, a, b, y, b, a, y, a, b, y, b, a, y, b]), 3);
-    }
-    this.frame = frame;
-    this.frameAt = performance.now();
+  get frame() { return shown() && shown().frame; }
+
+  // A mesh from the mesher: a chunk's surface, or what's carved out of it.
+  upload(message) {
+    const gl = this.gl, meshes = message.kind === "chunk" ? this.chunkMeshes : this.carvedMeshes;
+    const old = meshes.get(message.name);
+    if (old) { freeArray(gl, old.faces); freeArray(gl, old.lines); meshes.delete(message.name); }
+    if (!message.faces.length && !message.lines.length) return;
+    meshes.set(message.name, { faces: vertexArray(gl, message.faces), lines: vertexArray(gl, message.lines) });
   }
 
-  rebuildAll() { for (const name of this.chunkData.keys()) this.dirty.add(name); }
-
-  rebuildDirty() {
+  // On showing another replica: its own carving at once, and the ground kept (it's nearly the
+  // same world) until its meshes come, but none of chunks it hasn't.
+  dropMeshesNotIn(replica) {
     const gl = this.gl;
-    for (const name of this.dirty) {
-      const old = this.chunkMeshes.get(name);
-      if (old) { freeArray(gl, old.faces); freeArray(gl, old.lines); }
-      const built = buildChunk(name, this.chunkData);
-      this.chunkMeshes.set(name, { faces: vertexArray(gl, built.faces), lines: vertexArray(gl, built.lines) });
+    for (const [name, mesh] of this.carvedMeshes) { freeArray(gl, mesh.faces); freeArray(gl, mesh.lines); }
+    this.carvedMeshes.clear();
+    for (const [name, mesh] of this.chunkMeshes) if (!replica.chunks.has(name)) {
+      freeArray(gl, mesh.faces); freeArray(gl, mesh.lines); this.chunkMeshes.delete(name);
     }
-    this.dirty.clear();
   }
 
   resize() {
@@ -818,40 +1030,32 @@ class Pane {
   updateShown(dt) {
     const f = this.frame;
     this.frameNumber += 1;
-    this.drones = f.drones.map((d) => ({ id: d[0], owner: d[4], cargo: d[5], task: d[6],
+    this.drones = f.drones.map((d) => ({ id: d[0], key: "d:" + d[0], owner: d[4], cargo: d[5], task: d[6],
       power: d[7], capacity: d[8], addons: d[9], s: this.ease("d:" + d[0], [d[1], d[2], d[3]], null, dt, 7) }));
-    this.ships = f.ships.map((s) => ({ name: s[0], cargo: s[5], power: s[6],
+    this.ships = f.ships.map((s) => ({ name: s[0], key: "s:" + s[0], cargo: s[5], power: s[6],
       s: this.ease("s:" + s[0], [s[1], s[2], s[3]], s[4], dt, 10) }));
-    this.buildings = f.buildings.map((b) => ({ id: b[0], kind: b[1], owner: b[2], at: [b[3] + 0.5, b[4] + 0.5, b[5] + 0.5],
-      power: b[6], capacity: b[7], making: b[8], progress: b[9], total: b[10] }));
+    this.buildings = f.buildings.map((b) => ({ id: b[0], key: "b:" + b[0], kind: b[1], owner: b[2],
+      at: [b[3] + 0.5, b[4] + 0.5, b[5] + 0.5], power: b[6], capacity: b[7], making: b[8], progress: b[9], total: b[10] }));
     for (const [key, s] of this.shown) if (s.seen !== this.frameNumber) this.shown.delete(key);
   }
 
-  // The drone a colony pane follows (clicking the pane moves on to the next).
-  followed() {
-    const own = this.drones.filter((d) => d.owner === this.frame.name);
-    return own.length ? own[this.follow % own.length] : null;
+  // What can be followed (picked with the mouse, or on the map), each with where it is now.
+  followables() {
+    const f = this.frame, things = [];
+    for (const d of this.drones) things.push({ key: d.key, at: d.s.p, owner: d.owner, what: d });
+    for (const s of this.ships) things.push({ key: s.key, at: s.s.p, owner: s.name, what: s });
+    for (const b of this.buildings) things.push({ key: b.key, at: b.at, owner: b.owner, what: b });
+    for (const [owner, x, y, z, levels] of f.towers)
+      things.push({ key: "t:" + owner, at: [x + 0.5, y + 1 + levels / 2, z + 0.5], owner, what: { owner, levels } });
+    return things;
   }
 
-  // The camera, and its focus: what it follows, which the cutaway opens the ground around.
+  followed() { return pilot.follow ? this.followables().find((t) => t.key === pilot.follow) || null : null; }
+
+  // The camera, and its focus (what the cutaway opens the ground around).
   camera(dt) {
     const f = this.frame, [w, h] = this.size;
-    let eye, look, focus;
-    const ship = this.ships.find((s) => s.name === f.name);
-    if (this.index === 0) {
-      ({ eye, look, focus } = pilotCamera(f, ship, dt));
-    } else if (ship) {
-      const p = ship.s.p, a = (ship.s.yaw * Math.PI) / 180, forward = [Math.sin(a), 0, -Math.cos(a)];
-      eye = [p[0] - forward[0] * 7, p[1] + 3, p[2] - forward[2] * 7];
-      look = [p[0] + forward[0] * 5, p[1] - 1.2, p[2] + forward[2] * 5];
-      focus = p;
-    } else {
-      const drone = this.followed();
-      const p = drone ? drone.s.p : f.camera.slice(0, 3);
-      const angle = performance.now() / 9000 + this.index * 2;
-      eye = [p[0] + Math.cos(angle) * 11, p[1] + 8, p[2] + Math.sin(angle) * 11];
-      look = focus = p;
-    }
+    const { eye, look, focus } = pilotCamera(f, dt);
     const viewProj = multiply(perspective(Math.PI / 3, w / h, 0.1, 900), lookAt(eye, look, [0, 1, 0]));
     return { eye, viewProj, sun: SUN, focus };
   }
@@ -930,7 +1134,7 @@ class Pane {
 
   // Ghosts: the drones and ships the ground hides, drawn only where it hides them, as glowing
   // outlines, so what's underground can be followed from anywhere.
-  drawGhosts(time) {
+  drawGhosts() {
     const gl = this.gl, u = this.mesh.uniforms, m = this.models;
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false); gl.depthFunc(gl.GREATER);
     gl.uniform1f(u.shell, 2.2); gl.uniform1f(u.glow, 1);
@@ -948,7 +1152,7 @@ class Pane {
 
   drawBlasts(now) {
     const gl = this.gl, u = this.mesh.uniforms, f = this.frame, m = this.models.shell;
-    const since = (now - this.frameAt) / TICK_MS;
+    const since = (now - shown().frameAt) / TICK_MS;
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false);
     for (const [x, y, z, tick] of f.blasts) {
       const age = f.tick - tick + since;
@@ -963,17 +1167,23 @@ class Pane {
   }
 
   draw(now) {
-    if (!this.frame) return;
+    const f = this.frame;
+    if (!f) return;
     const dt = Math.min(0.1, (now - this.lastTime) / 1000); this.lastTime = now;
     this.resize();
-    this.rebuildDirty();
     this.updateShown(dt);
+    if (!this.seaPlane) {
+      const y = f.sea, a = -600, b = 700;   // level with the plain: it carries on past the world
+      this.seaPlane = vertexArray(this.gl, new Float32Array([a, y, a, b, y, a, b, y, b, a, y, a, b, y, b, a, y, b]), 3);
+    }
     const gl = this.gl, [w, h] = this.size, time = now / 1000;
     const { eye, viewProj, sun, focus } = this.camera(dt);
     this.lastCamera = { eye, viewProj };
-    const observing = this.index === 0 && pilot.mode === "observer";   // sees everything, fog or not
+    const observing = pilot.mode === "observer";   // sees everything, fog or not
     const fog = options.fog === "on" && !observing ? 1 : 0;
-    this.element.classList.toggle("player", this.index === 0 && pilot.mode === "player");
+    this.element.classList.toggle("player", pilot.mode === "player");
+    this.element.classList.toggle("locked", isLocked());
+    this.element.style.setProperty("--c", TEAM_COLORS[f.name] || "#fff");
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.framebuffer);
     gl.viewport(0, 0, w, h);
@@ -994,7 +1204,7 @@ class Pane {
       gl.uniformMatrix4fv(su.viewProj, false, viewProj);
       gl.uniform3fv(su.eye, eye); gl.uniform3fv(su.sun, sun); gl.uniform3fv(su.fogColor, FOG_COLOR); gl.uniform1f(su.fog, fog);
       gl.uniform1f(su.cut, cut); gl.uniform3fv(su.focus, focus);
-      gl.uniform2fv(su.worldSize, [this.frame.size[0], this.frame.size[2]]);
+      gl.uniform2fv(su.worldSize, [f.size[0], f.size[2]]);
       gl.bindVertexArray(this.seaPlane.vao); gl.drawArrays(gl.TRIANGLES, 0, this.seaPlane.count);
     }
 
@@ -1005,7 +1215,7 @@ class Pane {
     gl.uniform3fv(u.tint, [1, 1, 1]); gl.uniform1f(u.fog, fog); gl.uniform1f(u.shell, 0);
     this.drawTerrain(cut, focus);
     if (underground === "carved") this.drawCarved();
-    if (underground !== "off") this.drawGhosts(time);
+    if (underground !== "off") this.drawGhosts();
 
     this.drawEntities(time);
     this.drawBlasts(now);
@@ -1078,19 +1288,41 @@ class Pane {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
+  // Where a world point lands in the view, in CSS pixels (null if behind the camera).
+  screenOf(viewProj, point) {
+    const clip = project(viewProj, point);
+    if (clip[3] <= 0.1) return null;
+    return [(clip[0] / clip[3] * 0.5 + 0.5) * this.canvas.clientWidth, (0.5 - clip[1] / clip[3] * 0.5) * this.canvas.clientHeight];
+  }
+
+  // What's under a pixel of the view (nearest its middle, within a reach), to follow.
+  pickAt(clientX, clientY) {
+    if (!this.lastCamera || !this.frame) return null;
+    const box = this.canvas.getBoundingClientRect(), x = clientX - box.left, y = clientY - box.top;
+    let best = null, bestDistance = 26;
+    for (const thing of this.followables()) {
+      const at = this.screenOf(this.lastCamera.viewProj, thing.at);
+      if (!at) continue;
+      const d = Math.hypot(at[0] - x, at[1] - y);
+      if (d < bestDistance) { best = thing; bestDistance = d; }
+    }
+    return best;
+  }
+
   // Status tags: a drone's number, task and cargo; a tower's height and what the next level needs.
   drawTags(viewProj, eye) {
     const used = new Set();
     if (options.tags === "on") {
       const box = [this.canvas.clientWidth, this.canvas.clientHeight];
+      const observing = pilot.mode === "observer";
       const place = (key, point, html, color, className) => {
-        const clip = project(viewProj, point);
-        if (clip[3] <= 0.1 || Math.hypot(...sub(point, eye)) > (observing ? 120 : 40)) return;
-        const x = (clip[0] / clip[3] * 0.5 + 0.5) * box[0], y = (0.5 - clip[1] / clip[3] * 0.5) * box[1];
+        const at = this.screenOf(viewProj, point);
+        if (!at || Math.hypot(...sub(point, eye)) > (observing ? 120 : 60)) return;
+        const [x, y] = at;
         if (x < -50 || y < -20 || x > box[0] + 50 || y > box[1] + 40) return;
         let tag = this.tags.get(key);
         if (!tag) { tag = document.createElement("div"); this.tagLayer.append(tag); this.tags.set(key, tag); }
-        tag.className = "tag " + className;
+        tag.className = "tag " + className + (key === pilot.follow ? " followed" : "");
         tag.style.setProperty("--c", color);
         if (tag.dataset.html !== html) {
           tag.innerHTML = html; tag.dataset.html = html; tag.style.display = "";
@@ -1099,29 +1331,29 @@ class Pane {
         placed.push({ tag, x, y, w: +tag.dataset.w, h: +tag.dataset.h });
         used.add(key);
       };
-      const placed = [], observing = this.index === 0 && pilot.mode === "observer";
-      const f = this.frame, followed = this.followed();
+      const placed = [];
+      const f = this.frame;
       // A bar: a part per [amount, total, class], side by side.
       const bars = (...parts) => `<i>${parts.map(([a, total, kind]) =>
         `<u class="${kind}" style="width:${Math.round(Math.min(1, a / (total || 1)) * 100 / parts.length)}%"></u>`).join("")}</i>`;
       const glyph = (good, text) => `<span class="${GOOD_GLYPHS[good][1]}">${GOOD_GLYPHS[good][0]}${text}</span>`;
       for (const d of this.drones) {
-        const number = d.id.split(".").pop(), mark = d === followed ? "▸" : "";
+        const number = d.id.split(".").pop(), mark = d.key === pilot.follow ? "▸" : "";
         const addons = d.addons.map((a) => GOOD_GLYPHS[a][0]).join("");
-        place("d:" + d.id, [d.s.p[0], d.s.p[1] + 0.45, d.s.p[2]],
+        place(d.key, [d.s.p[0], d.s.p[1] + 0.45, d.s.p[2]],
           `<b>${mark}${number}</b> ${TASKS[d.task] || d.task}${addons ? " " + addons : ""}` +
           bars([d.power, d.capacity, "power"], [d.cargo[0] + d.cargo[1], f.carry, ""]),
           TEAM_COLORS[d.owner] || "#fff", "");
       }
       for (const b of this.buildings) {
         const making = b.making ? ` ${GOOD_GLYPHS[b.making][0]}${b.progress}/${b.total}` : "";
-        place("b:" + b.id, [b.at[0], b.at[1] + 0.7, b.at[2]],
+        place(b.key, [b.at[0], b.at[1] + 0.7, b.at[2]],
           `${b.kind === "solar" ? "☀ SOLAR" : "⚙ FACTORY"}${making}` +
           bars([b.power, b.capacity, "power"], ...(b.making ? [[b.progress, b.total, "work"]] : [])),
           TEAM_COLORS[b.owner] || "#fff", "building");
       }
-      for (const [owner, x, y, z, levels, bank, cost, power, capacity] of f.towers) {
-        const colony = f.colonies[owner] || {}, have = Object.fromEntries(f.goods.map((g, i) => [g, bank[i]]));
+      for (const [owner, x, y, z, levels, bank, cost, power] of f.towers) {
+        const colony = colonyOf(owner), have = Object.fromEntries(f.goods.map((g, i) => [g, bank[i]]));
         const parts = f.goods.filter((g) => GOOD_GLYPHS[g][1] === "part" && have[g])
           .map((g) => glyph(g, have[g])).join(" ");
         let html = `TOWER ${levels}/${f.goal} <span class="power">⚡${power}</span>` +
@@ -1151,20 +1383,22 @@ class Pane {
 
   drawLabel() {
     const f = this.frame;
-    const agreed = panes.filter((p) => p.frame && p.frame.certified[0] === f.certified[0])
-      .every((p) => p.frame.certified[1] === f.certified[1]);
-    const mark = agreed ? `<span class="ok">✓</span>` : `<span class="apart">≠</span>`;
     const title = f.name === "you" ? "YOUR REPLICA" : `${f.name.toUpperCase()} REPLICA`;
     const followed = this.followed();
-    const following = followed ? ` · FOLLOWING ${followed.id.split(".").pop()} ${TASKS[followed.task] || followed.task}` : "";
-    const mode = this.index === 0 ? ` · <span class="mode">${pilot.mode === "observer" ? "OBSERVING" : "PLAYING"}</span>` : "";
-    const html = `<b>${title}${f.isolated ? " · CUT OFF" : ""}${this.index === 0 ? "" : following}</b>${mode}` +
-      `<span>CERTIFIED @${f.certified[0]} ${f.certified[1]} ${mark} · KEYFRAME @${f.keyframe} · ${f.changes} CHANGES · ${f.rollbacks} ROLLBACKS` +
+    const what = followed && followed.what;
+    const following = !followed ? "" : followed.key.startsWith("d:")
+      ? ` · FOLLOWING ${followed.owner.toUpperCase()} ${what.id.split(".").pop()} ${TASKS[what.task] || what.task}`
+      : followed.key.startsWith("s:") ? ` · FOLLOWING ${followed.owner.toUpperCase()}'S SHIP`
+      : followed.key.startsWith("t:") ? ` · FOLLOWING ${followed.owner.toUpperCase()}'S TOWER`
+      : ` · FOLLOWING ${followed.owner.toUpperCase()}'S ${what.kind.toUpperCase()}`;
+    const mode = { observer: "OBSERVING", follow: "FOLLOWING", player: "PLAYING" }[pilot.mode];
+    const html = `<b>${title}${f.isolated ? " · CUT OFF" : ""}${following}</b><span class="mode">${mode}</span>` +
+      `<span>CERTIFIED @${f.certified[0]} ${f.certified[1]} ${agreementMark(f)} · KEYFRAME @${f.keyframe} · ${f.changes} CHANGES · ${f.rollbacks} ROLLBACKS` +
       `${f.diverged.length ? ` · <b style="color:#ff3b3b">DIVERGED @${f.diverged.join(",")}</b>` : ""}</span>`;
     if (this.label.dataset.html !== html) { this.label.innerHTML = html; this.label.dataset.html = html; }
   }
 
-  // A ray from the camera through a pixel of this pane, for click-to-blast.
+  // A ray from the camera through a pixel of the view, for click-to-blast.
   rayAt(clientX, clientY) {
     if (!this.lastCamera) return null;
     const box = this.canvas.getBoundingClientRect();
@@ -1175,16 +1409,34 @@ class Pane {
   }
 }
 
-// =================================================================== observer and player
-// Pane 0 has a pilot: an observer, a free camera that sees the whole world (no fog, tags from far
-// off), or the player, flying your ship. Both look with the mouse once the pointer is locked
-// (click the pane), or with the arrow keys.
-const LOOK_SPEED = 0.0025;      // radians a pixel of mouse
+// Whether the replicas agree at the shown one's certified point: ✓, or ≠.
+function agreementMark(f) {
+  const agreed = replicas.filter((r) => r.frame && r.frame.certified[0] === f.certified[0])
+    .every((r) => r.frame.certified[1] === f.certified[1]);
+  return agreed ? `<span class="ok">✓</span>` : `<span class="apart">≠</span>`;
+}
+
+// A colony's plan and progress, from its own replica if it streams (it knows its own strategy).
+function colonyOf(owner) {
+  const own = replicas.find((r) => r.name === owner && r.frame);
+  return (own && own.frame.colonies[owner]) || (shown().frame && shown().frame.colonies[owner]) || {};
+}
+
+// =================================================================== the pilot
+// The view has a pilot: an observer, a free camera that sees the whole world (no fog, tags from
+// far off); following something (a worker, a ship, a building, a tower), from a camera that
+// circles it; or the player, flying your ship (in your replica only). The observer looks by
+// dragging the mouse (or the arrow keys) and clicks to follow what's under the mouse; only the
+// player captures the mouse, and only when you click to steer: Esc lets it go.
+const LOOK_SPEED = 0.0045;      // radians a pixel of drag
+const STEER_SPEED = 0.0025;     // radians a pixel of mouse, steering
 const ARROW_TURN = 1.8;         // radians a second
 const PITCH_LIMIT = 1.5;
 const OBSERVER_SPEED = 16;      // world units a second
 const CUT_AHEAD = 14;           // how far ahead of the observer the cutaway opens
-const pilot = { mode: "observer", eye: null, yaw: 0, pitch: -0.6, shipYaw: 0, shipPitch: -0.3, sentYaw: null };
+const CLICK_SLOP = 5;           // pixels a click may move and still be a click
+const pilot = { mode: "observer", eye: null, yaw: 0, pitch: -0.6, shipYaw: 0, shipPitch: -0.3, sentYaw: null,
+  follow: null, orbit: 0.6, orbitPitch: 0.62, distance: FOLLOW_DISTANCE, lastSeen: null };
 const MOVE_KEYS = {
   KeyW: ["move", 1], KeyS: ["move", -1], KeyA: ["strafe", -1], KeyD: ["strafe", 1],
   Space: ["climb", 1], ShiftLeft: ["climb", -1], ShiftRight: ["climb", -1],
@@ -1206,65 +1458,248 @@ function heldMotion() {
 function turnPilot(dx, dy) {   // radians right and up
   if (pilot.mode === "observer") {
     pilot.yaw += dx; pilot.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, pilot.pitch + dy));
+  } else if (pilot.mode === "follow") {
+    pilot.orbit += dx; pilot.orbitPitch = Math.max(0.05, Math.min(1.45, pilot.orbitPitch - dy));
   } else {
     pilot.shipYaw += dx; pilot.shipPitch = Math.max(-1.2, Math.min(0.9, pilot.shipPitch + dy));
   }
 }
 
-// The pilot's camera this frame: the observer's eye, moved by the held keys; or the chase camera
-// behind your ship, turned as the mouse turns it (the ship follows as the server agrees).
-function pilotCamera(f, ship, dt) {
+// The pilot's camera this frame: the observer's eye, moved by the held keys; the camera circling
+// what's followed; or the chase camera behind your ship, turned as the mouse turns it.
+function pilotCamera(f, dt) {
   const arrows = [...held].filter((c) => LOOK_KEYS[c]);
   for (const c of arrows) turnPilot(LOOK_KEYS[c][0] * ARROW_TURN * dt, LOOK_KEYS[c][1] * ARROW_TURN * dt);
   if (!pilot.eye) {   // start above your tower, looking down at it
-    const tower = f.towers.find((t) => t[0] === f.name) || [f.name, f.size[0] / 2, f.size[1] / 2, f.size[2] / 2];
+    const tower = f.towers.find((t) => t[0] === yourReplica().name) || [f.name, f.size[0] / 2, f.size[1] / 2, f.size[2] / 2];
     pilot.eye = [tower[1] + 0.5, tower[2] + 18, tower[3] + 26];
   }
-  if (pilot.mode === "player" && !ship) setMode("observer");
+  const ship = view.ships.find((s) => s.name === yourReplica().name);
+  if (pilot.mode === "player" && (!ship || shown() !== yourReplica())) setMode("observer");
+  if (pilot.mode === "follow") {
+    const followed = view.followed();
+    if (followed) pilot.lastSeen = followed.at;
+    else if (!pilot.lastSeen) setMode("observer");
+  }
+  const motion = heldMotion();
+  if (pilot.mode === "follow" && (motion.move || motion.strafe || motion.climb)) setMode("observer");
   if (pilot.mode === "observer") {
-    const { move, strafe, climb } = heldMotion(), forward = facing(pilot.yaw, pilot.pitch), right = rightOf(pilot.yaw);
-    const step = OBSERVER_SPEED * dt;
-    pilot.eye = pilot.eye.map((c, i) => c + (forward[i] * move + right[i] * strafe + (i === 1 ? climb : 0)) * step);
+    const forward = facing(pilot.yaw, pilot.pitch), right = rightOf(pilot.yaw), step = OBSERVER_SPEED * dt;
+    pilot.eye = pilot.eye.map((c, i) => c + (forward[i] * motion.move + right[i] * motion.strafe + (i === 1 ? motion.climb : 0)) * step);
     const look = pilot.eye.map((c, i) => c + forward[i]);
     return { eye: pilot.eye, look, focus: pilot.eye.map((c, i) => c + forward[i] * CUT_AHEAD) };
+  }
+  if (pilot.mode === "follow") {
+    const p = pilot.lastSeen, d = pilot.distance;
+    const eye = [p[0] + Math.sin(pilot.orbit) * Math.cos(pilot.orbitPitch) * d, p[1] + Math.sin(pilot.orbitPitch) * d,
+                 p[2] + Math.cos(pilot.orbit) * Math.cos(pilot.orbitPitch) * d];
+    return { eye, look: p, focus: p };
   }
   const p = ship.s.p, forward = facing(pilot.shipYaw, pilot.shipPitch);
   const eye = [p[0] - forward[0] * 8, p[1] - forward[1] * 8 + 1.6, p[2] - forward[2] * 8];
   return { eye, look: p.map((c, i) => c + forward[i] * 6 + (i === 1 ? 0.6 : 0)), focus: p };
 }
 
-function setMode(mode) {
-  const f = panes[0] && panes[0].frame, ship = f && panes[0].ships && panes[0].ships.find((s) => s.name === f.name);
-  if (mode === "player" && !ship) return;
+// The observer takes over from wherever the camera is, looking the way it looked.
+function observeFromCamera() {
+  if (!view.lastCamera) return;
+  const { eye, viewProj } = view.lastCamera, inverse = invert(viewProj);
+  const far = project(inverse, [0, 0, 1]), ahead = normalize(sub(far.slice(0, 3).map((c) => c / far[3]), eye));
+  pilot.eye = [...eye]; pilot.yaw = Math.atan2(ahead[0], -ahead[2]);
+  pilot.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, Math.asin(ahead[1])));
+}
+
+function setMode(mode, follow = null) {
+  const ship = view.ships.find((s) => s.name === yourReplica().name);
+  if (mode === "player" && (!ship || shown() !== yourReplica())) return;
+  if (pilot.mode !== mode && mode !== "player") observeFromCamera();
   if (mode === "player") { pilot.shipYaw = (ship.s.yaw * Math.PI) / 180; pilot.shipPitch = -0.3; pilot.sentYaw = null; }
-  else if (panes[0].lastCamera && pilot.mode === "player") {   // the observer takes over where the chase camera was
-    const { eye } = panes[0].lastCamera, forward = facing(pilot.shipYaw, pilot.shipPitch);
-    pilot.eye = [...eye]; pilot.yaw = pilot.shipYaw; pilot.pitch = Math.asin(forward[1]);
+  if (mode === "follow") {
+    if (pilot.mode !== "follow") { pilot.orbit = -pilot.yaw; pilot.distance = FOLLOW_DISTANCE; }
+    pilot.follow = follow; pilot.lastSeen = null;
+  } else {
+    pilot.follow = null;
   }
+  if (mode !== "player" && isLocked()) document.exitPointerLock();
   pilot.mode = mode;
   drawKeys();
 }
 
-function drawKeys() {
-  document.getElementById("keys").innerHTML = pilot.mode === "observer"
-    ? `<span class="mode">OBSERVER</span> &nbsp; <b>CLICK</b> MOUSE LOOK &nbsp; <b>WASD</b> FLY &nbsp; <b>SPACE/SHIFT</b> UP/DOWN &nbsp; <b>ARROWS</b> LOOK`
-    : `<span class="mode">PLAYER</span> &nbsp; <b>MOUSE</b> STEER &nbsp; <b>W/S</b> FLY &nbsp; <b>A/D</b> STRAFE &nbsp; <b>SPACE/SHIFT</b> UP/DOWN` +
-      ` &nbsp; <b>CLICK</b> BLAST &nbsp; <b>B</b> DOCK`;
+// The next worker of the shown replica's own colony to follow (from the one followed, if any).
+function followNextWorker() {
+  const own = view.drones.filter((d) => d.owner === shown().name);
+  const all = own.length ? own : view.drones;
+  if (!all.length) return;
+  const at = all.findIndex((d) => d.key === pilot.follow);
+  setMode("follow", all[(at + 1) % all.length].key);
 }
 
+function drawKeys() {
+  const keys = {
+    observer: `<span class="mode">OBSERVER</span> &nbsp; <b>DRAG</b> LOOK &nbsp; <b>CLICK</b> FOLLOW &nbsp; <b>WASD</b> FLY &nbsp; <b>SPACE/SHIFT</b> UP/DOWN`,
+    follow: `<span class="mode">FOLLOWING</span> &nbsp; <b>DRAG</b> CIRCLE &nbsp; <b>WHEEL</b> NEARER/FURTHER &nbsp; <b>CLICK</b> FOLLOW ANOTHER &nbsp; <b>WASD/ESC</b> OBSERVE`,
+    player: `<span class="mode">PLAYER</span> &nbsp; <b>CLICK</b> STEER, THEN BLAST &nbsp; <b>ESC</b> FREE THE MOUSE &nbsp; <b>W/S</b> FLY &nbsp; <b>A/D</b> STRAFE &nbsp; <b>B</b> DOCK`,
+  };
+  document.getElementById("keys").innerHTML = keys[pilot.mode];
+}
+
+// =================================================================== the map
+// The shown replica from above: the land by height and material, what's been carved out (bright),
+// towers, buildings, lines, workers and ships, and the camera. Click a thing to follow it, or the
+// land to look at it from there; drag to fly over.
+const minimap = {
+  canvas: null, context: null, land: null, stale: true, landAt: 0, size: [0, 0], open: true,
+
+  start(canvas) {
+    this.canvas = canvas; this.context = canvas.getContext("2d");
+    this.land = document.createElement("canvas");
+    let dragging = false;
+    canvas.addEventListener("mousedown", (e) => { dragging = true; this.click(e, true); e.stopPropagation(); });
+    addEventListener("mousemove", (e) => { if (dragging) this.click(e, false); });
+    addEventListener("mouseup", () => { dragging = false; });
+  },
+
+  // From the page's pixels to the world's (x, z), and back.
+  worldAt(clientX, clientY) {
+    const box = this.canvas.getBoundingClientRect(), f = shown().frame;
+    return [((clientX - box.left) / box.width) * f.size[0], ((clientY - box.top) / box.height) * f.size[2]];
+  },
+
+  click(event, first) {
+    const f = shown() && shown().frame;
+    if (!f) return;
+    const [x, z] = this.worldAt(event.clientX, event.clientY);
+    if (first) {
+      const scale = this.canvas.clientWidth / f.size[0];
+      const near = view.followables().filter((t) => !t.key.startsWith("b:"))
+        .map((t) => ({ t, d: Math.hypot(t.at[0] - x, t.at[2] - z) * scale })).sort((a, b) => a.d - b.d)[0];
+      if (near && near.d < 7) { setMode("follow", near.t.key); return; }
+    }
+    if (pilot.mode !== "observer") setMode("observer");
+    const ground = this.groundAt(x, z), forward = facing(pilot.yaw, Math.min(pilot.pitch, -0.45));
+    pilot.pitch = Math.min(pilot.pitch, -0.45);
+    pilot.eye = [x - forward[0] * 22, ground - forward[1] * 22, z - forward[2] * 22];
+  },
+
+  groundAt(x, z) {
+    const r = shown(), cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
+    const tops = r.tops.get(`${cx},${cz}`);
+    if (!tops) return r.frame.sea;
+    const k = (Math.floor(z) - cz * CHUNK) * CHUNK + (Math.floor(x) - cx * CHUNK);
+    return Math.max(tops.top[k], r.frame.sea);
+  },
+
+  // The land as an image, a pixel a column: drawn again when the shown replica's chunks change.
+  drawLand(f) {
+    const r = shown(), [w, d] = [f.size[0], f.size[2]];
+    this.land.width = w; this.land.height = d;
+    const context = this.land.getContext("2d"), image = context.createImageData(w, d);
+    for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+      const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK), name = `${cx},${cz}`;
+      const k = (z - cz * CHUNK) * CHUNK + (x - cx * CHUNK);
+      const tops = r.tops.get(name), dug = r.dug.get(name), i = (z * w + x) * 4;
+      let color = [0.03, 0.02, 0.1];
+      if (tops && tops.top[k] >= 0) {
+        const shade = 0.25 + 0.75 * Math.min(1, tops.top[k] / (f.size[1] * 0.75));
+        color = (MATERIALS[tops.material[k]] || MATERIALS[1])[1].map((c) => c * shade * 0.55);
+        if (tops.top[k] < f.sea) color = [color[0] * 0.5, color[1] * 0.7, Math.min(1, color[2] * 0.9 + 0.15)];
+      }
+      if (dug && dug[k]) color = (CARVED_COLORS[dug[k]] || CARVED_COLORS[1]).map((c) => c * 0.95);
+      image.data[i] = color[0] * 255; image.data[i + 1] = color[1] * 255; image.data[i + 2] = color[2] * 255; image.data[i + 3] = 255;
+    }
+    context.putImageData(image, 0, 0);
+  },
+
+  draw(now) {
+    const f = shown() && shown().frame;
+    this.canvas.classList.toggle("hidden", !this.open);
+    if (!f || !this.open) return;
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.round(this.canvas.clientWidth * ratio), h = Math.round(this.canvas.clientHeight * ratio);
+    if (w !== this.size[0] || h !== this.size[1]) { this.canvas.width = w; this.canvas.height = h; this.size = [w, h]; }
+    if (this.stale && now - this.landAt > 300) { this.drawLand(f); this.stale = false; this.landAt = now; }
+    const c = this.context, sx = w / f.size[0], sz = h / f.size[2];
+    const at = (p) => [p[0] * sx, p[2] * sz];
+    c.imageSmoothingEnabled = false;
+    c.clearRect(0, 0, w, h);
+    c.drawImage(this.land, 0, 0, w, h);
+    c.lineWidth = 1.5 * ratio;
+    for (const [ax, ay, az, bx, by, bz, owner] of f.lines) {
+      c.strokeStyle = TEAM_COLORS[owner] || "#fff"; c.globalAlpha = 0.7;
+      c.beginPath(); c.moveTo(...at([ax, ay, az])); c.lineTo(...at([bx, by, bz])); c.stroke();
+    }
+    c.globalAlpha = 1;
+    for (const b of view.buildings) {
+      const [x, y] = at(b.at);
+      c.fillStyle = TEAM_COLORS[b.owner] || "#fff";
+      c.fillRect(x - 2 * ratio, y - 2 * ratio, 4 * ratio, 4 * ratio);
+    }
+    for (const [owner, x, , z] of f.towers) {
+      const [px, py] = at([x + 0.5, 0, z + 0.5]);
+      c.strokeStyle = c.fillStyle = TEAM_COLORS[owner] || "#fff";
+      c.fillRect(px - 4 * ratio, py - 4 * ratio, 8 * ratio, 8 * ratio);
+      c.strokeRect(px - 7 * ratio, py - 7 * ratio, 14 * ratio, 14 * ratio);
+    }
+    for (const d of view.drones) {
+      const [x, y] = at(d.s.p);
+      c.fillStyle = TEAM_COLORS[d.owner] || "#fff";
+      c.beginPath(); c.arc(x, y, (d.key === pilot.follow ? 3.5 : 2.2) * ratio, 0, 2 * Math.PI); c.fill();
+      if (d.key === pilot.follow) { c.strokeStyle = "#fff"; c.beginPath(); c.arc(x, y, 6 * ratio, 0, 2 * Math.PI); c.stroke(); }
+    }
+    for (const s of view.ships) {
+      const [x, y] = at(s.s.p), a = (s.s.yaw * Math.PI) / 180;
+      c.fillStyle = TEAM_COLORS[s.name] || "#fff";
+      c.beginPath();
+      c.moveTo(x + Math.sin(a) * 7 * ratio, y - Math.cos(a) * 7 * ratio);
+      c.lineTo(x + Math.sin(a + 2.5) * 5 * ratio, y - Math.cos(a + 2.5) * 5 * ratio);
+      c.lineTo(x + Math.sin(a - 2.5) * 5 * ratio, y - Math.cos(a - 2.5) * 5 * ratio);
+      c.fill();
+    }
+    if (view.lastCamera) {   // the camera: where it is, and the way it looks
+      const { eye, viewProj } = view.lastCamera, far = project(invert(viewProj), [0, 0, 1]);
+      const ahead = normalize(sub(far.slice(0, 3).map((v) => v / far[3]), eye)), a = Math.atan2(ahead[0], -ahead[2]);
+      const [x, y] = at(eye), reach = 26 * ratio;
+      c.fillStyle = "rgba(255,255,255,0.16)"; c.strokeStyle = "rgba(255,255,255,0.8)";
+      c.beginPath(); c.moveTo(x, y);
+      c.lineTo(x + Math.sin(a - 0.5) * reach, y - Math.cos(a - 0.5) * reach);
+      c.lineTo(x + Math.sin(a + 0.5) * reach, y - Math.cos(a + 0.5) * reach);
+      c.closePath(); c.fill(); c.stroke();
+    }
+  },
+};
+
 // =================================================================== the page
-const panes = [];
-let you = null;
+let view = null;
+
+function drawViews() {
+  const box = document.getElementById("views");
+  const html = replicas.map((r, i) => {
+    const f = r.frame, mark = f ? agreementMark(f) : "…";
+    return `<button class="view${i === shownIndex ? " shown" : ""}" data-index="${i}" style="--c:${TEAM_COLORS[r.name] || "#fff"}">` +
+      `<kbd>F${i + 1}</kbd> ${r.name.toUpperCase()} ${mark}</button>`;
+  }).join("");
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+}
+
+function showReplica(index) {
+  if (index === shownIndex || !replicas[index]) return;
+  shownIndex = index;
+  if (pilot.mode === "player") setMode("observer");
+  view.shown.clear();
+  minimap.stale = true;
+  if (shown().frame) mesher.reset(shown());
+  drawViews();
+}
 
 function drawHud() {
-  const f = panes[0] && panes[0].frame;
+  const f = shown() && shown().frame;
   if (!f) return;
-  const ship = f.ships.find((s) => s[0] === f.name);
-  const own = Object.fromEntries(panes.filter((p) => p.frame).map((p) => [p.frame.name, p.frame.colonies[p.frame.name]]));
+  const you = yourReplica().name, yours = yourReplica().frame || f;
+  const ship = yours.ships.find((s) => s[0] === you);
   const teams = f.towers.map(([owner, , , , levels, , , power]) => {
-    const colony = own[owner] || f.colonies[owner] || {};
+    const colony = colonyOf(owner);
     const plan = colony.strategy ? ` · ${colony.strategy.toUpperCase()}${colony.step ? ": " + colony.step.toUpperCase() : ""}` : "";
-    const carrying = owner === f.name && ship
+    const carrying = owner === you && ship
       ? ` · SHIP <span class="crystal">◆${ship[5][0]}</span> <span class="bloom">✿${ship[5][1]}</span> <span class="power">⚡${ship[6]}</span>` : "";
     return `<span class="team" style="--c:${TEAM_COLORS[owner] || "#fff"}">${owner.toUpperCase()}` +
       `<s><u style="width:${(levels / f.goal) * 100}%"></u></s>${levels}/${f.goal} · ${colony.drones}⛭ ` +
@@ -1272,30 +1707,94 @@ function drawHud() {
   }).join("");
   const teamsBox = document.getElementById("teams");
   if (teamsBox.dataset.html !== teams) { teamsBox.innerHTML = teams; teamsBox.dataset.html = teams; }
-  document.getElementById("link").innerHTML = f.isolated
+  const link = yours.isolated
     ? `<span class="apart">LINK CUT: REPLICAS DIVERGING</span>`
     : `<span class="ok">LINK UP: PEERS SYNCING OVER HTTP</span>`;
+  const linkBox = document.getElementById("link");
+  if (linkBox.dataset.html !== link) { linkBox.innerHTML = link; linkBox.dataset.html = link; }
   const winner = document.getElementById("winner");
   winner.style.display = f.winner ? "block" : "none";
-  if (f.winner) winner.textContent = f.winner === f.name ? "YOUR TOWER STANDS" : `${f.winner.toUpperCase()} WINS`;
+  if (f.winner) winner.textContent = f.winner === you ? "YOUR TOWER STANDS" : `${f.winner.toUpperCase()} WINS`;
+  drawViews();
 }
 
+let nearSent = 0;
 function drawAll(now) {
   requestAnimationFrame(drawAll);
-  for (const pane of panes) pane.draw(now);
+  view.draw(now);
+  minimap.draw(now);
   drawHud();
+  if (now - nearSent > 500) { nearSent = now; mesher.send({ kind: "near", near: mesher.near() }); }
 }
 
 function send(message) {
+  const you = yourReplica();
   if (!you) return;
-  fetch(you.url + "/input", { method: "POST", body: JSON.stringify(message) });
+  fetch(you.view.url + "/input", { method: "POST", body: JSON.stringify(message) });
 }
 
-const isLocked = () => panes[0] && document.pointerLockElement === panes[0].canvas;
+const isLocked = () => view && document.pointerLockElement === view.canvas;
+
+function startInput() {
+  const canvas = view.canvas;
+  let press = null;   // where a press on the view began, and whether it's dragged since
+  canvas.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    press = { x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, dragged: false };
+  });
+  addEventListener("mousemove", (e) => {
+    if (isLocked()) { turnPilot(e.movementX * STEER_SPEED, -e.movementY * STEER_SPEED); return; }
+    if (!press) return;
+    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > CLICK_SLOP) press.dragged = true;
+    if (press.dragged && pilot.mode !== "player") {
+      view.element.classList.add("dragging");
+      turnPilot((e.clientX - press.lastX) * LOOK_SPEED, -(e.clientY - press.lastY) * LOOK_SPEED);
+    }
+    press.lastX = e.clientX; press.lastY = e.clientY;
+  });
+  addEventListener("mouseup", (e) => {
+    view.element.classList.remove("dragging");
+    if (!press || e.button !== 0) return;
+    const click = !press.dragged;
+    press = null;
+    if (!click || e.target !== canvas) return;
+    if (pilot.mode === "player") {
+      if (!isLocked()) { canvas.requestPointerLock(); return; }   // click to steer
+      const box = canvas.getBoundingClientRect();   // steering: blast at the crosshair
+      const ray = view.rayAt(box.left + box.width / 2, box.top + box.height / 2);
+      if (ray) send({ blast: ray });
+      return;
+    }
+    const picked = view.pickAt(e.clientX, e.clientY);
+    if (picked) setMode("follow", picked.key);
+  });
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    if (pilot.mode === "follow") pilot.distance = Math.max(3, Math.min(60, pilot.distance * Math.exp(e.deltaY * 0.001)));
+    else if (pilot.mode === "observer") {
+      const forward = facing(pilot.yaw, pilot.pitch);
+      pilot.eye = pilot.eye.map((c, i) => c - forward[i] * e.deltaY * 0.02);
+    }
+  }, { passive: false });
+  document.getElementById("views").addEventListener("click", (e) => {
+    const button = e.target.closest(".view");
+    if (button) showReplica(+button.dataset.index);
+  });
+}
+
 addEventListener("keydown", (e) => {
   if (MOVE_KEYS[e.code] || LOOK_KEYS[e.code]) { held.add(e.code); e.preventDefault(); }
+  if (e.code === "Tab") { e.preventDefault(); if (!e.repeat) showReplica((shownIndex + (e.shiftKey ? replicas.length - 1 : 1)) % replicas.length); }
+  const fkey = /^F(\d)$/.exec(e.code);
+  if (fkey && +fkey[1] <= replicas.length) { e.preventDefault(); showReplica(+fkey[1] - 1); }
   if (e.repeat) return;
-  if (e.code === "KeyV") setMode(pilot.mode === "observer" ? "player" : "observer");
+  if (e.code === "KeyV") {
+    if (pilot.mode === "player") setMode("observer");
+    else { showReplica(0); setMode("player"); }
+  }
+  if (e.code === "KeyN") followNextWorker();
+  if (e.code === "Escape" && pilot.mode === "follow") setMode("observer");
+  if (e.code === "KeyM") minimap.open = !minimap.open;
   if (e.code === "KeyB" && pilot.mode === "player") send({ dock: true });
   if (e.code === "KeyP") send({ isolate: true });
   if (e.code === "KeyG") document.getElementById("options").classList.toggle("open");
@@ -1304,7 +1803,6 @@ addEventListener("keydown", (e) => {
 });
 addEventListener("keyup", (e) => held.delete(e.code));
 addEventListener("blur", () => held.clear());
-addEventListener("mousemove", (e) => { if (isLocked()) turnPilot(e.movementX * LOOK_SPEED, -e.movementY * LOOK_SPEED); });
 // The player's ship: what the keys ask, and the heading the mouse turned to, each tick.
 setInterval(() => {
   if (pilot.mode !== "player") return;
@@ -1316,16 +1814,13 @@ setInterval(() => {
 
 drawOptions();
 drawKeys();
+view = new View(document.getElementById("main"));
+minimap.start(document.getElementById("minimap"));
+mesher.start();
+startInput();
 fetch("/config").then((r) => r.json()).then((config) => {
-  config.views.forEach((view, i) => panes.push(new Pane(view, i)));
-  you = config.views[0];
-  panes[0].canvas.addEventListener("click", (e) => {
-    if (!isLocked()) { panes[0].canvas.requestPointerLock(); return; }
-    if (pilot.mode !== "player") return;
-    const box = panes[0].canvas.getBoundingClientRect();   // locked: at the crosshair
-    const ray = panes[0].rayAt(box.left + box.width / 2, box.top + box.height / 2);
-    if (ray) send({ blast: ray });
-  });
+  config.views.forEach((v, i) => replicas.push(new Replica(v, i)));
+  drawViews();
   requestAnimationFrame(drawAll);
 });
 </script>

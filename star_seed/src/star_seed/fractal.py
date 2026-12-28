@@ -32,18 +32,19 @@ from collections.abc import Iterator, Mapping, MutableMapping
 from .honeycomb import (
     CUBE_CORNERS,
     HALVES,
+    INV,
     KINDS,
     OCT,
+    PYR,
     TET,
     Cell,
-    add,
-    ancestors_of,
+    Point,
     cell_key,
     centre_of,
     children_of,
     face_neighbours_of,
     is_even,
-    oct_piece,
+    lineage_keys_of,
     pyramid,
     tet,
     volume_of,
@@ -59,6 +60,7 @@ from .world import (
     base_material,
     level0_cells_of_chunk,
 )
+from . import native
 from .config import BREAKING
 
 Mark = str
@@ -104,11 +106,13 @@ def presence_of(world: World, marks: Marks, cell: Cell) -> Presence:
         return EMPTY
     if not marks:
         return LEAF if cell.level == 0 else INSIDE
-    for ancestor in reversed(ancestors_of(cell)):  # the level-0 one first
-        mark = marks.get(cell_key(ancestor))
+    keys = lineage_keys_of(cell)  # the level-0 one first, the cell's last
+    last = len(keys) - 1
+    for i, key in enumerate(keys):
+        mark = marks.get(key)
         if mark == GONE_MARK:
             return EMPTY
-        if ancestor == cell:
+        if i == last:
             return SPLIT if mark == SPLIT_MARK else LEAF
         if mark != SPLIT_MARK:
             return INSIDE  # a whole ancestor holds it
@@ -138,12 +142,22 @@ def leaves_of(world: World, marks: Marks, cell: Cell) -> Iterator[Cell]:
 # ===================================================================
 
 
+def mark_cell(marks: MutableMapping[str, Mark], cell: Cell, mark: Mark) -> None:
+    """Marks a cell: the only way the marks change in place (so the native
+    mirror, if there's one, hears of it)."""
+    key = cell_key(cell)
+    was_new = key not in marks
+    marks[key] = mark
+    if native.LIB is not None:
+        native.note_mark(marks, cell, mark, was_new)  # type: ignore[arg-type]
+
+
 def split_cell(marks: MutableMapping[str, Mark], cell: Cell) -> None:
-    marks[cell_key(cell)] = SPLIT_MARK
+    mark_cell(marks, cell, SPLIT_MARK)
 
 
 def remove_cell(marks: MutableMapping[str, Mark], cell: Cell) -> None:
-    marks[cell_key(cell)] = GONE_MARK
+    mark_cell(marks, cell, GONE_MARK)
 
 
 def strike_leaf(
@@ -249,25 +263,45 @@ def level0_cell_at(point: tuple[float, float, float]) -> Cell:
     return cell_at(point, 0)
 
 
+ODD_CORNERS: tuple[tuple[Point, ...], ...] = tuple(
+    tuple(c for c in CUBE_CORNERS if (parity + sum(c)) % 2) for parity in (0, 1)
+)
+"""The corners of a cube that are odd lattice points, by the parity of
+its low corner (in CUBE_CORNERS order)."""
+
+
 def cell_at(point: tuple[float, float, float], level: int) -> Cell:
     """The level-`level` cell a point is in. Each level is the same
     honeycomb on a lattice twice as fine: on it, the point is in its
     cube's tetrahedron, or in the octahedron (within L1 distance 1 of the
     centre) at one of its cube's odd corners, or the half of it on the
-    point's side, if it's halved."""
-    scaled = tuple(c * (1 << level) for c in point)
-    cube = tuple(math.floor(c) for c in scaled)
-    for corner in CUBE_CORNERS:
-        odd = add(cube, corner)
-        if not is_even(odd) and sum(abs(p - o) for p, o in zip(scaled, odd)) < 1:
-            return oct_piece(level, odd, upper=scaled[1] >= odd[1])
-    return tet(level, cube)
+    point's side, if it's halved. (The hottest code in the game: plain
+    arithmetic, the same as native.rs's.)"""
+    scale = 1 << level
+    sx, sy, sz = point[0] * scale, point[1] * scale, point[2] * scale
+    x, y, z = math.floor(sx), math.floor(sy), math.floor(sz)
+    for dx, dy, dz in ODD_CORNERS[(x + y + z) & 1]:
+        ox, oy, oz = x + dx, y + dy, z + dz
+        if abs(sx - ox) + abs(sy - oy) + abs(sz - oz) < 1:
+            if oy % scale == 0:  # on a level-0 plane: a pyramid
+                return Cell(PYR if sy >= oy else INV, level, ox, oy, oz)
+            return Cell(OCT, level, ox, oy, oz)
+    return Cell(TET, level, x, y, z)
 
 
 def solid_leaf_at(
     world: World, marks: Marks, point: tuple[float, float, float]
 ) -> Cell | None:
     """The solid piece a point is in, or None in air (or gone pieces)."""
+    if native.LIB is not None:
+        return native.leaf_at(world, marks, point)  # type: ignore[arg-type]
+    return python_solid_leaf_at(world, marks, point)
+
+
+def python_solid_leaf_at(
+    world: World, marks: Marks, point: tuple[float, float, float]
+) -> Cell | None:
+    """solid_leaf_at, in Python (native.py's runs the same arithmetic)."""
     for level in range(MAX_LEVEL + 1):
         cell = cell_at(point, level)
         presence = presence_of(world, marks, cell)

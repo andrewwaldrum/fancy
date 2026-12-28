@@ -287,6 +287,12 @@ def ancestors_of(cell: Cell) -> tuple[Cell, ...]:
 
 
 @lru_cache(maxsize=CACHE_SIZE)
+def lineage_keys_of(cell: Cell) -> tuple[CellKey, ...]:
+    """The keys of a cell's ancestors and its own: the level-0 one first."""
+    return tuple(cell_key(c) for c in reversed(ancestors_of(cell)))
+
+
+@lru_cache(maxsize=CACHE_SIZE)
 def root_of(cell: Cell) -> Cell:
     return cell if cell.level == 0 else root_of(parent_of(cell))
 

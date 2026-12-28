@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# build_native - build star_seed's native geometry and put it beside native.py.
+#
+#   build_native
+
+function build_native()
+{
+    local _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || return 1
+    local _name="libstar_core.so"
+    [[ "$(uname)" == "Darwin" ]] && _name="libstar_core.dylib"
+    if ! command -v cargo >/dev/null; then
+        echo "build_native: no cargo (star_seed runs its Python instead)" >&2
+        return 1
+    fi
+    cargo build --release --offline --manifest-path "$_root/native/Cargo.toml" &&
+        cp -- "$_root/native/target/release/$_name" "$_root/src/star_seed/$_name" &&
+        echo "built: $_root/src/star_seed/$_name"
+}
+
+build_native "$@" || exit 1

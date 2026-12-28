@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from typing import Any
 
 from .honeycomb import (
     HALVES,
@@ -117,6 +118,8 @@ class World:
     materials: dict[Cell, Material] = field(default_factory=dict)
     ore_buckets: dict[Material, dict[Point, list[Cell]]] = field(default_factory=dict)
     """Ore -> bucket -> its level-0 cells there (see `bucket_of`)."""
+    native: Any = field(default=None, repr=False, compare=False)
+    """Its native half (native.py), made when it's first asked of."""
 
     @property
     def chunks(self) -> list[Chunk]:

@@ -31,6 +31,7 @@ from typing import Any
 
 from .fractal import solid_leaf_at
 from .world import World
+from . import native
 from .config import MOTION
 
 Position = tuple[float, float, float]
@@ -90,12 +91,28 @@ def building_box(building: dict[str, Any]) -> Box:
     return (x, y, z), (x + 1, y + 1, z + 1)
 
 
+def boxes_of(state: dict) -> tuple[Box, ...]:
+    """The towers' and buildings' boxes."""
+    towers = (tower_box(t) for t in state["towers"].values())
+    buildings = (building_box(b) for b in state.get("buildings", {}).values())
+    return (*towers, *buildings)
+
+
 def is_in_box(point: Position, box: Box, margin: float) -> bool:
     low, high = box
     return all(lo - margin < p < hi + margin for p, lo, hi in zip(point, low, high))
 
 
 def is_free(
+    world: World, state: dict, point: Position, radius: float, top: float
+) -> bool:
+    """See python_is_free: native if it's built (the same answers)."""
+    if native.LIB is not None:
+        return native.is_free(world, state, point, radius, top)
+    return python_is_free(world, state, point, radius, top)
+
+
+def python_is_free(
     world: World, state: dict, point: Position, radius: float, top: float
 ) -> bool:
     """Room for a body of `radius` at `point`, below `top`."""
@@ -107,13 +124,10 @@ def is_free(
         and radius <= z <= spec.depth - radius
     ):
         return False
-    if any(is_in_box(point, tower_box(t), radius) for t in state["towers"].values()):
-        return False
-    if any(
-        is_in_box(point, building_box(b), radius)
-        for b in state.get("buildings", {}).values()
-    ):
-        return False
+    for (lx, ly, lz), (hx, hy, hz) in boxes_of(state):  # is_in_box, inline
+        if lx - radius < x < hx + radius and ly - radius < y < hy + radius:
+            if lz - radius < z < hz + radius:
+                return False
     marks = state["cells"]
     return all(
         solid_leaf_at(world, marks, (x + dx * radius, y + dy * radius, z + dz * radius))
@@ -157,6 +171,15 @@ def slide(
 
 
 def is_supported(world: World, state: dict, point: Position, radius: float) -> bool:
+    """See python_is_supported: native if it's built (the same answers)."""
+    if native.LIB is not None:
+        return native.is_supported(world, state, point, radius)
+    return python_is_supported(world, state, point, radius)
+
+
+def python_is_supported(
+    world: World, state: dict, point: Position, radius: float
+) -> bool:
     """Whether something holds a worker up at `point`: it can't sink
     MOTION.support lower, or there's a solid piece, a tower or a building just
     under its feet."""
@@ -164,8 +187,7 @@ def is_supported(world: World, state: dict, point: Position, radius: float) -> b
     if not is_free(world, state, (x, y - MOTION.support, z), radius, math.inf):
         return True  # it can't go down: it's resting on something
     foot_y = y - radius - MOTION.support
-    boxes = [tower_box(t) for t in state["towers"].values()]
-    boxes += [building_box(b) for b in state.get("buildings", {}).values()]
+    boxes = boxes_of(state)
     for fx, fz in FEET:
         foot = (x + fx * radius, foot_y, z + fz * radius)
         if solid_leaf_at(world, state["cells"], foot) is not None:
@@ -176,6 +198,15 @@ def is_supported(world: World, state: dict, point: Position, radius: float) -> b
 
 
 def drop(
+    world: World, state: dict, here: Position, radius: float, top: float, depth: float
+) -> Position:
+    """See python_drop: native if it's built (the same answers)."""
+    if native.LIB is not None:
+        return native.drop(world, state, here, radius, top, depth)
+    return python_drop(world, state, here, radius, top, depth)
+
+
+def python_drop(
     world: World, state: dict, here: Position, radius: float, top: float, depth: float
 ) -> Position:
     """The lowest free spot straight under `here`, as much as `depth`
@@ -199,6 +230,15 @@ def drop(
 def landing(
     world: World, state: dict, here: Position, radius: float, top: float
 ) -> Position | None:
+    """See python_landing: native if it's built (the same answers)."""
+    if native.LIB is not None:
+        return native.landing(world, state, here, radius, top)
+    return python_landing(world, state, here, radius, top)
+
+
+def python_landing(
+    world: World, state: dict, here: Position, radius: float, top: float
+) -> Position | None:
     """Where a worker that isn't held up falls to in a step (MOTION.fall, or
     less if it lands first); None if it's held up, or can't fall."""
     if is_supported(world, state, here, radius):
@@ -208,6 +248,20 @@ def landing(
 
 
 def climb(
+    world: World,
+    state: dict,
+    point: Position,
+    moved: Position,
+    radius: float,
+    top: float,
+) -> Position | None:
+    """See python_climb: native if it's built (the same answers)."""
+    if native.LIB is not None:
+        return native.climb(world, state, point, moved, radius, top)
+    return python_climb(world, state, point, moved, radius, top)
+
+
+def python_climb(
     world: World,
     state: dict,
     point: Position,
@@ -233,6 +287,20 @@ def climb(
 
 
 def walk(
+    world: World,
+    state: dict,
+    here: Position,
+    delta: tuple[float, float],
+    radius: float,
+    top: float,
+) -> Position:
+    """See python_walk: native if it's built (the same answers)."""
+    if native.LIB is not None:
+        return native.walk(world, state, here, delta, radius, top)
+    return python_walk(world, state, here, delta, radius, top)
+
+
+def python_walk(
     world: World,
     state: dict,
     here: Position,
