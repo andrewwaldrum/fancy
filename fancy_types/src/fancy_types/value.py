@@ -89,6 +89,73 @@ def apply_edit(state: Any, edit: list) -> Any:
     return state
 
 
+_MISSING: Any = object()
+
+
+def assoc_in_place(state: Any, path: Path, value: Any) -> Any:
+    """Sets the value at `path` in `state` itself, making missing dicts on
+    the way. Returns the state (`value`, for an empty path)."""
+    if not path:
+        return value
+    *outer, last = path
+    target = state
+    for key in outer:
+        if isinstance(target, list):
+            target = target[key]
+            continue
+        inner = target.get(key, _MISSING)
+        if inner is _MISSING:
+            inner = target[key] = {}
+        target = inner
+    target[last] = value
+    return state
+
+
+def dissoc_in_place(state: Any, path: Path) -> Any:
+    """Removes the value at `path` from `state` itself. A path that isn't
+    there changes nothing (two replicas may delete the same key)."""
+    *outer, last = path
+    target = state
+    for key in outer:
+        if isinstance(target, dict) and key not in target:
+            return state
+        target = target[key]
+    if isinstance(target, dict) and last not in target:
+        return state
+    del target[last]
+    return state
+
+
+def apply_edit_in_place(state: Any, edit: list) -> Any:
+    """Applies one Value edit like `apply_edit`, but changes `state` itself
+    where it can, so an edit costs what it touches, not the whole state.
+    For a Versioned's log, which owns the states it steps.
+
+    Returns:
+        The state after the edit.
+
+    Raises:
+        ValueError: If the edit kind is unknown.
+    """
+    kind, *args = edit
+    if kind == "increment":
+        return state + args[0]
+    if kind == "set_in":
+        return assoc_in_place(state, *args)
+    if kind == "delete_in":
+        return dissoc_in_place(state, args[0])
+    if kind == "set_item":
+        key, value = args
+        state[key] = value
+    elif kind == "append":
+        state.append(args[0])
+    elif kind == "add":
+        state.add(args[0])
+    else:
+        raise ValueError(f"Unknown edit: {kind!r}")
+    return state
+
+
 def replace_whole(before: Any, after: Any) -> list:
     """The edit that turns any value into `after`: a diff for
     `combine_with`, so a squash of a Value is one change."""
@@ -121,7 +188,7 @@ class Value(Versioned):
             copy.deepcopy(initial),
             encode=lambda edit: json.dumps(edit, sort_keys=True).encode("utf-8"),
             decode=json.loads,
-            apply=apply_edit,
+            apply=apply_edit_in_place,
             order=order,
         )
 
@@ -129,28 +196,28 @@ class Value(Versioned):
         """Compares equal to its value, or to another Value with an equal
         value."""
         if isinstance(other, Value):
-            other = other.value
-        return self.value == other
+            other = other._current()
+        return self._current() == other
 
     __hash__ = None  # Mutable, so unhashable (as defining __eq__ implies).
 
     def __repr__(self):
-        return repr(self.value)
+        return repr(self._current())
 
     def __bool__(self):
-        return bool(self.value)
+        return bool(self._current())
 
     def __len__(self):
-        return len(self.value)
+        return len(self._current())
 
     def __iter__(self):
         return iter(self.value)
 
     def __contains__(self, item):
-        return item in self.value
+        return item in self._current()
 
     def __getitem__(self, key):
-        return self.value[key]
+        return copy.deepcopy(self._current()[key])
 
     def __setitem__(self, key, value):
         """Sets a dict key or list item.
@@ -162,7 +229,7 @@ class Value(Versioned):
             TypeError: If the value isn't a dict or list, or a dict key isn't
                 a string.
         """
-        current = super().value
+        current = self._current()
         if isinstance(current, list):
             key = index(key)
             if key < 0:
@@ -210,7 +277,7 @@ class Value(Versioned):
         Raises:
             TypeError: If the value isn't a list.
         """
-        if not isinstance(super().value, list):
+        if not isinstance(self._current(), list):
             raise TypeError("append requires a list")
         self.write(("append", item), replica=self._replica)
 
@@ -220,7 +287,7 @@ class Value(Versioned):
         Raises:
             TypeError: If the value isn't a set, or the item isn't a scalar.
         """
-        current = super().value
+        current = self._current()
         if not isinstance(current, set):
             raise TypeError("add requires a set")
         hash(item)
@@ -240,7 +307,7 @@ class Value(Versioned):
         Raises:
             TypeError: If the value or the amount isn't an int.
         """
-        if type(super().value) is not int or type(amount) is not int:
+        if type(self._current()) is not int or type(amount) is not int:
             raise TypeError("this adapter supports += for integers")
         self.write(("increment", amount), replica=self._replica)
         return self

@@ -3,6 +3,9 @@
 //! Python values cross as JSON values: None, bool, int (in i64 or u64),
 //! float (finite), str, list and tuple, dict with str keys.
 
+mod change;
+mod log;
+
 use fancy_core::recipe::{self, Digest, Kind, MAX_DEPTH};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -88,7 +91,7 @@ fn kind_of(name: &str) -> PyResult<Kind<'_>> {
     Kind::new(name).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
-fn digest_of_text(text: &str) -> PyResult<Digest> {
+pub(crate) fn digest_of_text(text: &str) -> PyResult<Digest> {
     text.parse::<Digest>()
         .map_err(|error| PyValueError::new_err(error.to_string()))
 }
@@ -149,6 +152,8 @@ fn recipe_of(digest: &str) -> PyResult<&'static str> {
 #[pymodule]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_DEPTH", MAX_DEPTH)?;
+    module.add_class::<change::PyChange>()?;
+    module.add_class::<log::PyLog>()?;
     module.add_function(wrap_pyfunction!(canonical_json, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_of_text, module)?)?;
     module.add_function(wrap_pyfunction!(hash_value, module)?)?;

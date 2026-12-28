@@ -11,6 +11,7 @@ compared size for size.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import time
@@ -20,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from fancy_types import Value, Versioned, combine_with, hashing  # noqa: E402
+from fancy_types import Value, Versioned, combine_with  # noqa: E402
 from fancy_types.value import replace_whole  # noqa: E402
 
 try:
@@ -162,8 +163,14 @@ def bench_digest_changes(size: int):
 
 
 def bench_hash_python(size: int):
+    """What fancy_types did before the core: json, then sha256."""
     state = state_of(size)
-    return lambda: hashing.json_hash(state)
+
+    def run():
+        text = json.dumps(state, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    return run
 
 
 def bench_hash_core(size: int):
@@ -193,7 +200,7 @@ OPERATIONS: dict[str, Setup] = {
     "squash, drop_redundant": bench_squash_drop_redundant,
     "squash, combine_with": bench_squash_combine,
     "keyframe + rebase": bench_keyframe_rebase,
-    "hash a state, python (n nodes)": bench_hash_python,
+    "hash a state, json + sha256 (n nodes)": bench_hash_python,
     "hash a state, core (n nodes)": bench_hash_core,
     "replace a big Value (n nodes)": bench_value_replace_whole,
 }

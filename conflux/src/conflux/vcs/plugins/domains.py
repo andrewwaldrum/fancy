@@ -12,6 +12,7 @@ from conflux.vcs import completers as comp
 from conflux.vcs import domains as dom
 from conflux.vcs.plugin import Command, Completion, Context, require, short
 from conflux.vcs.repo import Repo, head_commit
+from fancy_types.hashing import short_of
 
 USAGE = """usage:
   cit domain                                  list the domains
@@ -28,7 +29,7 @@ def domain_line(domain: dom.Domain) -> str:
     where = domain.path or domain.source or ""
     shown = dom.show_value(domain.value) if domain.value is not None else ""
     if domain.kind == "submodule":
-        shown = shown[:12]
+        shown = short_of(shown)
     value = f"= {shown}" if shown else ""
     source = f"  (from {domain.source})" if domain.path and domain.source else ""
     return f"{domain.name:<14} {domain.kind:<10} {where:<18} {value}{source}".rstrip()
@@ -114,7 +115,7 @@ def run_config(ctx: Context) -> None:
         return
     notes = submodule_notes(repo, domains) if rev == "work" else {}
     where = "the work tree" if rev == "work" else rev
-    print(f"configuration {cid[:12]}  ({where}, {len(configuration)} domains)")
+    print(f"configuration {short_of(cid)}  ({where}, {len(configuration)} domains)")
     for equation in configuration:
         note = notes.get(equation.domain, "")
         if equation.conflict:

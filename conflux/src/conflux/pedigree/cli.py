@@ -33,6 +33,7 @@ import sys
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
+from fancy_types.hashing import short_of
 from . import store as st
 from . import store_versioning as sv
 from . import workbook as wb
@@ -63,7 +64,7 @@ def source_locations(pedigree: Pedigree) -> dict[str, str]:
 
 
 def short_digest(digest: str | None) -> str:
-    return (digest or "-")[:SHORT_DIGEST].ljust(SHORT_DIGEST)
+    return short_of(digest or "-", SHORT_DIGEST).ljust(SHORT_DIGEST)
 
 
 def moved_reason(moved: Moved) -> str:

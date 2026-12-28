@@ -5,7 +5,7 @@ import random
 import unittest
 
 from fancy_types import Value
-from fancy_types.value import apply_edit
+from fancy_types.value import apply_edit, apply_edit_in_place
 from helpers import pull, replicas, sync, sync_all
 
 
@@ -37,6 +37,59 @@ class ApplyEditTests(unittest.TestCase):
     def test_unknown_edit(self):
         with self.assertRaises(ValueError):
             apply_edit({}, ["explode"])
+
+
+class InPlaceEditTests(unittest.TestCase):
+    """apply_edit_in_place makes what apply_edit makes, and fails where it
+    does, on random edits to random nested states."""
+
+    def random_path(self, rng, state):
+        path, here = [], state
+        for _ in range(rng.randint(1, 3)):
+            if isinstance(here, dict) and here and rng.random() < 0.7:
+                key = rng.choice(sorted(here))
+            elif isinstance(here, list) and here:
+                key = rng.randrange(-1, len(here) + 1)
+            else:
+                key = rng.choice("abcxyz")
+            path.append(key)
+            try:
+                here = here[key]
+            except (KeyError, IndexError, TypeError):
+                break
+        return path
+
+    def random_edit(self, rng, state):
+        path = self.random_path(rng, state)
+        kind = rng.choice(["set_in", "set_in", "delete_in", "set_item", "append"])
+        if kind == "set_in":
+            return ["set_in", path, rng.choice([1, "s", {"n": [1]}, [2, 3], None])]
+        if kind == "delete_in":
+            return ["delete_in", path]
+        if kind == "set_item":
+            return ["set_item", path[0], rng.randint(0, 9)]
+        return ["append", rng.randint(0, 9)]
+
+    def test_random_edits_match(self):
+        import copy
+
+        rng = random.Random(7)
+        for _ in range(300):
+            pure = {"a": {"b": [1, {"c": 2}]}, "x": [0, 1, 2], "s": "text"}
+            mutable = copy.deepcopy(pure)
+            for _ in range(20):
+                edit = self.random_edit(rng, pure)
+                try:
+                    expected = apply_edit(pure, edit)
+                except Exception:
+                    # Both refuse it; the error's type may differ (setting a
+                    # path in a str: AttributeError there, TypeError here).
+                    with self.assertRaises(Exception, msg=edit):
+                        apply_edit_in_place(copy.deepcopy(mutable), edit)
+                    continue
+                mutable = apply_edit_in_place(mutable, edit)
+                self.assertEqual(mutable, expected, edit)
+                pure = expected
 
 
 class ReadTests(unittest.TestCase):

@@ -3,6 +3,8 @@
 import json
 import unittest
 
+from fancy_types.hashing import is_digest
+
 from conflux.vcs import domains as dom
 from conflux.vcs.objects import instance_id
 from test_vcs_cli import Sandbox
@@ -184,7 +186,7 @@ class CliTests(Sandbox):
             project["numpy"], {"kind": "external", "source": "pypi", "value": "1.26"}
         )
         self.assertEqual(project["project"]["value"], {"name": "demo"})
-        self.assertEqual(len(project["src"]["value"]), 64)
+        self.assertTrue(is_digest(project["src"]["value"]))
         out = self.cc("config")
         self.assertIn("numpy=1.26", out)
         self.assertIn('project={"name":"demo"}', out)
@@ -223,7 +225,7 @@ class CliTests(Sandbox):
         self.cc("domain", "add", "lib", "submodule", "--path", "vendor/lib")
         self.cc("domain", "pin", "lib")
         pinned = self.config()["domains"]["lib"]["value"]
-        self.assertEqual(len(pinned), 64)
+        self.assertTrue(is_digest(pinned))
         self.assertNotIn("cit domain pin", self.cc("config"))
         self.write(f"{self.repo}/vendor/lib/lib.py", "v2\n")
         self.run_cc(f"{self.repo}/vendor/lib", "commit", "-am", "v2")

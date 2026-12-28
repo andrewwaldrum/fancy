@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import IO
 
 from fancy_types.change import Change
-from fancy_types.hashing import json_hash
+from fancy_types.hashing import json_hash, short_of
 from fancy_types.squash import Keyframe
 
 from .codec import change_line, change_of_line
@@ -99,7 +99,7 @@ def recipe_of_json(data: dict) -> Recipe:
 
 
 def recipe_id(recipe: Recipe) -> str:
-    return json_hash(recipe_json(recipe))[:RECIPE_ID_LENGTH]
+    return short_of(json_hash(recipe_json(recipe)), RECIPE_ID_LENGTH)
 
 
 def store_of(runs: Path, recipe: Recipe) -> Path:

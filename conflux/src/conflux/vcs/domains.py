@@ -19,13 +19,15 @@ from fancy_types import domains as core
 from fancy_types.domains import *  # noqa: F401,F403 (this module extends it)
 from fancy_types.domains import JSON, Configuration, Domain, KindRule, register_kind
 
+from fancy_types.hashing import short_of
+
 from .objects import Files, Id, instance_id
 
 SHORT_HASH = 12
 
 
 def show_short_hash(value: JSON) -> str:
-    return value[:SHORT_HASH] if value else core.show_value(value)
+    return short_of(value, SHORT_HASH) if value else core.show_value(value)
 
 
 def show_kept_apart(value: JSON) -> str:

@@ -27,6 +27,8 @@ from typing import Any
 
 from fancy_types.change import Change, OrderKey, ordered
 
+from fancy_types.hashing import short_of
+
 from . import history as hist
 from .commands import files_of, require_clean, switch_files
 from .files import ID_LENGTH, LineId, UnknownLine, decode_edit, line_change
@@ -145,7 +147,7 @@ def lines_given(change: Change) -> set[LineId]:
 def writers(changes: Mapping[Id, Change]) -> dict[LineId | str, set[Id]]:
     """Who writes each line: by digest prefix (a line's id starts with the
     change that inserted it), and by explicit id."""
-    found: dict[str, set[Id]] = {cid[:ID_LENGTH]: {cid} for cid in changes}
+    found: dict[str, set[Id]] = {short_of(cid, ID_LENGTH): {cid} for cid in changes}
     for cid, change in changes.items():
         for line in lines_given(change):
             found.setdefault(line, set()).add(cid)
@@ -232,7 +234,7 @@ def dumps(series: Series) -> str:
 def change_from(cid: Id, data: Mapping[str, Any]) -> Change:
     change = Change(data["clock"], data["replica"], data["payload"].encode())
     if change.digest() != cid:
-        raise ValueError(f"change {cid[:12]} doesn't match its id")
+        raise ValueError(f"change {short_of(cid)} doesn't match its id")
     return change
 
 
@@ -256,7 +258,7 @@ def from_json(data: Mapping[str, Any]) -> Series:
         raise ValueError(f"damaged: missing {error}") from None
     missing = [cid for e in entries for cid in e.changes if cid not in changes]
     if missing:
-        raise ValueError(f"damaged: change {missing[0][:12]} isn't in the file")
+        raise ValueError(f"damaged: change {short_of(missing[0])} isn't in the file")
     return Series(entries, changes, data.get("from", ""))
 
 
@@ -303,7 +305,7 @@ def replay_entry(repo: Repo, entry: Entry, series: Series) -> Replayed:
         tree = hist.build(changes, order)
     except UnknownLine as error:
         raise RepoError(
-            f"can't replay {entry.commit[:8]} {entry.subject!r}: it edits line "
+            f"can't replay {short_of(entry.commit, 8)} {entry.subject!r}: it edits line "
             f"{error.args[0]}, which neither this repository nor the file has"
         ) from None
     for cid in adding:

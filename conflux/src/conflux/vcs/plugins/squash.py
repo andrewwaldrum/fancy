@@ -8,6 +8,7 @@ from conflux.vcs import completers as comp
 from conflux.vcs.plugin import Command, Context, short
 from conflux.vcs.repo import head_commit
 from conflux.vcs.squash import STRATEGIES
+from fancy_types.hashing import short_of
 
 
 def run(ctx: Context) -> None:
@@ -24,7 +25,7 @@ def run(ctx: Context) -> None:
     print(
         f"Squashed {result.squashed} changes ({a.strategy}): "
         f"{short(old)} -> {short(head_commit(ctx.repo))}, same instance "
-        f"{result.commit.instance[:12]}"
+        f"{short_of(result.commit.instance)}"
     )
 
 

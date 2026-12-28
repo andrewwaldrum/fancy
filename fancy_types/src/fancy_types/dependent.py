@@ -144,22 +144,23 @@ class Dependent(Value):
     @property
     def content(self) -> Hash | None:
         """The hash of the thing itself."""
-        return self.value["content"]
+        return self._current()["content"]
 
     @property
     def depends(self) -> dict[Name, Hash]:
         """Each name it uses, and the version it's pinned to."""
-        return dict(self.value["depends"])
+        return dict(self._current()["depends"])
 
     @property
     def digest(self) -> Hash:
         """Its pedigree: the hash of its content and all its pins."""
-        state = self.value
+        state = self._current()
         return digest_of(state["content"], state["depends"])
 
     def spec(self) -> Spec:
-        state = self.value
-        return Spec(state["content"], state["depends"])
+        state = self._current()
+        # Copied: the log steps its state in place, so a kept dict would change.
+        return Spec(state["content"], dict(state["depends"]))
 
     def stale(self, current: Pins) -> dict[Name, Drift]:
         """The pins that differ from `current` versions (see `drift`)."""

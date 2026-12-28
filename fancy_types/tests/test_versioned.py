@@ -26,10 +26,11 @@ class ChangeTests(unittest.TestCase):
             Change(1, "a", b"bc").digest(), Change(1, "ab", b"c").digest()
         )
 
-    def test_digest_is_sha256_hex(self):
+    def test_digest_names_its_recipe(self):
         digest = Change(1, "a", b"x").digest()
-        self.assertEqual(len(digest), 64)
-        int(digest, 16)
+        recipe, _, hex_digits = digest.partition(":")
+        self.assertEqual((recipe, len(hex_digits)), ("fb1", 64))
+        int(hex_digits, 16)
 
     def test_changes_are_immutable(self):
         with self.assertRaises(AttributeError):

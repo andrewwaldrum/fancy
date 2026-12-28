@@ -27,7 +27,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
 from typing import Any, get_type_hints
 
-from fancy_types.hashing import json_hash
+from fancy_types.hashing import json_hash, short_of
 
 DEFAULT_CONFIG = Path(__file__).parent / "game_config.json"
 
@@ -519,9 +519,8 @@ def shared_digest(config: GameConfig | None = None) -> str:
     """The digest of the shared sections (of the config in use, unless
     given): part of each peer's recipe."""
     config = config or IN_USE
-    return json_hash({name: section_data(getattr(config, name)) for name in SHARED})[
-        :16
-    ]
+    data = {name: section_data(getattr(config, name)) for name in SHARED}
+    return short_of(json_hash(data), 16)
 
 
 # endregion

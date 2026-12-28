@@ -6,13 +6,11 @@ changes: ordering, replay, undo, and finding the changes a state needs.
 from __future__ import annotations
 
 import copy
-import json
 from collections.abc import Callable, Hashable, Iterable, Mapping, MutableMapping
-from dataclasses import dataclass
 from functools import reduce
-from hashlib import sha256
 from typing import Any, TypeVar
 
+from fancy_types._core import Change
 from fancy_types.hashing import Hash
 
 State = TypeVar("State")
@@ -30,44 +28,6 @@ Undoes = Callable[["Change"], "Hash | None"]
 Memo = MutableMapping[tuple[Hashable, "Hash"], Any]
 """Results of steps already taken: (key of the state before, change hash)
 -> the state after."""
-
-
-@dataclass(frozen=True, slots=True)
-class Change:
-    """One edit, as written by one replica.
-
-    Attributes:
-        clock: The Lamport clock when the change was written: one more than
-            the highest clock its replica had seen.
-        replica: The name of the replica that wrote it.
-        payload: The encoded edit.
-        covers: The hashes of the changes this one replaces, sorted, for a
-            squash (see squash.py). Wherever it arrives they are dropped,
-            and they are never taken again. Empty for an ordinary change.
-    """
-
-    clock: int
-    replica: str
-    payload: bytes
-    covers: tuple[Hash, ...] = ()
-
-    def digest(self) -> Hash:
-        """Returns the hash that identifies this change.
-
-        Returns:
-            The SHA-256 hex digest of the clock, replica, covers (when
-            there are any, so ordinary changes keep their hashes), and
-            payload.
-        """
-        # The header contains no literal newline, so the boundary is unambiguous.
-        fields = [
-            self.clock,
-            self.replica,
-            *([list(self.covers)] if self.covers else []),
-        ]
-        header = json.dumps(fields, separators=(",", ":")).encode("utf-8")
-        # TODO you got a hashing library, maybe use that instead of sha256 directly.
-        return sha256(header + b"\n" + self.payload).hexdigest()
 
 
 # ===================================================================

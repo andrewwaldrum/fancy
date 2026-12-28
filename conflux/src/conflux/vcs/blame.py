@@ -20,6 +20,8 @@ from typing import Any
 
 from fancy_types.change import Change, OrderKey, ordered
 
+from fancy_types.hashing import short_of
+
 from .files import ID_LENGTH, decode_edit, line_change, live_lines, touched
 from .history import build, change_ids, load_changes, walk
 from .objects import Commit, Id
@@ -106,10 +108,10 @@ def origins_by_prefix(
     Changes in the history come first; originals carried by squashes fill
     in prefixes the history no longer holds.
     """
-    found = {cid[:ID_LENGTH]: (cid, own_origin(cid, held)) for cid in changes}
+    found = {short_of(cid, ID_LENGTH): (cid, own_origin(cid, held)) for cid in changes}
     for cid, change in changes.items():
         for origin in carried_origins(change):
-            found.setdefault(origin.change[:ID_LENGTH], (cid, origin))
+            found.setdefault(short_of(origin.change, ID_LENGTH), (cid, origin))
     return found
 
 

@@ -5,11 +5,10 @@ import json
 import random
 import time
 import unittest
-from hashlib import sha256
 
 from fancy_types import Value, Versioned
 from fancy_types.change import Change, change_from_json, change_to_json
-from fancy_types.hashing import json_hash
+from fancy_types.hashing import content_hash, json_hash
 from fancy_types.horizon import agreed_clock, diverged_clocks, horizon_of, snap_to
 from fancy_types.squash import (
     SQUASH_REPLICA,
@@ -45,28 +44,37 @@ def undoable(initial=0):
     )
 
 
+H, P, Q, C1, C2 = (content_hash(name) for name in ("h", "p", "q", "c1", "c2"))
+
+
 class ChangeCoversTests(unittest.TestCase):
-    def test_an_ordinary_change_keeps_its_old_hash(self):
-        old = sha256(b'[1,"a"]\nx').hexdigest()
-        self.assertEqual(Change(1, "a", b"x").digest(), old)
+    def test_an_ordinary_change_is_named_by_the_change_recipe(self):
+        digest = Change(1, "a", b"x").digest()
+        self.assertTrue(digest.startswith("fb1:"))
+        self.assertEqual(Change(1, "a", b"x", ()).digest(), digest)
 
     def test_covers_are_part_of_the_hash(self):
         self.assertNotEqual(
-            Change(1, "a", b"x").digest(), Change(1, "a", b"x", ("h",)).digest()
+            Change(1, "a", b"x").digest(), Change(1, "a", b"x", (H,)).digest()
         )
 
+    def test_covers_are_sorted_and_must_be_digests(self):
+        self.assertEqual(Change(2, "s", b"", (Q, P, Q)).covers, tuple(sorted((P, Q))))
+        with self.assertRaises(ValueError):
+            Change(2, "s", b"", ("not a digest",))
+
     def test_json_round_trips_with_and_without_covers(self):
-        for change in [Change(1, "a", b"x"), Change(2, "b", b"y", ("p", "q"))]:
+        for change in [Change(1, "a", b"x"), Change(2, "b", b"y", (P, Q))]:
             data = change_to_json(change)
             self.assertEqual(change_from_json(data), change)
         self.assertNotIn("covers", change_to_json(Change(1, "a", b"x")))
 
     def test_covered_by_includes_what_earlier_squashes_covered(self):
         first = Change(1, "a", b"x")
-        squash = Change(2, SQUASH_REPLICA, b"y", ("c1", "c2"))
+        squash = Change(2, SQUASH_REPLICA, b"y", (C1, C2))
         self.assertEqual(
             set(covered_by([first, squash])),
-            {first.digest(), squash.digest(), "c1", "c2"},
+            {first.digest(), squash.digest(), C1, C2},
         )
 
 

@@ -46,6 +46,7 @@ from itertools import count
 from typing import Any, NamedTuple
 
 from fancy_types.change import Change
+from fancy_types.hashing import short_of
 
 LineId = str
 Op = list  # [name, *args], JSON
@@ -214,7 +215,7 @@ def apply_op(state: FileState, op: Op, new_ids: Iterator[LineId]) -> FileState:
 
 def apply_change(tree: Tree, change: Change) -> Tree:
     """Returns a tree after one change: the replay step for histories."""
-    prefix = change.digest()[:ID_LENGTH]
+    prefix = short_of(change.digest(), ID_LENGTH)
     new_ids = (f"{prefix}.{n}" for n in count())
     files = decode_edit(change.payload)["files"]
     edited = {}

@@ -1,4 +1,4 @@
-# Baseline: fancy_types before the core
+# Baseline: fancy_types before the core, and after phase 1
 
 Measured 2026-12-28 on this machine (Apple silicon, Python 3.12), at phase
 0, before anything but the recipes moved to Rust. Re-run with:
@@ -24,7 +24,7 @@ growing once one run passes 3 s.
 | squash, drop_redundant | 5.3 ms | 493.8 ms | 54,161.7 ms | — |
 | squash, combine_with | 1.2 ms | 11.1 ms | 117.1 ms | 1,287.4 ms |
 | keyframe + rebase | 0.7 ms | 7.0 ms | 66.6 ms | 744.1 ms |
-| hash a state, python (n nodes) | 0.0 ms | 0.1 ms | 0.9 ms | 9.2 ms |
+| hash a state, json + sha256 (n nodes) | 0.0 ms | 0.1 ms | 0.9 ms | 9.2 ms |
 | hash a state, core (n nodes) | 1.6 ms | 0.1 ms | 0.7 ms | 6.7 ms |
 | replace a big Value (n nodes) | 0.1 ms | 0.5 ms | 4.1 ms | 44.0 ms |
 
@@ -63,3 +63,36 @@ The same state shape, with no Python in the way.
   star_seed's own Python. Porting fancy_types alone won't make star_seed
   much faster; moving star_seed's ledger state into the core's persistent
   values would.
+
+## After phase 1
+
+The log under `Versioned` is the core's (`docs/design.md`, "The log"):
+cached state, checkpoints by cost, in-place `Value` edits. Same machine,
+same benchmark (`bench/phase1_python.json`); in brackets, how many times
+faster than the baseline.
+
+| operation | n=1,000 | n=10,000 | n=100,000 |
+|---|---|---|---|
+| write changes | 1.7 ms (2×) | 14.4 ms (2×) | 158.8 ms (2×) |
+| Value.append | 5.7 ms (530×) | 96.4 ms (was over budget) | 619.3 ms (was over budget) |
+| read value (replay) | 0.3 ms (15×) | 3.1 ms (15×) | 50.9 ms (10×) |
+| merge into a new replica | 0.4 ms (6×) | 2.6 ms (8×) | 31.3 ms (7×) |
+| sync two replicas (n/2 each) | 2.1 ms (was 2.5) | 28.0 ms (was 23.7) | 267.3 ms (was 286.0) |
+| digest every change | 0.6 ms (3×) | 6.5 ms (3×) | 65.8 ms (3×) |
+| squash, drop_redundant | 581.2 ms (was 493.8) | 60,496.8 ms (was 54,161.7) | — |
+| squash, combine_with | 5.6 ms (2×) | 56.8 ms (2×) | 633.9 ms (2×) |
+| keyframe + rebase | 0.6 ms (12×) | 7.0 ms (9×) | 112.7 ms (7×) |
+| hash a state, json + sha256 (n nodes) | 0.1 ms (was 0.1) | 1.0 ms (was 0.9) | 9.2 ms (was 9.2) |
+| hash a state, core (n nodes) | 0.1 ms (was 0.1) | 0.8 ms (was 0.7) | 7.2 ms (was 6.7) |
+| replace a big Value (n nodes) | 0.5 ms (was 0.5) | 4.3 ms (was 4.1) | 48.6 ms (was 44.0) |
+
+- `Value.append` is linear: 100,000 appends in 0.6 s. Before, 1,000 took
+  3 s, and the cost grew with the square of the length.
+- Reading the value, merging, and keyframe + rebase are 7–15× faster.
+- `drop_redundant` is still quadratic, and about 10% slower: one replay
+  per change, through Python's `required`. It is squash's work in phase 2.
+- Syncing is about where it was: the time is in making `Change` objects
+  and digest strings for Python, and in Python's set operations. Phase 2
+  keeps sync on the Rust side.
+- star_seed: 3.4 ms a tick, as before (its ledger keeps its own state);
+  fancy_types' Python is 0.1% of a tick, from 4%.

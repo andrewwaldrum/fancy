@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import sys
 
+from fancy_types.hashing import short_of
+
 from conflux.vcs import commands as cmd
 from conflux.vcs import completers as comp
 from conflux.vcs.files import touched
@@ -29,7 +31,7 @@ def run_instance(ctx: Context) -> None:
 def run_history(ctx: Context) -> None:
     for oid, change in cmd.changes_of(ctx.repo, ctx.args.rev, minimal=ctx.args.minimal):
         paths = ", ".join(sorted(touched(change)))
-        print(f"{oid[:12]}  clock {change.clock:<4} {change.replica}  {paths}")
+        print(f"{short_of(oid)}  clock {change.clock:<4} {change.replica}  {paths}")
 
 
 def history_options(p) -> None:
@@ -43,10 +45,10 @@ def run_verify(ctx: Context) -> None:
     recorded, rebuilt = cmd.verify(ctx.repo, ctx.args.rev)
     if recorded != rebuilt:
         raise CliError(
-            f"history builds instance {rebuilt[:12]}, "
-            f"but the commit records {recorded[:12]}"
+            f"history builds instance {short_of(rebuilt)}, "
+            f"but the commit records {short_of(recorded)}"
         )
-    print(f"ok: history builds instance {recorded[:12]}")
+    print(f"ok: history builds instance {short_of(recorded)}")
 
 
 def run_cat_file(ctx: Context) -> None:

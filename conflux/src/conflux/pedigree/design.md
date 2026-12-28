@@ -64,8 +64,8 @@ and fields). What is taken out:
 - **bound names**, each replaced by its position in binding order. Bound
   names are those the section binds itself: parameters, locals, loop,
   comprehension, `with` and `except` targets, nested definitions, and
-  **attributes on `self` and `cls`** (decided for now, to revisit). What
-  each position is called goes to the names layer.
+  **private attributes on `self` and `cls`** (below). What each position is
+  called goes to the names layer.
 
 Two sections that differ only in what they call their bound names have the
 same `what_it_is`.
@@ -74,23 +74,37 @@ What a section doesn't bind keeps its name, because the name is part of
 what the code does: globals, imports, attributes of other objects, keyword
 arguments, and string literals.
 
-### Ramifications of binding `self` attributes, to revisit
+### Which `self` attributes are bound
 
-- **Callers outside the class** use the attribute by name (`bot.walk()`).
-  For them the name is free, so renaming a method keeps its class's
-  `what_it_is` but moves every caller's.
-- **Overriding** links a subclass's method to its base's by name. If each
-  class numbers its own names, the link disappears from the functional
-  form.
-- **Protocol names** (`__eq__`, `__len__`, `__init__`) are behaviour, so
-  renaming one changes what the code does. They have to stay named.
-- **Names used as data** stay meaningful: dataclass fields become
-  constructor keywords and `repr` text, and `getattr(self, "x")` matches
-  by string.
+Decided 2026-12-28, to revisit once it has been used: only a class's
+**private** attributes are bound. An attribute `x` reached as `self.x` or
+`cls.x` is private when all of these hold:
 
-A likely refinement: bind `self` attributes that are private to the class
-(not dunders, not fields, not overridden or overriding, and not used from
-outside), and keep the rest named.
+- the class itself defines it (a method, a class attribute, or an
+  assignment to `self.x` in one of its methods);
+- it isn't a protocol name (`__x__`);
+- it isn't a field (a dataclass field, a `NamedTuple` field, or an entry
+  in `__slots__`), since fields become keywords and `repr` text;
+- no base class or subclass in the scanned code defines `x`, since
+  overriding links the two by name;
+- nothing outside the class uses `x`: no `obj.x` elsewhere that `link`
+  resolves to this class, and no string `"x"` passed to `getattr`,
+  `setattr`, `hasattr` or `delattr` in the class.
+
+A private attribute is numbered at the class's level, in the order the
+class binds it, so every method of the class uses the same position for it.
+Everything else on `self` stays named. Python's leading underscore is a
+hint, not a rule: `_x` used from outside stays named, and `x` used only
+inside is bound.
+
+What this costs:
+
+- privacy depends on the whole scanned codebase, so adding an outside use
+  of `x` moves the class's `what_it_is` (the name becomes part of what it
+  is);
+- dynamic uses `link` can't see (`getattr(obj, name)` with a computed
+  name, or code outside the scan) are missed. A name that is only reached
+  that way is treated as private.
 
 ## what_it_depends_on
 
@@ -175,7 +189,8 @@ Step 1 needs only fancy_types' recipes (phase 0, done).
    names, workbook cells?
 2. **Evidence:** only pass and fail, or also when, by whom, and on which
    platform?
-3. **`self` attributes:** bound for now; see the ramifications above.
+3. **`self` attributes:** only private ones are bound (see above); to
+   revisit once used.
 4. **Granularity:** are blocks inside a long function sections of their
    own?
 5. **Quality flowing up:** should a section's quality reflect its

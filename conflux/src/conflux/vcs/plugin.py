@@ -40,6 +40,8 @@ from typing import Literal, get_args
 
 from fancy_types.lists import as_list  # noqa: F401 (plugins import it from here)
 
+from fancy_types.hashing import short_of
+
 from .repo import Repo
 
 Effect = Literal["reads", "writes", "refs", "remote"]
@@ -167,7 +169,7 @@ class Command:
 
 
 def short(oid: str | None) -> str:
-    return oid[:SHORT] if oid else "(none)"
+    return short_of(oid, SHORT) if oid else "(none)"
 
 
 def format_time(seconds: int) -> str:

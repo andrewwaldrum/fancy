@@ -26,6 +26,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from fancy_types.hashing import short_of
+
 from .economy import (
     GOODS,
     RESOURCES,
@@ -248,7 +250,7 @@ def entity_frame(
         "pieces": len(state["cells"]),
         "changes": peer.ledger.change_count(),
         "rollbacks": peer.ledger.rollbacks,
-        "certified": [certified[0], certified[1][:8]],
+        "certified": [certified[0], short_of(certified[1], 8)],
         "keyframe": peer.ledger.base_clock,
         "diverged": diverged or [],
         "isolated": isolated,

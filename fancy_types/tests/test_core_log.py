@@ -1,0 +1,206 @@
+"""The Rust core's log under Versioned: the cached state, checkpoints, sort
+keys from Python, and what it does with failures."""
+
+import gc
+import json
+import time
+import unittest
+import weakref
+
+from fancy_types import Value, Versioned, _core
+from fancy_types.change import Change, ordered
+
+
+def counting_log(order=None, apply=None):
+    """A Versioned over an int that counts its applies."""
+    calls = {"apply": 0}
+
+    def add(state, edit):
+        calls["apply"] += 1
+        return state + edit if apply is None else apply(state, edit)
+
+    extra = {} if order is None else {"order": order}
+    log = Versioned(0, encode=lambda e: str(e).encode(), decode=int, apply=add, **extra)
+    return log, calls
+
+
+class CachedStateTests(unittest.TestCase):
+    def test_each_write_is_applied_once(self):
+        log, calls = counting_log()
+        for _ in range(500):
+            log.write(1, replica="a")
+            self.assertGreater(log.value, 0)
+        self.assertEqual((log.value, calls["apply"]), (500, 500))
+
+    def test_reads_without_writes_apply_nothing(self):
+        log, calls = counting_log()
+        log.write(1, replica="a")
+        log.value
+        before = calls["apply"]
+        for _ in range(10):
+            log.value
+        self.assertEqual(calls["apply"], before)
+
+    def test_a_late_change_replays_from_a_checkpoint(self):
+        log, calls = counting_log()
+        for _ in range(1000):
+            log.write(1, replica="b")
+        self.assertEqual(log.value, 1000)
+        before = calls["apply"]
+        log.merge([Change(995, "a", b"7")])  # sorts before b's change at 995
+        self.assertEqual(log.value, 1007)
+        replayed = calls["apply"] - before
+        self.assertLessEqual(replayed, 64 + 6)
+
+    def test_apply_may_change_the_state_it_is_given(self):
+        def append_in_place(state, edit):
+            state.append(edit)
+            return state
+
+        log = Versioned(
+            [], encode=str.encode, decode=bytes.decode, apply=append_in_place
+        )
+        for word in ["a", "b", "c"]:
+            log.write(word, replica="r")
+        self.assertEqual(log.value, ["a", "b", "c"])
+        log.merge([Change(1, "a", b"z")])  # sorts first: a replay from the start
+        self.assertEqual(log.value, ["z", "a", "b", "c"])
+        self.assertEqual(log.keyframe(1).state, ["z", "a"])  # both at clock 1
+        self.assertEqual(log.value, ["z", "a", "b", "c"])
+
+    def test_reading_never_aliases_the_cache(self):
+        items = Value([[1]], replica="a")
+        items.value[0].append(2)
+        items[0].append(3)
+        self.assertEqual(items.value, [[1]])
+
+    def test_a_failing_apply_fails_the_read_not_the_write(self):
+        def picky(state, edit):
+            if edit == 13:
+                raise ValueError("unlucky")
+            return state + edit
+
+        log, _ = counting_log(apply=picky)
+        log.write(1, replica="a")
+        digest = log.write(13, replica="a")
+        with self.assertRaises(ValueError):
+            log.value
+        with self.assertRaises(ValueError):
+            log.value
+        log._retire(digest, 2)
+        self.assertEqual(log.value, 1)
+
+
+class SortKeyTests(unittest.TestCase):
+    def test_a_python_order_sorts_as_ordered_does(self):
+        order = lambda change: (-change.clock, change.replica)  # noqa: E731
+        log, _ = counting_log(order=order)
+        changes = [Change(c, r, b"1") for c in range(1, 20) for r in "abc"]
+        log.merge(changes)
+        expected = ordered({c.digest(): c for c in changes}, order)
+        self.assertEqual(log.changes(), expected)
+
+    def test_keys_that_cant_compare_raise(self):
+        log, _ = counting_log(order=lambda c: c.clock if c.replica == "a" else "x")
+        log.merge([Change(1, "a", b"1")])
+        with self.assertRaises(TypeError):
+            log.merge([Change(2, "b", b"1")])
+
+    def test_a_failing_key_raises_and_keeps_nothing(self):
+        def key(change):
+            if change.replica == "bad":
+                raise KeyError("no order for bad")
+            return change.clock
+
+        log, _ = counting_log(order=key)
+        with self.assertRaises(KeyError):
+            log.merge([Change(1, "bad", b"1")])
+        self.assertEqual(log.hashes(), set())
+
+
+class UndoTests(unittest.TestCase):
+    def test_an_undo_of_something_that_isnt_a_digest_cancels_nothing(self):
+        log = Versioned(
+            0,
+            encode=lambda e: json.dumps(e).encode(),
+            decode=json.loads,
+            apply=lambda s, e: s + e,
+            undoes=lambda e: e[1] if isinstance(e, list) else None,
+        )
+        log.write(5, replica="a")
+        log.write(["undo", "nonsense"], replica="a")
+        self.assertEqual((log.value, len(log.applied())), (5, 1))
+
+
+class LifetimeTests(unittest.TestCase):
+    def test_a_dropped_versioned_is_collected(self):
+        log, _ = counting_log()
+        log.write(1, replica="a")
+        gone = weakref.ref(log)
+        del log
+        gc.collect()
+        self.assertIsNone(gone())
+
+
+class ChangeClassTests(unittest.TestCase):
+    def test_equal_by_digest_and_hashable(self):
+        a, b = Change(1, "a", b"x"), Change(1, "a", b"x")
+        self.assertEqual(a, b)
+        self.assertEqual(len({a, b}), 1)
+        self.assertNotEqual(a, Change(1, "a", b"y"))
+        self.assertNotEqual(a, "not a change")
+
+    def test_repr_pickle_and_copy(self):
+        import copy
+        import pickle
+
+        change = Change(3, "zoë", b"\x00x", ())
+        self.assertEqual(
+            repr(change), "Change(clock=3, replica='zoë', payload=b'\\x00x', covers=())"
+        )
+        self.assertEqual(pickle.loads(pickle.dumps(change)), change)
+        self.assertIs(copy.deepcopy(change), change)
+
+    def test_clock_must_fit_u64(self):
+        with self.assertRaises(OverflowError):
+            Change(-1, "a", b"")
+        with self.assertRaises(OverflowError):
+            Change(2**64, "a", b"")
+        self.assertEqual(Change(2**64 - 1, "a", b"").clock, 2**64 - 1)
+
+    def test_fields_are_read_only(self):
+        with self.assertRaises(AttributeError):
+            Change(1, "a", b"x").clock = 2
+
+
+class PerformanceTests(unittest.TestCase):
+    """Not pass/fail on speed: prints the numbers, and fails only far from
+    what the core should manage."""
+
+    def test_ten_thousand_appends(self):
+        items = Value([], replica="a")
+        start = time.perf_counter()
+        for i in range(10_000):
+            items.append(i)
+        seconds = time.perf_counter() - start
+        print(f"\n10,000 Value.append: {seconds * 1e3:.0f} ms")
+        self.assertEqual(len(items), 10_000)
+        self.assertLess(seconds, 10)
+
+    def test_merging_late_changes_into_a_long_log(self):
+        log, _ = counting_log()
+        for _ in range(20_000):
+            log.write(1, replica="b")
+        log.value
+        start = time.perf_counter()
+        for clock in range(19_000, 20_000, 10):
+            log.merge([Change(clock, "a", b"1")])
+            log.value
+        seconds = time.perf_counter() - start
+        print(f"\n100 late merges into 20,000 changes: {seconds * 1e3:.0f} ms")
+        self.assertEqual(log.value, 20_100)
+        self.assertLess(seconds, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

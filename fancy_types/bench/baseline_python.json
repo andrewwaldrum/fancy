@@ -165,22 +165,22 @@
   "seconds": 0.7440957920625806
  },
  {
-  "operation": "hash a state, python (n nodes)",
+  "operation": "hash a state, json + sha256 (n nodes)",
   "size": 100,
   "seconds": 4.137493669986725e-05
  },
  {
-  "operation": "hash a state, python (n nodes)",
+  "operation": "hash a state, json + sha256 (n nodes)",
   "size": 1000,
   "seconds": 0.00011624989565461874
  },
  {
-  "operation": "hash a state, python (n nodes)",
+  "operation": "hash a state, json + sha256 (n nodes)",
   "size": 10000,
   "seconds": 0.0009289170848205686
  },
  {
-  "operation": "hash a state, python (n nodes)",
+  "operation": "hash a state, json + sha256 (n nodes)",
   "size": 100000,
   "seconds": 0.009170791949145496
  },

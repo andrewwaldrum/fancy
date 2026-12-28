@@ -385,7 +385,7 @@ class Domains(Value):
             DomainError: If one is malformed (none are written then).
         """
         domains = [check(d) for d in as_list(domains)]
-        held = self.value
+        held = dict(self._current())  # kept across writes: the log edits in place
         for domain in domains:
             if held.get(domain.name) != fields_of(domain):
                 self.set_in([domain.name], fields_of(domain))
@@ -403,7 +403,7 @@ class Domains(Value):
 
     def remove(self, names: str | Iterable[str]) -> None:
         """Removes domains; names not declared are skipped."""
-        held = self.value
+        held = dict(self._current())  # kept across writes: the log edits in place
         for name in as_list(names):
             if name in held:
                 self.delete_in([name])

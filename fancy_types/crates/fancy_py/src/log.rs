@@ -1,0 +1,350 @@
+//! fancy_types._core.Log: the core's Log over Python states, with Python
+//! functions as its rules.
+
+use std::cell::RefCell;
+use std::cmp::Ordering;
+
+use fancy_core::change::{Change, ClockOrder};
+use fancy_core::log::{Log, LogError, Rules};
+use fancy_core::recipe::{self, Digest, Kind};
+use pyo3::exceptions::{PyKeyError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::PySet;
+use pyo3::{PyTraverseError, PyVisit};
+
+use crate::change::PyChange;
+
+// region: sort keys
+
+thread_local! {
+    /// The first error a Python sort key raised while being compared.
+    /// `Ord` can't fail, so it's kept here and raised once the call ends.
+    static KEY_ERROR: RefCell<Option<PyErr>> = const { RefCell::new(None) };
+}
+
+fn raise_key_error() -> PyResult<()> {
+    match KEY_ERROR.with(|slot| slot.borrow_mut().take()) {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Where a change sorts: by clock and replica, natively, or by a key
+/// a Python function returned, compared as Python compares.
+#[derive(Clone)]
+pub enum Key {
+    Clock(ClockOrder),
+    Python(Py<PyAny>),
+}
+
+impl Ord for Key {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Key::Clock(a), Key::Clock(b)) => a.cmp(b),
+            (Key::Python(a), Key::Python(b)) => Python::attach(|py| {
+                a.bind(py).compare(b.bind(py)).unwrap_or_else(|error| {
+                    KEY_ERROR.with(|slot| slot.borrow_mut().get_or_insert(error).clone_ref(py));
+                    Ordering::Equal
+                })
+            }),
+            (Key::Clock(_), Key::Python(_)) => Ordering::Less,
+            (Key::Python(_), Key::Clock(_)) => Ordering::Greater,
+        }
+    }
+}
+
+impl PartialOrd for Key {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Key {}
+
+// endregion
+
+// region: rules
+
+pub struct PyRules {
+    key: Option<Py<PyAny>>,
+    undoes: Option<Py<PyAny>>,
+    step: Py<PyAny>,
+    snapshot: Py<PyAny>,
+}
+
+impl Rules for PyRules {
+    type State = Py<PyAny>;
+    type Key = Key;
+    type Error = PyErr;
+
+    fn key(&self, change: &Change) -> PyResult<Key> {
+        match &self.key {
+            None => Ok(Key::Clock(ClockOrder::of(change))),
+            Some(key) => Python::attach(|py| {
+                Ok(Key::Python(key.call1(py, (PyChange::of(change.clone()),))?))
+            }),
+        }
+    }
+
+    fn undoes(&self, change: &Change) -> PyResult<Option<Digest>> {
+        let Some(undoes) = &self.undoes else {
+            return Ok(None);
+        };
+        Python::attach(|py| {
+            let target = undoes.call1(py, (PyChange::of(change.clone()),))?;
+            if target.is_none(py) {
+                return Ok(None);
+            }
+            let text: String = target.extract(py)?;
+            // An undo of something that isn't a digest is still an undo; it
+            // just can't cancel anything.
+            Ok(Some(text.parse().unwrap_or_else(|_| {
+                recipe::hash_bytes(Kind::new("undo-target").expect("kind"), text.as_bytes())
+            })))
+        })
+    }
+
+    fn step(&self, state: Py<PyAny>, change: &Change) -> PyResult<Py<PyAny>> {
+        Python::attach(|py| self.step.call1(py, (state, PyChange::of(change.clone()))))
+    }
+
+    fn snapshot(&self, state: &Py<PyAny>) -> PyResult<Py<PyAny>> {
+        Python::attach(|py| self.snapshot.call1(py, (state,)))
+    }
+}
+
+fn py_error(error: LogError<PyErr>) -> PyErr {
+    match error {
+        LogError::Rule(error) => error,
+        LogError::OlderThanBase { keyframe, base } => PyValueError::new_err(format!(
+            "keyframe at {keyframe} is older than the base at {base}"
+        )),
+    }
+}
+
+/// Raises a rule's error, or else a sort key's.
+fn done<T>(result: Result<T, LogError<PyErr>>) -> PyResult<T> {
+    let value = result.map_err(py_error);
+    let key_error = raise_key_error();
+    let value = value?;
+    key_error?;
+    Ok(value)
+}
+
+// endregion
+
+/// A replica's log of changes over a Python state.
+///
+/// Args:
+///     initial: The state before any change. Kept as given: copy it first.
+///     step: `step(state, change) -> state`. It may change `state`.
+///     snapshot: `snapshot(state) -> copy`, a copy later steps can't change.
+///     key: `key(change) -> sort key`; None sorts by (clock, replica).
+///     undoes: `undoes(change) -> digest | None`; None: no undos.
+#[pyclass(name = "Log", module = "fancy_types._core")]
+pub struct PyLog {
+    log: Log<PyRules>,
+}
+
+fn changes_of(changes: impl IntoIterator<Item = Change>) -> Vec<PyChange> {
+    changes.into_iter().map(PyChange::of).collect()
+}
+
+fn set_of<'py>(
+    py: Python<'py>,
+    digests: impl Iterator<Item = Digest>,
+) -> PyResult<Bound<'py, PySet>> {
+    PySet::new(py, digests.map(|digest| digest.to_string()))
+}
+
+#[pymethods]
+impl PyLog {
+    #[new]
+    #[pyo3(signature = (initial, step, snapshot, key = None, undoes = None))]
+    fn new(
+        initial: Py<PyAny>,
+        step: Py<PyAny>,
+        snapshot: Py<PyAny>,
+        key: Option<Py<PyAny>>,
+        undoes: Option<Py<PyAny>>,
+    ) -> Self {
+        PyLog {
+            log: Log::new(
+                PyRules {
+                    key,
+                    undoes,
+                    step,
+                    snapshot,
+                },
+                initial,
+            ),
+        }
+    }
+
+    // region: writing
+
+    fn write(&mut self, replica: &str, payload: &[u8]) -> PyResult<PyChange> {
+        done(self.log.write(replica, payload)).map(PyChange::of)
+    }
+
+    fn merge(&mut self, changes: &Bound<'_, PyAny>) -> PyResult<()> {
+        let mut taken = Vec::new();
+        for change in changes.try_iter()? {
+            taken.push(change?.cast::<PyChange>()?.get().inner.clone());
+        }
+        done(self.log.merge(taken))
+    }
+
+    fn see(&mut self, clock: u64) {
+        self.log.see(clock);
+    }
+
+    fn retire(&mut self, digest: &str, clock: u64) -> PyResult<()> {
+        if let Ok(digest) = digest.parse() {
+            self.log.retire(digest, clock);
+        }
+        raise_key_error()
+    }
+
+    fn rebase(&mut self, clock: u64, state: Py<PyAny>) -> PyResult<()> {
+        done(self.log.rebase(clock, &state))
+    }
+
+    // endregion
+
+    // region: reading
+
+    #[getter]
+    fn clock(&self) -> u64 {
+        self.log.clock()
+    }
+
+    #[getter]
+    fn base(&self) -> Option<u64> {
+        self.log.base()
+    }
+
+    /// The state before every change held. Shared: don't change it.
+    #[getter]
+    fn initial(&self, py: Python<'_>) -> Py<PyAny> {
+        self.log.initial().clone_ref(py)
+    }
+
+    fn __len__(&self) -> usize {
+        self.log.len()
+    }
+
+    fn holds(&self, digest: &str) -> bool {
+        digest.parse().is_ok_and(|digest| self.log.holds(&digest))
+    }
+
+    fn changes(&self) -> Vec<PyChange> {
+        changes_of(self.log.changes().cloned())
+    }
+
+    #[pyo3(signature = (through = None))]
+    fn changes_through(&self, through: Option<u64>) -> Vec<PyChange> {
+        changes_of(self.log.changes_through(through))
+    }
+
+    fn active(&self) -> Vec<PyChange> {
+        changes_of(self.log.active())
+    }
+
+    fn undone<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+        set_of(py, self.log.undone().into_iter())
+    }
+
+    fn hashes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+        set_of(py, self.log.digests().copied())
+    }
+
+    fn retired<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+        set_of(py, self.log.retired().copied())
+    }
+
+    /// The offered digests this log neither holds nor retired.
+    fn missing<'py>(
+        &self,
+        py: Python<'py>,
+        offered: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PySet>> {
+        let missing = PySet::empty(py)?;
+        for text in offered.try_iter()? {
+            let text = text?;
+            let known = text
+                .extract::<&str>()?
+                .parse::<Digest>()
+                .is_ok_and(|digest| self.log.holds(&digest) || self.log.is_retired(&digest));
+            if !known {
+                missing.add(text)?;
+            }
+        }
+        Ok(missing)
+    }
+
+    /// The changes for some digests. Raises KeyError for one not held.
+    fn get(&self, digests: &Bound<'_, PyAny>) -> PyResult<Vec<PyChange>> {
+        let mut found = Vec::new();
+        for text in digests.try_iter()? {
+            let text = text?;
+            let change = text
+                .extract::<&str>()?
+                .parse::<Digest>()
+                .ok()
+                .and_then(|digest| self.log.get(&digest));
+            match change {
+                Some(change) => found.push(PyChange::of(change.clone())),
+                None => return Err(PyKeyError::new_err(text.unbind())),
+            }
+        }
+        Ok(found)
+    }
+
+    /// The current state. Shared: don't change it (copy it to keep it).
+    fn current(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        done(self.log.value()).map(|state| state.clone_ref(py))
+    }
+
+    /// The state made by the changes up to a clock (all if None), a copy.
+    #[pyo3(signature = (through = None))]
+    fn state_through(&mut self, through: Option<u64>) -> PyResult<Py<PyAny>> {
+        done(self.log.state_through(through))
+    }
+
+    // endregion
+
+    // region: garbage collection
+
+    /// The rules usually hold the Versioned that holds this log, so the
+    /// collector must see them to break the cycle.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let rules = self.log.rules();
+        visit.call(&rules.step)?;
+        visit.call(&rules.snapshot)?;
+        visit.call(&rules.key)?;
+        visit.call(&rules.undoes)?;
+        visit.call(self.log.initial())?;
+        Ok(())
+    }
+
+    fn __clear__(&mut self) {
+        Python::attach(|py| {
+            let rules = PyRules {
+                key: None,
+                undoes: None,
+                step: py.None(),
+                snapshot: py.None(),
+            };
+            self.log = Log::new(rules, py.None());
+        });
+    }
+
+    // endregion
+}

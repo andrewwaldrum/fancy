@@ -6,15 +6,16 @@ with a Lamport clock and its replica's name and named by its hash.
 Replicas holding the same changes hold the same value, whatever order the
 changes arrived in. conflux (cit, pedigree) and star_seed are built on it.
 
-It is moving to a Rust core, which becomes the reference, with Python as a
-binding over it (`docs/design.md`). So far the core does the recipes that
-hashes are taken under (`docs/recipes.md`); the rest is still Python with
-no dependencies outside the standard library.
+It is moving to a Rust core, which is the reference, with Python as a
+binding over it (`docs/design.md`). The core does the recipes digests are
+taken under (`docs/recipes.md`), `Change`, and the log under `Versioned`
+(apply order, the cached state, checkpoints). The rest is still Python.
+The package needs the core built: run `scripts/build_core` first.
 
 ```
 fancy_types/
-  src/fancy_types/hashing.py      canonical JSON, content hashes
-  src/fancy_types/change.py       Change: one edit, by hash; ordering, replay, undo
+  src/fancy_types/hashing.py      canonical JSON, digests (the core's recipes)
+  src/fancy_types/change.py       Change (the core's): one edit, by digest; ordering, replay, undo
   src/fancy_types/versioned.py    Versioned: a replica's log of changes over a state
   src/fancy_types/squash.py       squash methods, Keyframe: making history smaller
   src/fancy_types/horizon.py      when history is final, and when all agree to forget it
@@ -22,7 +23,7 @@ fancy_types/
   src/fancy_types/dependent.py    Dependent: a Value pinning what a thing depends on
   src/fancy_types/domains.py      Domain, Domains: named parts and their versions
   src/fancy_types/lists.py        as_list: one value or many, as a list
-  crates/fancy_core/              the Rust core: recipes, the corpus checker
+  crates/fancy_core/              the Rust core: recipes, Change, the log, the corpus checker
   crates/fancy_py/                its Python binding, fancy_types._core
   corpus/                         golden cases pinning every recipe, byte for byte
   bench/                          benchmarks; docs/baseline.md has the numbers
@@ -52,8 +53,8 @@ cargo run --release -p fancy_core --bin fill_corpus -- corpus/recipes.jsonl
 ```
 
 `fill_corpus` writes in what new corpus cases make, and refuses to
-change a case that already says what it makes. The binding's tests skip
-when it isn't built.
+change a case that already says what it makes. Without the core built,
+`import fancy_types` fails.
 
 ```python
 >>> from fancy_types import Value

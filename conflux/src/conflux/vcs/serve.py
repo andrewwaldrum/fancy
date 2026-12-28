@@ -32,6 +32,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TextIO
 
+from fancy_types.hashing import short_of
+
 from . import commands as cmd
 from . import journal as jr
 from .history import log_order
@@ -395,7 +397,7 @@ def revision_lines(repo: Repo, count: int = 5) -> list[str]:
     lines = []
     for oid, commit in log_order(repo.objects, head)[:count]:
         subject = commit.subject
-        lines.append(f"  {oid[:8]}  {subject}")
+        lines.append(f"  {short_of(oid, 8)}  {subject}")
     return lines
 
 

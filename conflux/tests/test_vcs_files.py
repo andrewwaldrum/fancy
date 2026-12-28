@@ -4,6 +4,7 @@ import random
 import unittest
 
 from fancy_types.change import Change, ordered
+from fancy_types.hashing import short_of
 from conflux.vcs.files import (
     UnknownLine,
     apply_change,
@@ -73,7 +74,7 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual(apply_change({}, change), first)
         ids = [line.id for line in first["a.txt"].lines]
         self.assertEqual(len(set(ids)), 2)
-        self.assertTrue(all(i.startswith(change.digest()[:20]) for i in ids))
+        self.assertTrue(all(i.startswith(short_of(change.digest(), 20)) for i in ids))
 
     def test_touched(self):
         change, _ = edit({}, {"a": b"1\n", "b/c": b"2\n"}, 1)

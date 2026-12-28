@@ -9,6 +9,8 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
+from fancy_types.hashing import json_hash
+
 from conflux.pedigree import empty, observe, pedigrees, scan
 from conflux.pedigree import store as st
 from conflux.pedigree import workbook as wb
@@ -16,6 +18,8 @@ from conflux.pedigree.scan import scan_python_files
 from conflux.pedigree.cli import main
 from conflux.pedigree.link import UNKNOWN, index, match, needs
 from sources import python_path
+
+AB12, CD34 = json_hash("ab12"), json_hash("cd34")
 
 PKG = {
     "pkg/__init__.py": "from .core import helper\n",
@@ -283,16 +287,16 @@ class StoreTests(Fixture):
 
     def test_events_are_appended_and_tags_are_booleans(self):
         pp = self.root / ".pp"
-        st.add_event(pp, "ab12", st.Event("Tested.Unit", time=1))
-        st.add_event(pp, ["ab12", "cd34"], st.Event("Dev.Good", time=2))
-        self.assertEqual(st.current_tags(pp, "ab12"), {"Tested.Unit", "Dev.Good"})
-        st.add_event(pp, "ab12", st.Event("Dev.Good", False, time=3))
-        self.assertEqual(st.current_tags(pp, "ab12"), {"Tested.Unit"})
-        self.assertEqual(len(st.read_events(pp, "ab12")), 3)
-        self.assertEqual(len(st.event_path(pp, "ab12").read_text().splitlines()), 3)
-        self.assertEqual(st.current_tags(pp, "cd34"), {"Dev.Good"})
+        st.add_event(pp, AB12, st.Event("Tested.Unit", time=1))
+        st.add_event(pp, [AB12, CD34], st.Event("Dev.Good", time=2))
+        self.assertEqual(st.current_tags(pp, AB12), {"Tested.Unit", "Dev.Good"})
+        st.add_event(pp, AB12, st.Event("Dev.Good", False, time=3))
+        self.assertEqual(st.current_tags(pp, AB12), {"Tested.Unit"})
+        self.assertEqual(len(st.read_events(pp, AB12)), 3)
+        self.assertEqual(len(st.event_path(pp, AB12).read_text().splitlines()), 3)
+        self.assertEqual(st.current_tags(pp, CD34), {"Dev.Good"})
         with self.assertRaises(st.StoreError):
-            st.add_event(pp, "ab12", st.Event("not a tag"))
+            st.add_event(pp, AB12, st.Event("not a tag"))
 
     def test_find(self):
         (self.root / ".git").mkdir()

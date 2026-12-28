@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fancy_types.change import Change
-from fancy_types.hashing import canonical, object_id
+from fancy_types.hashing import canonical, hex_of, object_id, recipe_of, short_of
 
 Id = str
 """The SHA-256 hex digest that names an object."""
@@ -137,11 +137,20 @@ def blob_id(data: bytes) -> Id:
 
 
 def object_path(objects: Path, oid: Id) -> Path:
-    return objects / oid[:2] / oid[2:]
+    """Where an object is kept: `objects/<recipe>/<2 hex>/<62 hex>`.
+
+    Raises:
+        ValueError: If `oid` isn't a digest.
+    """
+    digits = hex_of(oid)
+    return objects / recipe_of(oid) / digits[:2] / digits[2:]
 
 
 def has_object(objects: Path, oid: Id) -> bool:
-    return object_path(objects, oid).is_file()
+    try:
+        return object_path(objects, oid).is_file()
+    except ValueError:
+        return False
 
 
 def write_raw(objects: Path, oid: Id, raw: bytes) -> Id:
@@ -159,7 +168,7 @@ def write_raw(objects: Path, oid: Id, raw: bytes) -> Id:
 def read_raw(objects: Path, oid: Id) -> bytes:
     try:
         return object_path(objects, oid).read_bytes()
-    except (FileNotFoundError, IsADirectoryError):
+    except (FileNotFoundError, IsADirectoryError, ValueError):
         raise MissingObject(oid) from None
 
 
@@ -186,34 +195,45 @@ def read_kind(objects: Path, oid: Id, kind: str) -> bytes:
     """
     found, body = read_object(objects, oid)
     if found != kind:
-        raise CorruptObject(f"{oid[:12]} is a {found}, not a {kind}")
+        raise CorruptObject(f"{short_of(oid)} is a {found}, not a {kind}")
     return body
 
 
 def iter_objects(objects: Path) -> Iterator[Id]:
     """Yields the id of every stored object."""
+    for recipe, fan in fans_of(objects):
+        for item in sorted(fan.iterdir()):
+            if "." not in item.name:
+                yield f"{recipe}:{fan.name}{item.name}"
+
+
+def fans_of(objects: Path) -> Iterator[tuple[str, Path]]:
+    """Each recipe's two-hex-digit folders, with the recipe's name."""
     if not objects.is_dir():
         return
-    for fan in sorted(objects.iterdir()):
-        if fan.is_dir() and len(fan.name) == 2:
-            for item in sorted(fan.iterdir()):
-                if not item.name.endswith(".tmp"):
-                    yield fan.name + item.name
+    for recipe in sorted(objects.iterdir()):
+        if recipe.is_dir():
+            for fan in sorted(recipe.iterdir()):
+                if fan.is_dir() and len(fan.name) == 2:
+                    yield recipe.name, fan
 
 
 def find_prefix(objects: Path, prefix: str) -> list[Id]:
-    """Returns the ids that start with `prefix` (at least 4 hex digits)."""
-    prefix = prefix.lower()
-    if len(prefix) < 4 or any(c not in "0123456789abcdef" for c in prefix):
+    """Returns the ids whose hex digits start with `prefix` (at least 4
+    hex digits, optionally after a recipe: "9f2c" or "fb1:9f2c")."""
+    recipe, _, digits = prefix.lower().rpartition(":")
+    if len(digits) < 4 or any(c not in "0123456789abcdef" for c in digits):
         return []
-    fan = objects / prefix[:2]
-    if not fan.is_dir():
-        return []
-    return sorted(
-        prefix[:2] + item.name
-        for item in fan.iterdir()
-        if (prefix[:2] + item.name).startswith(prefix) and "." not in item.name
-    )
+    found = []
+    for name, fan in fans_of(objects):
+        if fan.name != digits[:2] or (recipe and name != recipe):
+            continue
+        found.extend(
+            f"{name}:{fan.name}{item.name}"
+            for item in fan.iterdir()
+            if (fan.name + item.name).startswith(digits) and "." not in item.name
+        )
+    return sorted(found)
 
 
 # ===================================================================
@@ -250,7 +270,7 @@ def load_change(objects: Path, oid: Id) -> Change:
     """
     change = parse_change(read_kind(objects, oid, "change"))
     if change.digest() != oid:
-        raise CorruptObject(f"change {oid[:12]} doesn't match its id")
+        raise CorruptObject(f"change {short_of(oid)} doesn't match its id")
     return change
 
 

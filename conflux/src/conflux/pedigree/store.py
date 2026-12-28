@@ -36,7 +36,7 @@ from pathlib import Path
 
 from fancy_types import domains as dom
 from fancy_types.dependent import Dependent, Spec
-from fancy_types.hashing import Hash
+from fancy_types.hashing import Hash, hex_of, recipe_of
 from fancy_types.lists import as_list
 from conflux.source_control import SourceControlError, find_source_control
 
@@ -216,7 +216,8 @@ def check_tag(tag: Tag) -> Tag:
 
 
 def event_path(pp: Path, digest: Hash) -> Path:
-    return pp / EVENTS / digest[:2] / f"{digest}.jsonl"
+    digits = hex_of(digest)
+    return pp / EVENTS / recipe_of(digest) / digits[:2] / f"{digits}.jsonl"
 
 
 def add_event(pp: Path, digests: Hash | Iterable[Hash], event: Event) -> int:

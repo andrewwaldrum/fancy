@@ -1,0 +1,141 @@
+//! Change: one encoded edit, stamped with a Lamport clock and the replica
+//! that wrote it, and named by its digest (computed once, when made).
+
+use std::fmt;
+use std::sync::Arc;
+
+use crate::recipe::{self, Digest};
+
+/// One edit, as written by one replica. Cheap to clone (shared).
+#[derive(Clone)]
+pub struct Change(Arc<Parts>);
+
+struct Parts {
+    clock: u64,
+    replica: Box<str>,
+    payload: Box<[u8]>,
+    covers: Box<[Digest]>,
+    digest: Digest,
+}
+
+impl Change {
+    /// A change. `covers` names the changes it replaces (a squash); they
+    /// are kept sorted and once each, so the digest doesn't depend on the
+    /// order they were given in.
+    pub fn new(clock: u64, replica: &str, payload: &[u8], mut covers: Vec<Digest>) -> Change {
+        covers.sort();
+        covers.dedup();
+        let digest = recipe::hash_change(clock, replica, &covers, payload);
+        Change(Arc::new(Parts {
+            clock,
+            replica: replica.into(),
+            payload: payload.into(),
+            covers: covers.into(),
+            digest,
+        }))
+    }
+
+    pub fn clock(&self) -> u64 {
+        self.0.clock
+    }
+
+    pub fn replica(&self) -> &str {
+        &self.0.replica
+    }
+
+    pub fn payload(&self) -> &[u8] {
+        &self.0.payload
+    }
+
+    pub fn covers(&self) -> &[Digest] {
+        &self.0.covers
+    }
+
+    pub fn digest(&self) -> Digest {
+        self.0.digest
+    }
+}
+
+impl PartialEq for Change {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.digest == other.0.digest
+    }
+}
+
+impl Eq for Change {}
+
+impl std::hash::Hash for Change {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.digest.hash(state);
+    }
+}
+
+impl fmt::Debug for Change {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Change(clock={}, replica={:?}, payload={} bytes, covers={}, {})",
+            self.clock(),
+            self.replica(),
+            self.payload().len(),
+            self.covers().len(),
+            self.digest()
+        )
+    }
+}
+
+/// The default order: by clock, then replica name. Ties beyond that are
+/// broken by digest wherever changes are sorted.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ClockOrder {
+    pub clock: u64,
+    pub replica: Box<str>,
+}
+
+impl ClockOrder {
+    pub fn of(change: &Change) -> ClockOrder {
+        ClockOrder {
+            clock: change.clock(),
+            replica: change.replica().into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recipe::{BLOB, hash_bytes};
+
+    #[test]
+    fn digest_is_the_change_recipe() {
+        let change = Change::new(3, "alice", b"x", vec![]);
+        assert_eq!(change.digest(), recipe::hash_change(3, "alice", &[], b"x"));
+    }
+
+    #[test]
+    fn covers_are_sorted_and_once_each() {
+        let a = hash_bytes(BLOB, b"a");
+        let b = hash_bytes(BLOB, b"b");
+        let one = Change::new(2, "squash", b"", vec![b, a, b]);
+        let two = Change::new(2, "squash", b"", vec![a, b]);
+        assert_eq!(one, two);
+        assert_eq!(one.covers().len(), 2);
+        assert!(one.covers()[0] < one.covers()[1]);
+    }
+
+    #[test]
+    fn every_field_moves_the_digest() {
+        let cover = hash_bytes(BLOB, b"");
+        let digests: std::collections::HashSet<Digest> = [
+            Change::new(1, "a", b"x", vec![]),
+            Change::new(2, "a", b"x", vec![]),
+            Change::new(1, "b", b"x", vec![]),
+            Change::new(1, "a", b"y", vec![]),
+            Change::new(1, "a", b"x", vec![cover]),
+        ]
+        .iter()
+        .map(Change::digest)
+        .collect();
+        assert_eq!(digests.len(), 5);
+    }
+}

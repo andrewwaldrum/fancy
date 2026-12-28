@@ -1,6 +1,6 @@
 # fancy_types 2: design
 
-Status: agreed in outline; phase 0 done (see `docs/baseline.md`).
+Status: agreed in outline; phases 0 and 1 done (see `docs/baseline.md`).
 
 fancy_types today is about 2,000 lines of standard-library Python: content
 hashes, changes, versioned logs, squashing, horizons, values, dependents and
@@ -111,7 +111,7 @@ JSON never contains a raw newline, so the split is unambiguous.
   `propagate`);
 - domains parsing and configuration.
 
-### Values
+### Values (phase 2)
 
 The state type is a JSON-like tree (null, bool, number, string, list, map)
 built from **persistent structures** (hash-array mapped tries for maps, RRB
@@ -124,6 +124,34 @@ mirror of its marks; with persistent values neither is needed.
 Each node can cache its canonical bytes, so hashing a state reuses the
 subtrees that didn't change. Under a Merkle recipe it would reuse their
 hashes.
+
+### The log (phase 1)
+
+`fancy_core::log::Log` is the engine under `Versioned`. Its rules are four
+functions, a trait in Rust and callables from Python:
+
+```
+key(change)            -> where it sorts (None from Python: clock, replica)
+undoes(change)         -> the digest it cancels, or None
+step(state, change)    -> the next state; may change the state it's given
+snapshot(state)        -> a copy later steps can't change (deepcopy)
+```
+
+- **The current state is cached.** A change that sorts after every other
+  one is applied on the next read, once. Anything else (a late arrival, an
+  undo, a retirement) sends the log back to the checkpoint before the first
+  change that differs, and it replays from there.
+- **Checkpoints are taken by cost:** once the steps since the last one
+  took as long as its copy did (and at least 64 changes went by). Copying
+  never costs more than stepping, for small states or large.
+- **Steps may edit in place.** The log owns the state it steps and copies
+  only checkpoints, and a start that is shared, before its first step.
+  `Value` now edits in place (`apply_edit_in_place`).
+- **The shared state.** `Versioned._current()` is the log's own state, not
+  a copy; anything kept from it must be copied, since later steps change
+  it. `.value` is still a fresh copy.
+- **Still Python, until phase 2:** squash and `required` orchestration, the
+  memo (`key`, `results`), and `Value`'s edits.
 
 ### The functions users pass
 
@@ -264,8 +292,8 @@ replay at least 10× faster than the baseline.
 | phase | what | done when |
 |-------|------|-----------|
 | 0 | Baseline benchmarks of the current Python. The recipe spec. `fj1` and `fb1` in `fancy_core`, with their golden corpus. `fancy_py` builds and hashes from Python. | Done: Rust and the binding reproduce the corpus; baseline numbers recorded. |
-| 1 | `Change`, persistent values and `Versioned` in the core; the Python modules switched to the binding. | All tests pass, with tests that pinned old hash bytes updated to the new recipes. |
-| 2 | Squash, horizon, `Value`, dependent and domains in the core; callbacks at all three levels. | Tests pass; benchmarks meet the targets. |
+| 1 | `Change` and the log under `Versioned` in the core; hashing, conflux and star_seed on the new recipes. | Done: all tests pass, with those that pinned old hash bytes updated. |
+| 2 | Persistent values; squash (with `drop_redundant` no longer quadratic), horizon, `Value`, dependent and domains in the core; callbacks at all three levels. | Tests pass; benchmarks meet the targets. |
 | 3 | `Store`/`Refs`: directory and memory stores, the hydration cache, `layered`, `placed`, `kept`; lazily loaded logs. | conflux and star_seed run on it, their stores made afresh. |
 | 4 | A Merkle recipe, and a binary encoding if still needed. | Their corpora; measured speedups. |
 | 5 | pedigree's quality instances (its own design). | See `pedigree/design.md`. |

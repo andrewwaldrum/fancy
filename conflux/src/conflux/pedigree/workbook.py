@@ -19,12 +19,11 @@ from __future__ import annotations
 
 import csv
 import io
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fancy_types.hashing import Hash
+from fancy_types.hashing import Hash, is_digest
 
 from . import store as st
 from .store import Tag
@@ -33,7 +32,6 @@ FIXED = ("name", "kind", "where", "pedigree", "note")
 STARTING_TAGS: tuple[Tag, ...] = ("Dev.Good", "Tested.Unit")
 TRUE = frozenset({"1", "true", "yes", "y", "x"})
 FALSE = frozenset({"0", "false", "no", "n"})
-HASH = re.compile(r"^[0-9a-f]{64}$")
 
 Cell = bool | None
 """A tag's value: set, cleared, or never set."""
@@ -122,7 +120,7 @@ def read(text: str) -> list[Row]:
     rows = []
     for number, record in enumerate(reader, 2):
         digest = (record.get("pedigree") or "").strip()
-        if not HASH.match(digest):
+        if not is_digest(digest):
             raise st.StoreError(f"line {number}: {digest!r} isn't a pedigree")
         get = lambda c: (record.get(c) or "").strip()  # noqa: E731
         rows.append(

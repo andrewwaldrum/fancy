@@ -15,6 +15,7 @@ from conflux.vcs.repo import (
     resolve,
     status,
 )
+from fancy_types.hashing import short_of
 
 # ===================================================================
 # Showing commits
@@ -43,7 +44,7 @@ def commit_lines(oid: Id, commit: Commit, names: list[str]) -> list[str]:
     if len(commit.parents) > 1:
         lines.append("Merge: " + " ".join(short(p) for p in commit.parents))
     lines += [
-        f"Instance: {commit.instance[:12]}",
+        f"Instance: {short_of(commit.instance)}",
         f"Author: {commit.author}",
         f"Date:   {format_time(commit.time)}",
         "",

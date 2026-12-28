@@ -81,12 +81,15 @@ The body is the bytes as given.
 
 ## Kinds in use
 
-| kind | recipe | body |
-|------|--------|------|
-| `value` | `fj1` | any value |
-| `state` | `fj1` | a log's state, a keyframe's state |
-| `blob` | `fb1` | file content |
-| `change` | `fb1` | see below |
+| kind | recipe | body | used by |
+|------|--------|------|---------|
+| `value` | `fj1` | any value (`json_hash`) | dependents, domains, star_seed states and recipes |
+| `blob` | `fb1` | file content (`content_hash`, conflux blobs) | conflux, pedigree |
+| `change` | `fb1` | see below | every log |
+| `instance` | `fb1` | a conflux instance: files to blob ids, as canonical JSON | conflux |
+| `commit` | `fb1` | a conflux commit, as canonical JSON | conflux |
+| `state` | `fb1` | a conflux journal state, as canonical JSON | conflux |
+| `undo-target` | `fb1` | the text of an undo target that isn't a digest | the log (cancels nothing) |
 
 New kinds need no change to a recipe; listing them here keeps them known.
 
@@ -100,6 +103,13 @@ body = canonical JSON of [clock, replica, covers]  ‖  "\n"  ‖  payload
   of the changes it replaces, sorted, `[]` for an ordinary change.
 - Canonical JSON holds no raw newline, so the first newline ends the
   header.
+
+## Where digests are kept
+
+- conflux objects: `objects/<recipe>/<2 hex>/<62 hex>`.
+- pedigree events: `.pp/events/<recipe>/<2 hex>/<64 hex>.jsonl`.
+- Shown to people (and typed back as prefixes): hex digits only, via
+  `short_of`. A prefix may carry its recipe (`fb1:9f2c`).
 
 ## No older recipes
 

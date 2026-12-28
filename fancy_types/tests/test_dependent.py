@@ -167,3 +167,25 @@ class PropagateTests(unittest.TestCase):
             {"x": Drift("1", None), "y": Drift("2", "3"), "z": Drift(None, "4")},
         )
         self.assertEqual(node.digest, Spec("c", {"y": "3", "z": "4"}).digest)
+
+
+class SharedStateTests(unittest.TestCase):
+    """The log steps its state in place: what a Dependent hands out must
+    not change when it's edited later."""
+
+    def test_a_spec_kept_doesnt_change_with_later_edits(self):
+        node = Dependent(replica="a")
+        node.set_content("fj1:" + "1" * 64)
+        node.depend("x", "fj1:" + "2" * 64)
+        spec = node.spec()
+        digest = spec.digest
+        node.depend("y", "fj1:" + "3" * 64)
+        node.digest  # a read: steps the state
+        self.assertEqual(spec.depends, {"x": "fj1:" + "2" * 64})
+        self.assertEqual(spec.digest, digest)
+
+    def test_depends_is_a_copy(self):
+        node = Dependent(replica="a")
+        node.depend("x", "fj1:" + "2" * 64)
+        node.depends["z"] = "changed"
+        self.assertEqual(set(node.depends), {"x"})
