@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=69"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.17,<2"]
+build-backend = "maturin"
 
 [project]
 name = "fancy-types"
@@ -10,8 +10,11 @@ requires-python = ">=3.10"
 dependencies = []
 dynamic = ["version"]
 
-[tool.setuptools.dynamic]
-version = { attr = "fancy_types.__version__" }
+[tool.maturin]
+manifest-path = "crates/fancy_py/Cargo.toml"
+module-name = "fancy_types._core"
+python-source = "src"
+exclude = ["**/__pycache__/**", "**/*.pyc", "src/fancy_types/_core.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

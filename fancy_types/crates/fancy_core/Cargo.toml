@@ -1,0 +1,8 @@
+[package]
+name = "fancy_core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+blake3 = "1.8.9"
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

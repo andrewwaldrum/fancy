@@ -4,8 +4,12 @@ Conflict-free data types: values that replicas edit apart and merge. A
 versioned value is an initial state plus a log of changes, each stamped
 with a Lamport clock and its replica's name and named by its hash.
 Replicas holding the same changes hold the same value, whatever order the
-changes arrived in. Standalone: no dependencies outside the standard
-library. conflux (cit, pedigree) and star_seed are built on it.
+changes arrived in. conflux (cit, pedigree) and star_seed are built on it.
+
+It is moving to a Rust core, which becomes the reference, with Python as a
+binding over it (`docs/design.md`). So far the core does the recipes that
+hashes are taken under (`docs/recipes.md`); the rest is still Python with
+no dependencies outside the standard library.
 
 ```
 fancy_types/
@@ -18,6 +22,12 @@ fancy_types/
   src/fancy_types/dependent.py    Dependent: a Value pinning what a thing depends on
   src/fancy_types/domains.py      Domain, Domains: named parts and their versions
   src/fancy_types/lists.py        as_list: one value or many, as a list
+  crates/fancy_core/              the Rust core: recipes, the corpus checker
+  crates/fancy_py/                its Python binding, fancy_types._core
+  corpus/                         golden cases pinning every recipe, byte for byte
+  bench/                          benchmarks; docs/baseline.md has the numbers
+  docs/                           design, recipes, baseline
+  scripts/build_core              builds the binding into src/fancy_types/
   examples/                       runnable examples
   tests/                          unittest suite (pytest runs it too)
 ```
@@ -28,8 +38,22 @@ Run from this directory:
 PYTHONPATH=src python3.12 examples/value_example.py
 PYTHONPATH=src python3.12 -m unittest discover -s tests
 pytest                     # pyproject puts src on the path
-pip install -e .           # or install it instead of setting PYTHONPATH
+pip install -e .           # or install it (builds the core with maturin)
 ```
+
+Building the core needs cargo. `scripts/build_core` builds the binding
+once per interpreter named (PyO3's abi3 builds crashed between 3.12 and
+3.15, so each gets its own):
+
+```sh
+scripts/build_core python3.12 python3.15
+cargo test                                    # the core, and the corpus
+cargo run --release -p fancy_core --bin fill_corpus -- corpus/recipes.jsonl
+```
+
+`fill_corpus` writes in what new corpus cases make, and refuses to
+change a case that already says what it makes. The binding's tests skip
+when it isn't built.
 
 ```python
 >>> from fancy_types import Value

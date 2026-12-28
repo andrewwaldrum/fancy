@@ -1,0 +1,11 @@
+[workspace]
+members = ["crates/fancy_core", "crates/fancy_py"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

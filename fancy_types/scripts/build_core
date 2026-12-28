@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# build_core - build the Rust core's Python binding for each interpreter given.
+#
+#   build_core [python]...
+#
+# Each interpreter gets its own build, named with its own extension suffix
+# (PyO3's abi3 builds crashed across 3.12 and 3.15). With no interpreter
+# given, builds for `python3`.
+
+function build_core_for()
+{
+    local _root="$1"
+    local _python="$2"
+    local _suffix
+    local _tag
+    _suffix="$("$_python" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')" || {
+        echo "build_core: can't run $_python" >&2
+        return 1
+    }
+    _tag="$("$_python" -c 'import sys; print(sys.implementation.cache_tag)')" || return 1
+    local _name="libfancy_py.so"
+    [[ "$(uname)" == "Darwin" ]] && _name="libfancy_py.dylib"
+    PYO3_PYTHON="$_python" cargo build --release --manifest-path "$_root/Cargo.toml" \
+        -p fancy_py --target-dir "$_root/target/$_tag" &&
+        cp -- "$_root/target/$_tag/release/$_name" "$_root/src/fancy_types/_core$_suffix" &&
+        echo "built: $_root/src/fancy_types/_core$_suffix"
+}
+
+function build_core()
+{
+    local _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || return 1
+    local _python
+    if ! command -v cargo >/dev/null; then
+        echo "build_core: no cargo" >&2
+        return 1
+    fi
+    [[ $# -eq 0 ]] && set -- python3
+    for _python in "$@"; do
+        build_core_for "$_root" "$_python" || return 1
+    done
+}
+
+build_core "$@" || exit 1

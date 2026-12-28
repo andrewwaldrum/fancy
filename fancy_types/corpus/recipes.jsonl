@@ -1,0 +1,92 @@
+{"canonical":"null","digest":"fj1:1d3f4ce7d1f25ecbd170e77e5c11c8b3fb568056f06cec0e066c727a1936a967","json":"null","kind":"value","name":"null"}
+{"canonical":"true","digest":"fj1:8361a68cc73ad632121a6e51cd8f67491f4a65a4a7e95fe1618f9ab2a67216d3","json":"true","kind":"value","name":"true"}
+{"canonical":"false","digest":"fj1:c07608dd2c1d534ed5d3cf6a61f81cc374b76b31acb080104438156a40959ac7","json":"false","kind":"value","name":"false"}
+{"canonical":"0","digest":"fj1:30279050d391b15ae4d4b06c54706cf6a58d734b9bf089f00ee3a1790629b918","json":"0","kind":"value","name":"zero"}
+{"canonical":"-0.0","digest":"fj1:902766fdd48640ed19e60c828cab4df389fb92a5f98ba98909539bc33e4969d1","json":"-0","kind":"value","name":"negative zero integer"}
+{"canonical":"-0.0","digest":"fj1:902766fdd48640ed19e60c828cab4df389fb92a5f98ba98909539bc33e4969d1","json":"-0.0","kind":"value","name":"negative zero float"}
+{"canonical":"1","digest":"fj1:49df987bea295f02034012d256d4996a2975ca804ac256b8d4cc2d0a5f2c719e","json":"1","kind":"value","name":"one"}
+{"canonical":"1.0","digest":"fj1:3fcb394ff900c700fd3d59977d90aa237a14d1093f878c8cfdd0f225899dcd8b","json":"1.0","kind":"value","name":"one float"}
+{"canonical":"-1","digest":"fj1:8076afd20f56e4192e4a5c49e5cafd8f6d159095701543c7888c96e54507bd6d","json":"-1","kind":"value","name":"minus one"}
+{"canonical":"9223372036854775807","digest":"fj1:d6b5b9980e70561dc94deaf748f3fe475fc2d1abab2a22e11ad9894fa2ba74bc","json":"9223372036854775807","kind":"value","name":"i64 max"}
+{"canonical":"-9223372036854775808","digest":"fj1:4aca50d008579b3218e2553ea3c30368a11574c9b3411d8f11566dcb150c6b63","json":"-9223372036854775808","kind":"value","name":"i64 min"}
+{"canonical":"18446744073709551615","digest":"fj1:680efa15b747aa24693f7e869a230106e4085b2e2c495862908c54da94505145","json":"18446744073709551615","kind":"value","name":"u64 max"}
+{"canonical":"1.8446744073709552e+19","digest":"fj1:0969e7272f8945eca7789129c1195685041571e39fb5e93ffbfeb6e5fc41158c","json":"18446744073709551616","kind":"value","name":"past u64 max becomes a float"}
+{"canonical":"-9.223372036854776e+18","digest":"fj1:40b44ec486c6db025c530e151a42b5847f48993bb9dd7b5e8281bae31efa6160","json":"-9223372036854775809","kind":"value","name":"below i64 min becomes a float"}
+{"canonical":"1.5","digest":"fj1:91cc60b7ab661b12aefde0bf8e0445df2ce40decbca5b3c6c33073c769a15966","json":"1.5","kind":"value","name":"one and a half"}
+{"canonical":"0.1","digest":"fj1:f58304a31ecbf448fbf103582e57e550eb977ce39f982f9488185758a4459a95","json":"0.1","kind":"value","name":"a tenth"}
+{"canonical":"1e+16","digest":"fj1:984372dfca13a961ea475d3d8e3efcca470a8caca2ebd43f0f24404dc7ebc471","json":"1e16","kind":"value","name":"1e16"}
+{"canonical":"0.00001","digest":"fj1:7f718174ff7242b386974865ab7218981ae5728811102f40725a7a17d807b74e","json":"1e-5","kind":"value","name":"1e-5"}
+{"canonical":"100.0","digest":"fj1:5c4462406c5824dd39eb5b961ff8612b1aa275a21dbf9157ef855f94e0d01548","json":"1.0e2","kind":"value","name":"exponent written out"}
+{"canonical":"2000.0","digest":"fj1:4549e49df10f0ac58b39dfb116ed754e169b30ed7c02c067e06602aa52b8f377","json":"2E3","kind":"value","name":"upper E"}
+{"canonical":"300.0","digest":"fj1:914395a728942cd7ee7280acddce23c3c027ece1a35b3e07a421792e774254ca","json":"3e+2","kind":"value","name":"plus exponent"}
+{"canonical":"1.7976931348623157e+308","digest":"fj1:ba764baf3792488a82d69422185360e05c7671fce830808056b6cfce1401064a","json":"1.7976931348623157e308","kind":"value","name":"largest double"}
+{"canonical":"2.2250738585072014e-308","digest":"fj1:d48d3035e51a66f7b9dd6c0f42b0b5b7a4d10c7e92a7423c474e1d946a31393f","json":"2.2250738585072014e-308","kind":"value","name":"smallest normal"}
+{"canonical":"5e-324","digest":"fj1:5a6df6e3005fce35ba921b4abd83e55dfb4f5c089bcf16e9eb4430b8980af904","json":"5e-324","kind":"value","name":"smallest subnormal"}
+{"canonical":"0.0","digest":"fj1:2afa90d1c0e4f761e2467ad35876369de7ddc367b412beb4569f88819a098d52","json":"1e-400","kind":"value","name":"underflows to zero"}
+{"canonical":"0.3","digest":"fj1:f0dc63c774544ecb42fb57b86392420860276dd40d9c4a015be0760aba832de6","json":"0.30000000000000000000000001","kind":"value","name":"long mantissa rounds"}
+{"json":"1e400","kind":"value","name":"overflow refused","refused":true}
+{"json":"NaN","kind":"value","name":"NaN refused","refused":true}
+{"json":"Infinity","kind":"value","name":"Infinity refused","refused":true}
+{"json":"01","kind":"value","name":"leading zero refused","refused":true}
+{"json":"+1","kind":"value","name":"leading plus refused","refused":true}
+{"json":".5","kind":"value","name":"bare dot refused","refused":true}
+{"canonical":"\"\"","digest":"fj1:714955615cfed405ea189a097ae1cae4f61fc551b74296b33984aeb008f620a3","json":"\"\"","kind":"value","name":"empty string"}
+{"canonical":"\"a\"","digest":"fj1:6e85215e2eac6bb944fb4c9e2569fda0cfc2ad5ab0dc07e42972c314404e84fc","json":"\"a\"","kind":"value","name":"ascii"}
+{"canonical":"\"é\"","digest":"fj1:c6edd9f6d59668228dd6e33e5af4864ed3cb093e14d22a31d450a69a6c9d1dc7","json":"\"é\"","kind":"value","name":"non-ascii as itself"}
+{"canonical":"\"é\"","digest":"fj1:c6edd9f6d59668228dd6e33e5af4864ed3cb093e14d22a31d450a69a6c9d1dc7","json":"\"\\u00e9\"","kind":"value","name":"escaped non-ascii written raw"}
+{"canonical":"\"😀\"","digest":"fj1:3bf86efc855b24fecc7db02ae471e7c3c8834e888c19a4d991e435a15b8268ea","json":"\"😀\"","kind":"value","name":"astral"}
+{"canonical":"\"😀\"","digest":"fj1:3bf86efc855b24fecc7db02ae471e7c3c8834e888c19a4d991e435a15b8268ea","json":"\"\\ud83d\\ude00\"","kind":"value","name":"surrogate pair written raw"}
+{"json":"\"\\ud800\"","kind":"value","name":"lone surrogate refused","refused":true}
+{"canonical":"\"\\u0001\\u001f\"","digest":"fj1:33bfa2edb88456777799cee4fc11277c7f4341139212677b9e9237da4cf63497","json":"\"\\u0001\\u001f\"","kind":"value","name":"control characters escaped"}
+{"canonical":"\"\\t\\n\\r\"","digest":"fj1:6f9210b0f4425f71b12ee3b98bc2daea122d6631369e2e11037fcdd2e3eb921d","json":"\"\\t\\n\\r\"","kind":"value","name":"tab newline return"}
+{"canonical":"\"\\\"\\\\\"","digest":"fj1:cf1fef42cea78e36be33869b2638354726cca3c2572ccdc8b9dc2f5119092483","json":"\"\\\"\\\\\"","kind":"value","name":"quote and backslash"}
+{"canonical":"\"/\"","digest":"fj1:7d4c93d8fe335cfccecdfd04ae54de67ae1f35b2d0bbb6d9b656756a22913e2f","json":"\"\\/\"","kind":"value","name":"slash unescaped"}
+{"canonical":"\"\"","digest":"fj1:050cbfb680fc0c0ef7082cdae98788598ff2ab7c35e4f1295dd2076b21592e57","json":"\"\\u007f\"","kind":"value","name":"delete unescaped"}
+{"canonical":"\" \"","digest":"fj1:6b5a6a37b2bd770ea025f175ed81d31b81d96ec826948b64d8ac026785a73788","json":"\"\\u2028\"","kind":"value","name":"line separator raw"}
+{"json":"\"\u0001\"","kind":"value","name":"raw control refused","refused":true}
+{"canonical":"\"\\b\\f\"","digest":"fj1:bc8824145259dce1ea9e7729261a62e1b90411196f88542c289b41355ad4c643","json":"\"\\b\\f\"","kind":"value","name":"backspace and form feed"}
+{"canonical":"[]","digest":"fj1:cc0538bce9ecebd22c806c362e66097b9e60b4b45f766e475776abb06f13ab0a","json":"[]","kind":"value","name":"empty list"}
+{"canonical":"{}","digest":"fj1:59674ede90be1e83bb94283dc669a0c4a2f5df495bca3d68d511423d945ab6d4","json":"{}","kind":"value","name":"empty map"}
+{"canonical":"[1,[2,[3,[]]]]","digest":"fj1:97398e81fc1688bb8fa35b5a68fcd70a9eba155f11dda2b216873c9463656483","json":"[1,[2,[3,[]]]]","kind":"value","name":"nested lists"}
+{"canonical":"{\"a\":null,\"b\":[1,2]}","digest":"fj1:6c7051e88c158413b3406c551ed07a3854d51c1463f41dadbbdd26dfe1953078","json":" { \"b\" : [ 1 , 2 ] ,\n\t\"a\" : null } ","kind":"value","name":"whitespace dropped"}
+{"canonical":"{\"a\":2,\"b\":1,\"c\":3}","digest":"fj1:57bb114bfb75500d771a3b42514774b22c4e47267757faa32bff3da635a1a793","json":"{\"b\":1,\"a\":2,\"c\":3}","kind":"value","name":"keys sorted"}
+{"canonical":"{\"\":5,\"Z\":2,\"e\":4,\"z\":1,\"é\":3}","digest":"fj1:2ea3084ccde5c2f4563969c00b21c98885f8f057c96ddfdb4ebe8acbe433061b","json":"{\"z\":1,\"Z\":2,\"é\":3,\"e\":4,\"\":5}","kind":"value","name":"keys sorted by bytes"}
+{"canonical":"[{\"a\":2,\"b\":1},{\"c\":4,\"d\":3}]","digest":"fj1:ac2aa000063195541cd194a3e0f52c290dd2cdfdd7cf4d50a46a263104f69da9","json":"[{\"b\":1,\"a\":2},{\"d\":3,\"c\":4}]","kind":"value","name":"keys sorted inside lists"}
+{"canonical":"{\"a\":2}","digest":"fj1:05cff7a39e8f61821e8cf7eaf61dd650cc8e4714cbc52cac998955b540303f51","json":"{\"a\":1,\"a\":2}","kind":"value","name":"duplicate key keeps the last"}
+{"canonical":"{\"a\":1}","digest":"fj1:80035efc7d67541519f683d4464200e0ea04b63b8bd1dfcb90b5c7544f0f193a","json":"{\"\\u0061\":1}","kind":"value","name":"escaped key"}
+{"canonical":"[3,1,2]","digest":"fj1:defe7b3978b5a391a8a6ca92db7b8078e5de48d964186e90fd6f85ce2b20b255","json":"[3,1,2]","kind":"value","name":"list order kept"}
+{"canonical":"{\"ok\":true,\"state\":{\"bots\":[{\"at\":[1.5,-2,0.25],\"id\":\"b1\"}],\"tick\":12}}","digest":"fj1:604408d6afb247ba10a263981b00db508287906b557418615d0503a8ce6eb1eb","json":"{\"state\":{\"tick\":12,\"bots\":[{\"at\":[1.5,-2,0.25],\"id\":\"b1\"}]},\"ok\":true}","kind":"value","name":"mixed"}
+{"canonical":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]","digest":"fj1:66e830db59183ece35a0c85cee60e142df430ff8e21b724baede550169832428","json":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]","kind":"value","name":"depth 127"}
+{"json":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]","kind":"value","name":"depth 128 refused","refused":true}
+{"json":"[1,]","kind":"value","name":"trailing comma refused","refused":true}
+{"json":"{'a':1}","kind":"value","name":"single quotes refused","refused":true}
+{"json":"1 2","kind":"value","name":"two values refused","refused":true}
+{"json":"","kind":"value","name":"empty text refused","refused":true}
+{"json":"[1] // x","kind":"value","name":"comment refused","refused":true}
+{"json":"{1:2}","kind":"value","name":"number key refused","refused":true}
+{"canonical":"{\"a\":1}","digest":"fj1:ac72553a744b951d03833cfe7fe4febcf1d55db655d83d54df86bf104a88177d","json":"{\"a\":1}","kind":"state","name":"same value as a state"}
+{"canonical":"{\"a\":1}","digest":"fj1:80035efc7d67541519f683d4464200e0ea04b63b8bd1dfcb90b5c7544f0f193a","json":"{\"a\":1}","kind":"value","name":"same value as a value"}
+{"canonical":"1","digest":"fj1:73905a107fcce2d7209a448be5b35e3a1ed342427db6b91e0e4328918977aedd","json":"1","kind":"a kind","name":"kind with spaces"}
+{"body_hex":"","digest":"fb1:74ac776cc762ce3ac5e41f33f730d085adda3c43dd8057d5fc1422607f5218ca","hex":"","kind":"blob","name":"empty blob"}
+{"body_hex":"68656c6c6f","digest":"fb1:f5d80dae062a24a3c1e7cbdc2a81800b5027425bdcd5e0d3e04b0855afcb546b","hex":"68656c6c6f","kind":"blob","name":"hello"}
+{"body_hex":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff","digest":"fb1:0bfca7b47b8808ed6cdc325512ada05afe9f33681fc82406b19b0e9bbc03c030","hex":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff","kind":"blob","name":"all byte values"}
+{"body_hex":"7b2261223a317d","digest":"fb1:567db04c79ed8d0c433063d1edc2e4ec8624213e8792231d8b1b948e94586b82","hex":"7b2261223a317d","kind":"value","name":"json bytes as bytes"}
+{"body_hex":"00","digest":"fb1:28cbdf76c843364c018f010ebc80da71fe98b804abe2a15bcf761152c7471ea3","hex":"00","kind":"blob","name":"nul byte"}
+{"body_hex":"5b312c22616c696365222c5b5d5d0a6869","change":{"clock":1,"covers":[],"payload_hex":"6869","replica":"alice"},"digest":"fb1:55ad5adc099d8b391fd5cbb670cdbd0471beda654d66e813bf6cbf80362f4f3d","name":"first change"}
+{"body_hex":"5b302c22616c696365222c5b5d5d0a6869","change":{"clock":0,"covers":[],"payload_hex":"6869","replica":"alice"},"digest":"fb1:ae452b64ae5cf80836f0ea722f3f24955c3e2467c1b630708768aaf5e1416b7e","name":"clock zero"}
+{"body_hex":"5b31383434363734343037333730393535313631352c22616c696365222c5b5d5d0a6869","change":{"clock":18446744073709551615,"covers":[],"payload_hex":"6869","replica":"alice"},"digest":"fb1:16026056f10c7575c4847190d2323745fef8839a693c95e9fb6935f71220bb16","name":"u64 max clock"}
+{"body_hex":"5b312c22616c696365222c5b5d5d0a","change":{"clock":1,"covers":[],"payload_hex":"","replica":"alice"},"digest":"fb1:cc160c3f35e00e80d8cf59db2f386628da531b2c76c7d84b7bd3fa60f6dc11d0","name":"empty payload"}
+{"body_hex":"5b312c227a6fc3ab222c5b5d5d0a6869","change":{"clock":1,"covers":[],"payload_hex":"6869","replica":"zoë"},"digest":"fb1:377c78efbf45322c26ea7bebb68f3117a5f047ec042f9df7bbd8ee9c819b4ab0","name":"non-ascii replica"}
+{"body_hex":"5b312c22615c6e62222c5b5d5d0a6869","change":{"clock":1,"covers":[],"payload_hex":"6869","replica":"a\nb"},"digest":"fb1:6df37bd6ef50dea82ae92f48c9268cb1536aa9febf0776d444362250d0ffb136","name":"newline in replica"}
+{"body_hex":"5b312c22616c696365222c5b5d5d0a0a0a7b7d0a","change":{"clock":1,"covers":[],"payload_hex":"0a0a7b7d0a","replica":"alice"},"digest":"fb1:28a8fa15fcdfe6bdf3a21020195e3ae6b99ef499aefa1c7368b21fc3d8789493","name":"payload with newlines"}
+{"body_hex":"5b322c22737175617368222c5b226662313a30303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030225d5d0a6869","change":{"clock":2,"covers":["fb1:0000000000000000000000000000000000000000000000000000000000000000"],"payload_hex":"6869","replica":"squash"},"digest":"fb1:a931a23db60ba38cf93d018c2c5e7cdc7d4e580034774b4cfb0c8915eb9e3165","name":"one cover"}
+{"body_hex":"5b322c22737175617368222c5b226662313a30303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030222c22666a313a31313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131225d5d0a6869","change":{"clock":2,"covers":["fb1:0000000000000000000000000000000000000000000000000000000000000000","fj1:1111111111111111111111111111111111111111111111111111111111111111"],"payload_hex":"6869","replica":"squash"},"digest":"fb1:0ed48ce2edfebb71544ba7174b655ecb0f66310ffbb65305e65195019bc5552d","name":"two covers"}
+{"change":{"clock":2,"covers":["sha256:0000000000000000000000000000000000000000000000000000000000000000"],"payload_hex":"6869","replica":"squash"},"name":"bad cover refused","refused":true}
+{"canonical":"1000000000000000.0","digest":"fj1:d6f315824085e15719069cf0097645a668c7567911dc0ca6818660c7d5dd00b9","json":"1e15","kind":"value","name":"1e15 written plain"}
+{"canonical":"1e-6","digest":"fj1:08c25f3fbc69f1a03e565ca7d0206f8dfd84a1ac1d1ee5b04dca99f1016cf5d2","json":"1e-6","kind":"value","name":"1e-6 written with an exponent"}
+{"canonical":"1e-7","digest":"fj1:1dd7889970aad5215723389a7fa8278e28383bea11987513e6b4dea36c953490","json":"1e-7","kind":"value","name":"1e-7"}
+{"canonical":"1e+21","digest":"fj1:82e24cbd830de6cb52a2968a0926f2367fa3f7bf74f737eea529ecc3952c6583","json":"1e21","kind":"value","name":"1e21"}
+{"canonical":"1.5e+300","digest":"fj1:50ab9bb0034ef3adeb36402c1737760c96341755e8eb962231e55d9a42667b07","json":"1.5e300","kind":"value","name":"1.5e300"}
+{"canonical":"1.2345678901234568e+20","digest":"fj1:06d618477720dbca137f097e9338fd9d0be6f725023cf89906aa0d70a2669df5","json":"123456789012345680000","kind":"value","name":"big float"}
+{"canonical":"9999999999999998.0","digest":"fj1:6de815ef5f32894b62f1406693496c15cfca667fa89f48351adfbba278dc2250","json":"9999999999999998.0","kind":"value","name":"just below 1e16"}
+{"canonical":"-2.5e-9","digest":"fj1:67beea9f00615d30a85ca38baa6b802e903f5eb92f7136d71146ca7a5671ec49","json":"-2.5e-9","kind":"value","name":"negative float exponent"}
