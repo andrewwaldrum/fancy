@@ -569,8 +569,6 @@ class PytestPluginTests(Fixture):
                 "-m",
                 "pytest",
                 "-q",
-                "-p",
-                "conflux.pedigree.pytest_plugin",
                 "--pedigree",
                 "-p",
                 "no:cacheprovider",

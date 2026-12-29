@@ -1,0 +1,116 @@
+# Plan: one Python, then a thinner fancy_types
+
+
+| file | change |
+|---|---|
+| `fancy_types/scripts/build_core` | no arguments: build for `.venv/bin/python` (or `maturin develop`); drop the per-Python target dirs |
+| `fancy_types/src/fancy_types/_core.cpython-312-darwin.so` | delete it; the build hook checks every `_core*.so`, so a stale one blocks tests |
+| `.claude/hooks/check_native_built` | the build command it prints loses its Python argument |
+| `.claude/hooks/format_file` | drop the `python3.12 -m black` fallback |
+| `.claude/skills/*` | `build_core` without arguments; `python3.12` becomes `.venv/bin/python` |
+| `CLAUDE.md` | "Scripts run on python3.12, pytest may run on another" becomes "one venv, `.venv`, Python 3.15" |
+| `conflux/scripts/ez_pytest_python` | delete it |
+| `star_seed/scripts/star_seed` | your edit; I'd leave it for you. With the editable install, the PYTHONPATH export goes, and `python3.12` becomes the venv's python (or just `.venv/bin/star_seed`) |
+| `star_seed/tests/conftest.py` | the `sys.path` change goes (its TODO asks for this) |
+| `init.sh`, `conflux/init.sh`, the READMEs | `PYTHONPATH=... python3.12` becomes `source .venv/bin/activate` |
+
+### Claude Code's PATH
+
+VS Code started from the Dock doesn't have `/opt/homebrew/bin` on PATH, so
+in Claude's shell `pytest`, `cargo` and `python3.*` aren't found by name.
+Either start VS Code from a terminal (`code .`), or add this to
+`.claude/settings.json`:
+
+```json
+"env": {
+  "PATH": "/Users/andrew/Dev/fancy/.venv/bin:/opt/homebrew/bin:/Users/andrew/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+}
+```
+
+With `.venv/bin` first, `python` and `pytest` are the venv's everywhere.
+
+## Part 2: a thinner fancy_types
+
+Following the move-to-rust skill: measure first, write each move in the core
+with tests, bind it thinly, delete the Python, then run fancy_types, conflux
+and star_seed and update `docs/design.md`, `docs/baseline.md` and `README.md`.
+
+The Python is about 2,100 lines. Conflux and star_seed use a small part of
+what fancy_types exports:
+
+- **dependent:** `Dependent` (`become`, `spec`), `Spec`, `Drift`, `plan`.
+- **domains:** `Domain`, `Domains`, `KindRule`, `register_kind`,
+  `KIND_RULES`, `show_value`, `parse`, `dump`, `configure`, `by_name`,
+  `described`, `equation_text`, `configuration_id`, `parse_value`; and
+  `add`, `assign` and `remove` for conflux's domain files.
+- **everything else:** `change`, `hashing`, `versioned`, `squash.Keyframe`,
+  `horizon`, `store`, `lists.as_list`.
+
+### 1. Value's checks move into the core
+
+`__setitem__`, `append`, `add`, `+=`, `set_in` and `delete_in` each check
+the edit in Python (the kind, a list index's range, a negative index made
+positive, a set member being a scalar), then encode it and write. The core's
+`apply_edit` already knows these rules, so they live in two places.
+
+- Core: `ValueLog::write_edit(replica, edit)`. It makes a negative list index
+  positive (recorded as the position it means now), applies the edit to the
+  current state, and writes the change only if that worked, under the same
+  error types as today (IndexError, TypeError, ValueError).
+- Python: each method becomes `self.log.write_edit(self._replica, [...])`.
+  `encode_edit` stays only as the `encode` that `Versioned` needs.
+- `Value.__init__`'s `encode` and `decode` stay, for `Versioned` and squash's
+  `Run`.
+- Tests: every bad edit raises and writes nothing (no change in the log).
+
+### 2. at_rest's logic moves into the core
+
+`save` loops (read the ref, take it, check whether anything is new, save,
+swap, repeat). `take` decides whether to rebase onto the head's keyframe or
+to check that both logs started from the same state. `changes_at_rest`
+looks for a missing change by hand. All of it is plain logic over the store,
+the refs and the log, which are all core objects already.
+
+- Core: `Log::save_at(store, refs, name, state_json)` and
+  `Log::take_at(store, head)`, which returns the head's keyframe to rebase
+  onto (if any), and a `changes_at_rest(store, head)` that errors on a
+  missing change. Both log types (`Log`, `ValueLog`) get them through the
+  existing macro.
+- Python stays: `StateCodec` (the extension point), and functions of a line
+  or two each that call `codec.to_json` or `codec.of_json` and the core.
+- About 240 lines become about 100.
+
+### 3. dependent.py keeps what's used
+
+- Delete (used only inside the module, or not at all): `uses`, `cyclic`,
+  `hashes`, `as_tuples` (the core reads `.content` and `.depends` by
+  attribute instead), `depend_all` (folded into `become`).
+- Decide: `stale`, `propagate`, `Dependent.stale` and `Dependent.update`,
+  `drift`, `source_hash`. Only tests use them. They're what makes Dependent
+  "reactive", and the design doc keeps them in Python on purpose. My
+  suggestion: delete them now, and bring `propagate` back in the core when
+  pedigree needs it. `pin_changes` stays inside `become`.
+- `Node` stays, as the protocol `plan` takes.
+
+### 4. domains.py stops converting tuples
+
+- The core reads `Domain` fields by attribute and takes `KIND_RULES` as it
+  is, so `as_tuple` and `rules_table` go, along with the
+  `Domain(*fields)` rebuilds where possible.
+- `configure(domains, value_of=None)` replaces the `declared_value`
+  sentinel.
+- Delete: `lookup` and `as_dict` (tests only; conflux has its own `lookup`),
+  and `rule_of`, folded into `equation_text`, its only caller.
+- `Domains` (the Value) loses the copied `held` dicts: `declare` and `remove`
+  ask the log (`self.log.has`, `self.log.item`) instead.
+
+### Not now
+
+- `Memo`, `squash.Run` and `combine_with`, and the kind registry: these are
+  Python on purpose, since users pass them in.
+- `Versioned.trace` replays in Python through the user's `apply`; it stays.
+
+### Order
+
+1, 2, 3, 4. Steps 1 and 2 are core work with measurements; 3 and 4 are mostly
+deletions and can go together. Each ends with all three suites passing.

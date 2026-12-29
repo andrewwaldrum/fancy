@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# setup_python - make one Python for the whole checkout: a 3.15 venv at the root.
+#
+#   scripts/setup_python
+#   source .venv/bin/activate && pytest -q
+#
+# Installs uv and black with Homebrew, makes .venv on python3.15 (kept if it
+# is there), and installs pytest and maturin into it, then the four projects
+# editable: fancy, fancy_types (which builds the Rust core for this Python),
+# conflux and star_seed. Run it again whenever; each step is safe to repeat.
+# It changes no file in the checkout but .venv and fancy_types' built core.
+
+# why="Today scripts run on 3.12 and Homebrew's `pytest` runs on 3.15, so each Rust
+# change is built twice. `ez_pytest_python` says which Python pytest runs on,
+# and the star_seed launcher and `init.sh` files set PYTHONPATH by hand.
+
+# ### `scripts/setup_python` (run it yourself)
+
+# - `brew install uv black`. Black on PATH fixes the `format_file` hook, which
+#   finds no black today and errors on every Python edit.
+# - Makes `.venv` at the root on python3.15 (`.gitignore` already has `.venv/`).
+# - Installs pytest and maturin into it, then the four projects editable in one
+#   resolve, so conflux and star_seed find `fancy-types` here, not on PyPI.
+#   Installing fancy_types editable builds the core for 3.15 into
+#   `src/fancy_types/`.
+
+# ### Repo edits after it (I can do these once the venv exists)
+# "
+
+# VS Code started from the Dock may not have these on PATH.
+PATH="/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
+
+SETUP_PYTHON_VERSION="3.15"
+
+function setup_python_brew_install()
+{
+    local _formula="$1"
+    if brew list --formula -- "$_formula" >/dev/null 2>&1; then
+        echo "have: $_formula"
+        return 0
+    fi
+    brew install -- "$_formula" && echo "installed: $_formula"
+}
+function setup_python_venv()
+{
+    local _root="$1"
+    if [[ -x "$_root/.venv/bin/python" ]]; then
+        echo "have: $_root/.venv ($("$_root/.venv/bin/python" --version))"
+        return 0
+    fi
+    uv venv --python "$SETUP_PYTHON_VERSION" -- "$_root/.venv" && echo "made: $_root/.venv"
+}
+
+function python_venv_install()
+{
+    local _root="$1"
+    shift
+    if [[ -x "$_root/.venv/bin/python" ]]; then
+        uv pip install --python "$_root/.venv/bin/python" "$@"
+    else
+        echo "python_venv_install: no venv at $_root/.venv" >&2
+        return 1
+    fi
+}
+
+function setup_python()
+{
+    local _root
+    _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || return 1
+    if ! command -v brew >/dev/null; then
+        echo "setup_python: no brew (see https://brew.sh)" >&2
+        return 1
+    fi
+    if ! command -v cargo >/dev/null; then
+        echo "setup_python: no cargo, which fancy_types needs to build its core" >&2
+        return 1
+    fi
+    ez setup_python_brew_install uv black || return 1
+    setup_python_venv "$_root" || return 1
+    # One resolve, so conflux and star_seed find fancy-types here, not on PyPI.
+    uv pip install --python "$_root/.venv/bin/python" pytest maturin \
+        -e "$_root" \
+        -e "$_root/fancy_types" \
+        -e "$_root/conflux" \
+        -e "$_root/star_seed" || return 1
+    echo "ready: $_root/.venv/bin/python, $_root/.venv/bin/pytest"
+}
+export -f setup_python_brew_install setup_python_venv setup_python
+
+setup_python "$@" || exit 1
+
+sub_env="maturin fancy_types conflux star_seed" 

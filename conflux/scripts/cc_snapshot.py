@@ -5,7 +5,7 @@ but not ignored), never `.git`, and never the destination itself. The new cc
 repository gets one commit with all of them.
 
 Usage:
-    python3.12 scripts/cc_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
+    python scripts/cc_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
 
 `--source` defaults to the git repository holding the current directory,
 `--dest` to `cc-copy` inside it. If the destination exists (an earlier

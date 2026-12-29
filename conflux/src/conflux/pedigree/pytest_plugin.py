@@ -1,7 +1,7 @@
 """A pytest plugin: each test that passes tags Tested.Unit on itself and
 everything it reaches, at the pedigree the code has while it runs.
 
-    pytest -p conflux.pedigree.pytest_plugin --pedigree
+    pytest --pedigree
     pytest --pedigree -k sync          (installed: it loads itself)
 
 At the start it records the paths in the `pedigree_paths` ini option

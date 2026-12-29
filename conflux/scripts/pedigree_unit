@@ -9,9 +9,7 @@ PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
 
 function pedigree_unit()
 {
-    local _python
-    _python="${EZ_PYTHON:-$(ez_pytest_python)}" || return 1
-    EZ_PYTHON="$_python" ez_python -m pytest -p conflux.pedigree.pytest_plugin --pedigree "$@"
+    ez_python -m pytest --pedigree "$@"
 }
 
 pedigree_unit "$@" || exit 1

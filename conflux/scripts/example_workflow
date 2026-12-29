@@ -6,10 +6,8 @@
 
 PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
 
-# One Python for everything: a pedigree pins the standard library at the
-# version that's running, so mixing interpreters would move it all.
-EZ_PYTHON="$(ez_pytest_python)" || exit 1
-export EZ_PYTHON
+# Every step runs on the checkout's venv (ez_python): a pedigree pins the
+# standard library at the version that's running, so one Python for all.
 
 # Each step below is what you would type once `source init.sh` has made
 # the cit and pedigree commands; these two make them here.
@@ -25,8 +23,9 @@ function pedigree()
 
 function unit_tests()
 {
-    # The plugin and the tests both import the code being tested.
-    PYTHONPATH=conflux/src:fancy_types/src "$EZ_PYTHON" -m pytest -q -p conflux.pedigree.pytest_plugin --pedigree fancy_types/tests
+    # The snapshot's code, not the checkout's the venv has installed: the
+    # plugin and the tests both import the code being tested.
+    PYTHONPATH=conflux/src:fancy_types/src ez_python -m pytest -q --pedigree fancy_types/tests
 }
 
 function pause_until_keypress_or_timeout()

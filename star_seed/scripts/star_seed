@@ -8,11 +8,8 @@
 function star_seed()
 {
     local _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 1
-    # TODO:  don't love this!  Hardcoding the path to fancy_types/src relative to this script feels brittle.
-    # its ok to have an init script for setting up PYTHONPATH like this
-    export PYTHONPATH="$_root/star_seed/src:$_root/fancy_types/src${PYTHONPATH:+:$PYTHONPATH}"
-    # PYTHONPATH="$_root/star_seed/src:$_root/fancy_types/src${PYTHONPATH:+:$PYTHONPATH}" \
-    "${STAR_SEED_PYTHON:-python3.12}" -m star_seed "$@"
+
+    ${_root]/.venv/bin/star_seed "$@"
 }
 
 star_seed "$@" || exit 1

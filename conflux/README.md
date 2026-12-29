@@ -15,13 +15,11 @@ conflux/
   tests/                   unittest suite
 ```
 
-Run from this directory (fancy_types is beside it):
+Run from this directory, in the checkout's venv (`source init.sh` activates it):
 
 ```sh
-PYTHONPATH=src:../fancy_types/src python3.12 examples/cc_example.py
-PYTHONPATH=src:../fancy_types/src python3.12 -m unittest discover -s tests
-pytest                     # pyproject puts both on the path
-pip install -e ../fancy_types -e .   # or install them instead
+python examples/cc_example.py
+pytest
 ```
 
 Squashing and keyframes (making a history smaller) are fancy_types'; see
@@ -45,7 +43,7 @@ pedigree find Dev.Good                 # what has a tag now
 pedigree workbook --out quality.csv    # tags as CSV: edit it in a spreadsheet ...
 pedigree ingest quality.csv            # ... then read it back: changed cells become events
 pedigree init                          # make .pp a cit store
-pytest -p conflux.pedigree.pytest_plugin --pedigree    # tag Tested.Unit per test
+pytest --pedigree    # tag Tested.Unit per test
 ```
 
 Revisions are read from the nearest repository's objects (git's
@@ -278,7 +276,7 @@ git repository you're in (everything git tracks or would track, never `.git`)
 into a subfolder, `cc-copy` by default, and commits them there with cit:
 
 ```sh
-python3.12 scripts/cc_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
+python scripts/cc_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
 ```
 
 ### Issues: `ii` (or `cit issues`)
@@ -390,11 +388,11 @@ Presets set FILES and LARGE: `tiny` (40, 64KB), `quick` (1,000, 10MB),
 `standard` (5,000, 100MB), `full` (20,000, 500MB).
 
 ```sh
-python3.12 benchmarks/run.py --preset quick --label baseline
-python3.12 benchmarks/run.py --large-size 500MB --only large-text large-binary
-python3.12 benchmarks/run.py --list            # the scenarios at a preset
-python3.12 benchmarks/compare.py benchmarks/reports/OLD.json benchmarks/reports/NEW.json
-python3.12 benchmarks/generate.py OUT --files 1000 --binary 0.2   # just a tree
+python benchmarks/run.py --preset quick --label baseline
+python benchmarks/run.py --large-size 500MB --only large-text large-binary
+python benchmarks/run.py --list            # the scenarios at a preset
+python benchmarks/compare.py benchmarks/reports/OLD.json benchmarks/reports/NEW.json
+python benchmarks/generate.py OUT --files 1000 --binary 0.2   # just a tree
 ```
 
 Reports go to `benchmarks/reports/` as `<time>_<label>.json` (for compare)

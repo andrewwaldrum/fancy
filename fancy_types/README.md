@@ -41,21 +41,20 @@ fancy_types/
   tests/                          unittest suite (pytest runs it too)
 ```
 
-Run from this directory:
+Run from this directory, in the checkout's venv (`../scripts/setup_python`
+makes it; `source ../.venv/bin/activate`):
 
 ```sh
-PYTHONPATH=src python3.12 examples/value_example.py
-PYTHONPATH=src python3.12 -m unittest discover -s tests
-pytest                     # pyproject puts src on the path
-pip install -e .           # or install it (builds the core with maturin)
+python examples/value_example.py
+pytest
+python -m unittest discover -s tests
 ```
 
 Building the core needs cargo. `scripts/build_core` builds the binding
-once per interpreter named (PyO3's abi3 builds crashed between 3.12 and
-3.15, so each gets its own):
+for the venv's Python, into `src/fancy_types/`:
 
 ```sh
-scripts/build_core python3.12 python3.15
+scripts/build_core
 cargo test                                    # the core, and the corpus
 cargo run --release -p fancy_core --bin fill_corpus -- corpus/recipes.jsonl
 ```

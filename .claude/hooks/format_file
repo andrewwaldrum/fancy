@@ -11,11 +11,7 @@ PATH="$PATH:$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
 
 function format_file_python()
 {
-    if command -v black >/dev/null; then
-        black -q "$@"
-    else
-        python3.12 -m black -q "$@"
-    fi
+    black -q "$@"
 }
 
 function format_file_rust()
@@ -46,7 +42,7 @@ function format_file()
     case "$_file" in
         *.py)
             if ! format_file_python --version >/dev/null 2>&1; then
-                echo "format_file: no black (python3.12 -m pip install black)" >&2
+                echo "format_file: no black (brew install black)" >&2
                 return 1
             fi
             format_file_was_formatted "$_file" || return 0

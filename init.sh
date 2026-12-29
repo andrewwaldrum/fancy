@@ -1,7 +1,8 @@
 #!/bin/bash
-# Source this file (`source init.sh`) so the alias reaches your shell.
-# Or install the package instead: python3.12 -m pip install -e . (gives `ff`).
+# Source this file (`source init.sh`): az's tools, and the checkout's venv,
+# which gives `python`, `pytest`, `ff`, `cit`, `pedigree` and `star_seed`
+# (make it with scripts/setup_python).
 
 FANCY_ROOT="/Users/andrew/Dev/fancy"
 source "$FANCY_ROOT/az/init.sh"
-alias ff="PYTHONPATH=$FANCY_ROOT/src python3.12 -m fancy.ff"
+source "$FANCY_ROOT/.venv/bin/activate"

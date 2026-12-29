@@ -39,8 +39,8 @@ Large text costs about 16× its size in memory. At that rate, --preset full with
 To compare after a refactor:
 
 
-python3.12 benchmarks/run.py --preset quick --label after
-python3.12 benchmarks/compare.py benchmarks/reports/<baseline>.json benchmarks/reports/<after>.json
+python benchmarks/run.py --preset quick --label after
+python benchmarks/compare.py benchmarks/reports/<baseline>.json benchmarks/reports/<after>.json
 Nothing is committed. The baseline report is in benchmarks/reports/ so you can commit it alongside the suite.
 -----------------------
 

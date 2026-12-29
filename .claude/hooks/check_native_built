@@ -26,7 +26,6 @@ function check_native_built()
     local _root
     local _command
     local _library
-    local _tag
     local _status=0
     _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 0
     _command="$(jq -r '.tool_input.command // empty')" || return 0
@@ -35,12 +34,8 @@ function check_native_built()
     [[ "$_command" =~ build_core|build_native ]] && return 0
 
     local _types="$_root/fancy_types"
-    for _library in "$_types"/src/fancy_types/_core.cpython-*.so; do
-        # _core.cpython-312-darwin.so -> 3.12
-        _tag="${_library##*/_core.cpython-}"
-        _tag="${_tag%%-*}"
-        check_native_built_library "$_library" \
-            "$_types/scripts/build_core python${_tag:0:1}.${_tag:1}" \
+    for _library in "$_types"/src/fancy_types/_core.*.so; do
+        check_native_built_library "$_library" "$_types/scripts/build_core" \
             "$_types/crates" "$_types/Cargo.toml" "$_types/Cargo.lock" || _status=2
     done
     local _seed="$_root/star_seed"

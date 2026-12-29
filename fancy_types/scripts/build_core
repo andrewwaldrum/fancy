@@ -1,47 +1,45 @@
 #!/usr/bin/env bash
-# build_core - build the Rust core's Python binding for each interpreter given.
+# build_core - build the Rust core's Python binding for the checkout's venv.
 #
-#   build_core [python]...
+#   build_core
 #
-# Each interpreter gets its own build, named with its own extension suffix
-# (PyO3's abi3 builds crashed across 3.12 and 3.15). With no interpreter
-# given, builds for `python3`.
+# Builds for `.venv/bin/python` at the root of the main checkout (see
+# scripts/setup_python there), into this src/fancy_types/. In the main
+# checkout that's where the editable install finds it; in a worktree, put
+# the worktree's src dirs on PYTHONPATH.
 
-function build_core_for()
-{
-    local _root="$1"
-    local _python="$2"
-    local _suffix
-    local _tag
-    _suffix="$("$_python" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')" || {
-        echo "build_core: can't run $_python" >&2
-        return 1
-    }
-    _tag="$("$_python" -c 'import sys; print(sys.implementation.cache_tag)')" || return 1
-    local _name="libfancy_py.so"
-    [[ "$(uname)" == "Darwin" ]] && _name="libfancy_py.dylib"
-    local _built="$_root/src/fancy_types/_core$_suffix"
-    # Copied beside it, then renamed into place: macOS kills a process that
-    # loads a signed library overwritten where it lay.
-    PYO3_PYTHON="$_python" cargo build --release --manifest-path "$_root/Cargo.toml" \
-        -p fancy_py --target-dir "$_root/target/$_tag" &&
-        cp -- "$_root/target/$_tag/release/$_name" "$_built.tmp" &&
-        mv -f -- "$_built.tmp" "$_built" &&
-        echo "built: $_built"
-}
+# VS Code started from the Dock may not have cargo on PATH.
+PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/bin"
 
 function build_core()
 {
-    local _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || return 1
+    local _root
+    _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || return 1
+    local _common
     local _python
+    local _suffix
+    # The main checkout's venv, from a worktree too: git's common dir is its .git.
+    _common="$(git -C "$_root" rev-parse --path-format=absolute --git-common-dir)" || return 1
+    _python="$(dirname "$_common")/.venv/bin/python"
     if ! command -v cargo >/dev/null; then
         echo "build_core: no cargo" >&2
         return 1
     fi
-    [[ $# -eq 0 ]] && set -- python3
-    for _python in "$@"; do
-        build_core_for "$_root" "$_python" || return 1
-    done
+    _suffix="$("$_python" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')" || {
+        echo "build_core: no venv python at $_python (run scripts/setup_python)" >&2
+        return 1
+    }
+    local _name="libfancy_py.so"
+    [[ "$(uname)" == "Darwin" ]] && _name="libfancy_py.dylib"
+    local _built="$_root/src/fancy_types/_core$_suffix"
+    # Its own target dir, so cargo test and clippy don't rebuild PyO3 each time.
+    # Copied beside it, then renamed into place: macOS kills a process that
+    # loads a signed library overwritten where it lay.
+    PYO3_PYTHON="$_python" cargo build --release --manifest-path "$_root/Cargo.toml" \
+        -p fancy_py --target-dir "$_root/target/py" &&
+        cp -- "$_root/target/py/release/$_name" "$_built.tmp" &&
+        mv -f -- "$_built.tmp" "$_built" &&
+        echo "built: $_built"
 }
 
 build_core "$@" || exit 1

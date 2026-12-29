@@ -18,28 +18,28 @@ benchmarks/   timing benchmarks (tests/ only runs them at tiny scale)
 
 ## Use
 
-Requires Python 3.10+.
+One venv for the whole checkout (Python 3.15), every project installed in it editable:
 
 ```sh
-python3.12 -m pip install -e .         # installs `ff` and `fancy-gen-data`
-# or without installing:
-PYTHONPATH=src python3.12 -m fancy.ff status
-PYTHONPATH=src python3.12 examples/store_demo.py
+scripts/setup_python                   # makes .venv
+source .venv/bin/activate              # python, pytest, ff, fancy-gen-data
+ff status
+python examples/store_demo.py
 ```
 
 ## Test
 
 ```sh
-PYTHONPATH=src python3.12 -m unittest discover -s tests
-# or: pytest
+pytest
+# or: python -m unittest discover -s tests
 ```
 
 ## Benchmark
 
 ```sh
-python3.12 benchmarks/bench_ff.py                   # scale small (~90s)
-python3.12 benchmarks/bench_ff.py -s medium -r 3    # tiny|small|medium|large, best of 3
-python3.12 benchmarks/bench_ff.py -g text -g bigfile
-python3.12 benchmarks/bench_ff.py -o before.json    # save, then later:
-python3.12 benchmarks/bench_ff.py -c before.json    # compare (±% per step)
+python benchmarks/bench_ff.py                   # scale small (~90s)
+python benchmarks/bench_ff.py -s medium -r 3    # tiny|small|medium|large, best of 3
+python benchmarks/bench_ff.py -g text -g bigfile
+python benchmarks/bench_ff.py -o before.json    # save, then later:
+python benchmarks/bench_ff.py -c before.json    # compare (±% per step)
 ```
