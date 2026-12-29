@@ -16,7 +16,7 @@ from conflux.vcs.objects import (
     load_blob,
     load_change,
     load_commit,
-    object_path,
+    find_prefix,
     read_object,
     read_raw,
     save_blob,
@@ -72,11 +72,29 @@ class ObjectTests(unittest.TestCase):
             write_raw(other, blob, b"\0empty kind")
         self.assertFalse(has_object(other, blob))
 
-    def test_a_damaged_file_is_found(self):
+    def test_a_damaged_object_is_found(self):
         blob = save_blob(self.objects, b"good")
-        object_path(self.objects, blob).write_bytes(b"blob\0evil")
+        pack = self.objects / "packs" / "1.pack"
+        pack.write_bytes(pack.read_bytes()[:-4] + b"evil")
         with self.assertRaises(CorruptObject):
             load_blob(self.objects, blob)
+
+    def test_objects_are_packed(self):
+        for i in range(200):
+            save_blob(self.objects, str(i).encode())
+        self.assertEqual(
+            sorted(p.name for p in (self.objects / "packs").iterdir()),
+            ["1.pack", "lock"],
+        )
+
+    def test_a_prefix_finds_its_ids(self):
+        blob = save_blob(self.objects, b"x")
+        digits = blob.split(":")[1]
+        self.assertEqual(find_prefix(self.objects, digits[:6]), [blob])
+        self.assertEqual(find_prefix(self.objects, "fb1:" + digits[:6]), [blob])
+        self.assertEqual(find_prefix(self.objects, "fj1:" + digits[:6]), [])
+        self.assertEqual(find_prefix(self.objects, digits[:3]), [], "too short")
+        self.assertEqual(find_prefix(self.objects, "zzzz"), [])
 
     def test_what_isnt_there_is_missing(self):
         for oid in ("fb1:" + "0" * 64, "nonsense", ""):

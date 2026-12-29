@@ -320,7 +320,7 @@ layer that loads what is asked for.
   It's the one way anything leaves a store.
 - **Loose objects**, one file each as git keeps them, are `dir_store(root)`:
   `<root>/objects/<recipe>/<2 hex>/<62 hex>`, written to a temporary file
-  and renamed into place. conflux uses it.
+  and renamed into place.
 - **Refs** are swapped the way git does it: a lock file, a re-read to check
   the expected hash, then a rename.
 - **In memory** is only what is in use: a log's working state, the changes
@@ -381,8 +381,8 @@ about 140 ms, saves again with nothing new in 160 ms, and loads in 210 ms;
 10,000 in a directory (packed) save in 73 ms, again in 17 ms, and load in
 28 ms. They took 1.9 s and 230 ms as a file a change.
 
-conflux's objects and refs are a directory store and refs now: the same
-layout it had, with a change kept as the core's change body, every read
+conflux's objects are a pack store (`.cc/objects/packs/`) and its refs are
+refs now, with a change kept as the core's change body, every read
 checked against its id, and refs swapped. Each star_seed peer's store is a
 repository: changes put as they arrive, refs to its recipe and keyframe.
 When the peers agree on a newer keyframe it's put, the ref moved, and the

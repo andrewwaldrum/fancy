@@ -1,8 +1,8 @@
 """Content-addressed objects: blobs, instances, changes, and commits.
 
-The objects are a fancy_types directory store (`fancy_types.store`): each is
-kept once, under its id, as `kind + b"\\0" + body`, and checked against its
-id whenever it's read:
+The objects are a fancy_types pack store (`fancy_types.store`), in
+`objects/packs/<n>.pack`: each is appended once, under its id, as
+`kind + b"\\0" + body`, and checked against its id whenever it's read:
 
     blob      A file's bytes.
     instance  A snapshot of files: path -> blob id. Its id depends only on
@@ -22,15 +22,8 @@ from functools import lru_cache
 from pathlib import Path
 
 from fancy_types.change import Change
-from fancy_types.hashing import (
-    canonical,
-    hex_of,
-    is_digest,
-    object_id,
-    recipe_of,
-    short_of,
-)
-from fancy_types.store import Store, dir_store
+from fancy_types.hashing import canonical, is_digest, object_id, short_of
+from fancy_types.store import Store, pack_store
 
 Id = str
 """The digest that names an object (`fb1:<64 hex>`)."""
@@ -139,20 +132,11 @@ def blob_id(data: bytes) -> Id:
 # ===================================================================
 
 
-def object_path(objects: Path, oid: Id) -> Path:
-    """Where an object is kept: `objects/<recipe>/<2 hex>/<62 hex>`.
-
-    Raises:
-        ValueError: If `oid` isn't a digest.
-    """
-    digits = hex_of(oid)
-    return objects / recipe_of(oid) / digits[:2] / digits[2:]
-
-
 @lru_cache(maxsize=64)
 def store_at(objects: Path) -> Store:
-    """The store whose objects are in `objects`, a repository's `objects/`."""
-    return dir_store(objects.parent)
+    """The store in `objects`, a repository's `objects/`: opened once per
+    process, so its packs are indexed once."""
+    return pack_store(objects)
 
 
 def has_object(objects: Path, oid: Id) -> bool:
@@ -228,33 +212,18 @@ def iter_objects(objects: Path) -> Iterator[Id]:
     yield from sorted(store_at(objects).digests())
 
 
-def fans_of(objects: Path) -> Iterator[tuple[str, Path]]:
-    """Each recipe's two-hex-digit folders, with the recipe's name."""
-    if not objects.is_dir():
-        return
-    for recipe in sorted(objects.iterdir()):
-        if recipe.is_dir():
-            for fan in sorted(recipe.iterdir()):
-                if fan.is_dir() and len(fan.name) == 2:
-                    yield recipe.name, fan
-
-
 def find_prefix(objects: Path, prefix: str) -> list[Id]:
     """Returns the ids whose hex digits start with `prefix` (at least 4
     hex digits, optionally after a recipe: "9f2c" or "fb1:9f2c")."""
     recipe, _, digits = prefix.lower().rpartition(":")
     if len(digits) < 4 or any(c not in "0123456789abcdef" for c in digits):
         return []
-    found = []
-    for name, fan in fans_of(objects):
-        if fan.name != digits[:2] or (recipe and name != recipe):
-            continue
-        found.extend(
-            f"{name}:{fan.name}{item.name}"
-            for item in fan.iterdir()
-            if (fan.name + item.name).startswith(digits) and "." not in item.name
-        )
-    return sorted(found)
+    return sorted(
+        oid
+        for oid in store_at(objects).digests()
+        if oid.split(":")[1].startswith(digits)
+        and (not recipe or oid.startswith(recipe + ":"))
+    )
 
 
 # ===================================================================
