@@ -173,7 +173,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(store::memory_refs, module)?)?;
     module.add_function(wrap_pyfunction!(store::read_head, module)?)?;
     module.add_function(wrap_pyfunction!(store::head_history, module)?)?;
-    module.add_function(wrap_pyfunction!(store::head_start, module)?)?;
+    module.add_function(wrap_pyfunction!(store::changes_at_rest, module)?)?;
     module.add_function(wrap_pyfunction!(store::dir_refs, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_json, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_of_text, module)?)?;

@@ -16,6 +16,9 @@ clock, base, retired hashes and changes, the log-state it starts from, and
 the head it replaced. The state is kept as JSON: by default the state must
 be JSON already (as a Value's is); pass a `StateCodec` for any other.
 
+The work is the Rust core's (`fancy_core::rest`), on the log; these
+functions call it.
+
 The ref is the meeting point. `save` reads it, takes what that head holds,
 then swaps it from that head to its own; if another save swapped first, it
 takes that one too and tries again. Two replicas saving under one name
@@ -42,18 +45,15 @@ from typing import Any
 
 from fancy_types import _core
 from fancy_types.change import Change
-from fancy_types.hashing import Hash, json_hash
-from fancy_types.squash import Keyframe
+from fancy_types.hashing import Hash
 from fancy_types.store import Repository, Store, StoreLike
 from fancy_types.versioned import Versioned
-
-LOG_STATE = "log-state"
-"""The kind a log's start state is kept as."""
 
 
 @dataclass(frozen=True)
 class StateCodec:
-    """How a log's start state is kept: as JSON, and back.
+    """How a log's start state is kept: as JSON, and back. Pass none for a
+    state that is JSON already.
 
     Attributes:
         to_json: A state as a JSON value. It must not change the state.
@@ -64,31 +64,20 @@ class StateCodec:
     of_json: Callable[[Any], Any]
 
 
-def as_is(value: Any) -> Any:
-    """`value` itself: for states that are JSON already."""
-    return value
-
-
-JSON_STATE = StateCodec(as_is, as_is)
-"""For states that are JSON values already."""
-
-
 # region: writing
 
 
 def write_through(versioned: Versioned, store: Store | StoreLike | None) -> None:
     """Puts every change the log holds into a store, and from now on each
-    one it takes (written, merged, squashed in or loaded). None stops.
-
-    Args:
-        versioned: The log.
-        store: The store, or None.
-    """
+    one it takes (written, merged, squashed in or loaded). None stops."""
     versioned.log.write_through(store)
 
 
 def save(
-    versioned: Versioned, home: Repository, name: str, codec: StateCodec = JSON_STATE
+    versioned: Versioned,
+    home: Repository,
+    name: str,
+    codec: StateCodec | None = None,
 ) -> Hash:
     """Puts a log at rest under a name: its changes, its start state and a
     head, then points the ref at the head.
@@ -98,12 +87,6 @@ def save(
     too and the swap tried again. Saving a log with nothing new leaves the
     ref where it is.
 
-    Args:
-        versioned: The log to save.
-        home: Where: its store and refs.
-        name: The ref to point at the head.
-        codec: How the start state is kept.
-
     Returns:
         The new head's hash.
 
@@ -111,83 +94,7 @@ def save(
         FileExistsError: If another swap holds the ref's lock.
         ValueError: If the ref's head started from another initial state.
     """
-    while True:
-        current = home.refs.read(name)
-        if current is not None:
-            take(versioned, home.store, current, codec)
-        state = home.store.put_value(codec.to_json(versioned.log.initial), LOG_STATE)
-        if current is not None and current == versioned.log.head_hash(
-            state, _core.head_start(home.store, current)[2]
-        ):
-            return current  # nothing new: the head would be the same
-        head = versioned.log.save(home.store, state, current)
-        if home.refs.swap(name, current, head):
-            return head
-
-
-# endregion
-
-# region: reading
-
-
-def take(
-    versioned: Versioned, store: Store, head: Hash, codec: StateCodec = JSON_STATE
-) -> int:
-    """Takes what a head holds that a log lacks.
-
-    If the head starts from a newer keyframe than the log, the log rebases
-    onto it first. Then it takes the head's changes after its base, what the
-    head retired, and its clock.
-
-    Args:
-        versioned: The log to fill.
-        store: Where the head and its changes are.
-        head: The head's hash.
-        codec: How the start state is kept.
-
-    Returns:
-        How many changes were taken.
-
-    Raises:
-        KeyError: If the head, its state or one of its changes isn't held.
-        ValueError: If the head isn't one, or neither has a keyframe and
-            they started from different initial states.
-    """
-    base, start, _ = _core.head_start(store, head)
-    ours = versioned.base
-    if base is not None and (ours is None or base > ours.clock):
-        state = store.get_value(start)
-        if state is None:
-            raise KeyError(f"the store has no {start}")
-        versioned.rebase(Keyframe(base, codec.of_json(state)))
-    elif base is None and ours is None:
-        initial = json_hash(codec.to_json(versioned.log.initial), LOG_STATE)
-        if initial != start:
-            raise ValueError(
-                f"head {head} started from another initial state than this log"
-            )
-    return versioned.log.take_head(store, head)
-
-
-def load(
-    versioned: Versioned, home: Repository, name: str, codec: StateCodec = JSON_STATE
-) -> Hash | None:
-    """Takes what the head a ref names holds (see `take`).
-
-    Args:
-        versioned: The log to fill: made with the same functions as the one
-            saved, and the same initial state unless the head has a keyframe.
-        home: Where: its store and refs.
-        name: The ref.
-        codec: How the start state is kept.
-
-    Returns:
-        The head's hash, or None if the ref isn't there (nothing taken).
-    """
-    head = home.refs.read(name)
-    if head is not None:
-        take(versioned, home.store, head, codec)
-    return head
+    return versioned.log.save(home.store, home.refs, name, codec)
 
 
 def settle(
@@ -195,7 +102,7 @@ def settle(
     home: Repository,
     name: str,
     through: int,
-    codec: StateCodec = JSON_STATE,
+    codec: StateCodec | None = None,
 ) -> Hash:
     """Folds history through a clock into a keyframe, and saves.
 
@@ -205,19 +112,51 @@ def settle(
     (`history`, `changes_at_rest`). Call it only up to a horizon (see
     horizon.py), as for any keyframe.
 
-    Args:
-        versioned: The log.
-        home: Where: its store and refs.
-        name: The ref.
-        through: The keyframe's clock.
-        codec: How states are kept.
-
     Returns:
         The new head's hash.
     """
-    save(versioned, home, name, codec)
-    versioned.rebase(versioned.keyframe(through))
-    return save(versioned, home, name, codec)
+    return versioned.log.settle(home.store, home.refs, name, through, codec)
+
+
+# endregion
+
+# region: reading
+
+
+def take(
+    versioned: Versioned, store: Store, head: Hash, codec: StateCodec | None = None
+) -> int:
+    """Takes what a head holds that a log lacks.
+
+    If the head starts from a newer keyframe than the log, the log rebases
+    onto it first. Then it takes the head's changes after its base, what the
+    head retired, and its clock.
+
+    Returns:
+        How many changes were taken.
+
+    Raises:
+        KeyError: If the head, its state or one of its changes isn't held.
+        ValueError: If the head isn't one, or neither has a keyframe and
+            they started from different initial states.
+    """
+    return versioned.log.take(store, head, codec)
+
+
+def load(
+    versioned: Versioned,
+    home: Repository,
+    name: str,
+    codec: StateCodec | None = None,
+) -> Hash | None:
+    """Takes what the head a ref names holds (see `take`). The log must be
+    made with the same functions as the one saved, and the same initial
+    state unless the head has a keyframe.
+
+    Returns:
+        The head's hash, or None if the ref isn't there (nothing taken).
+    """
+    return versioned.log.load(home.store, home.refs, name, codec)
 
 
 def history(home: Repository, name: str) -> list[Hash]:
@@ -232,13 +171,7 @@ def changes_at_rest(home: Repository, head: Hash) -> list[Change]:
     Raises:
         KeyError: If the head or one of its changes isn't held.
     """
-    hashes = _core.read_head(home.store, head)["changes"]
-    changes = home.store.get_changes(hashes)
-    if len(changes) != len(hashes):
-        held = {change.hash() for change in changes}
-        missing = next(d for d in hashes if d not in held)
-        raise KeyError(f"the store has no {missing}")
-    return changes
+    return _core.changes_at_rest(home.store, head)
 
 
 # endregion

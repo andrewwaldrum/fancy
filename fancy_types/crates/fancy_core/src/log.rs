@@ -157,6 +157,25 @@ impl<R: Rules> Log<R> {
         Ok(change)
     }
 
+    /// Records a new change only if the state steps with it: one whose step
+    /// fails is taken back out, and the error returned, so a change that
+    /// can't apply is never written. The state is brought current, so the
+    /// step is the one the next read would have made, not an extra one.
+    pub fn write_checked(&mut self, replica: &str, payload: &[u8]) -> Outcome<Change, R> {
+        self.value()?;
+        let clock = self.clock;
+        let change = Change::new(clock + 1, replica, payload, Vec::new());
+        let stepped = self
+            .store(change.clone())
+            .and_then(|()| self.value().map(|_| ()));
+        if let Err(error) = stepped {
+            self.unstore(&change.hash());
+            self.clock = clock;
+            return Err(error);
+        }
+        Ok(change)
+    }
+
     /// Adds changes. Ones already held, retired, or at or before the base
     /// are no-ops, though the clock still moves past them.
     pub fn merge(&mut self, changes: impl IntoIterator<Item = Change>) -> Outcome<(), R> {
@@ -208,6 +227,17 @@ impl<R: Rules> Log<R> {
             },
         );
         Ok(())
+    }
+
+    /// Takes back a change just stored, as if it never was (it isn't
+    /// retired: it was never written). The state is made again on the next
+    /// read, from the checkpoint before.
+    fn unstore(&mut self, hash: &Hash) {
+        if let Some(entry) = self.entries.remove(hash) {
+            self.order.remove(&(entry.key, *hash));
+            self.undos -= usize::from(entry.undoes.is_some());
+        }
+        self.cache.stale = true;
     }
 
     /// Drops a change on purpose, and never takes it again. `clock` is at
@@ -581,6 +611,53 @@ mod tests {
 
     fn value(log: &mut Log<Counter>) -> i64 {
         *log.value().unwrap()
+    }
+
+    #[test]
+    fn a_checked_write_steps_once() {
+        let mut log = counter();
+        log.write_checked("r", b"2").unwrap();
+        log.write_checked("r", b"3").unwrap();
+        assert_eq!(log.rules().steps.get(), 2);
+        assert_eq!(value(&mut log), 5);
+        assert_eq!(log.rules().steps.get(), 2, "the read steps nothing more");
+    }
+
+    #[test]
+    fn a_change_that_fails_is_never_written() {
+        let mut log = Log::new(
+            Counter {
+                fail_on: Some(5),
+                ..Counter::default()
+            },
+            0,
+        );
+        log.write_checked("r", b"1").unwrap();
+        for bad in [&b"5"[..], b"not a number"] {
+            assert!(log.write_checked("r", bad).is_err());
+            assert_eq!(log.changes().count(), 1);
+            assert_eq!(log.clock, 1, "the clock moves back");
+            assert_eq!(value(&mut log), 1);
+        }
+        let next = log.write_checked("r", b"2").unwrap();
+        assert_eq!(next.clock(), 2);
+        assert_eq!(value(&mut log), 3);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_state_from_its_checkpoints() {
+        let mut log = counter();
+        for _ in 0..(3 * CHECKPOINT_EVERY) {
+            log.write_checked("r", b"1").unwrap();
+        }
+        let held = log.changes().count();
+        assert!(log.write_checked("r", b"x").is_err());
+        assert_eq!(log.changes().count(), held);
+        assert_eq!(value(&mut log), held as i64);
+        assert_eq!(
+            log.write_checked("r", b"1").unwrap().clock(),
+            held as u64 + 1
+        );
     }
 
     #[test]

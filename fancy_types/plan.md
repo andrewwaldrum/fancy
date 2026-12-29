@@ -31,6 +31,18 @@ With `.venv/bin` first, `python` and `pytest` are the venv's everywhere.
 
 ## Part 2: a thinner fancy_types
 
+**Done** (2026-12-29), steps 1–4, with these differences from the plan:
+
+- Step 1: the check is generic, `Log::write_checked`, and every negative
+  index on an edit's path is written as a position (`value::payload_to_write`),
+  not only `v[-1] = x`'s. `+=` (ints only) and `set_in`/`delete_in` (a path
+  is needed) keep their Python checks: the edits themselves allow more.
+- Step 2: refs of your own (`RefsLike`) work too, as stores do. The at-rest
+  methods keep the thread attached: a log's rules may be Python.
+- Step 3: `stale`, `propagate`, `drift`, `update` and `source_hash` were
+  deleted, as suggested; the tests re-pin with `plan` and `become`.
+- Step 4: `as_dict` stays: conflux's tests use it.
+
 Following the move-to-rust skill: measure first, write each move in the core
 with tests, bind it thinly, delete the Python, then run fancy_types, conflux
 and star_seed and update `docs/design.md`, `docs/baseline.md` and `README.md`.

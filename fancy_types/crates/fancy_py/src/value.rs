@@ -15,8 +15,11 @@ use pyo3::types::{PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, Py
 use pyo3::{PyTraverseError, PyVisit};
 
 use crate::change::PyChange;
-use crate::log::{Key, changes_from, changes_of, done, log_methods, raise_key_error, set_of};
+use crate::log::{
+    Key, PyCodec, changes_from, changes_of, done, log_methods, raise_key_error, set_of,
+};
 use fancy_core::required::required_values;
+use fancy_core::rest::StateCodec;
 
 // region: Python values to and from Values
 
@@ -229,6 +232,33 @@ impl Rules for PyValueRules {
     }
 }
 
+/// A Value's start state kept at rest: natively when it's JSON already (no
+/// codec), else through the codec's Python.
+impl StateCodec<PyValueRules> for PyCodec {
+    fn to_json(&self, state: &Value) -> PyResult<serde_json::Value> {
+        match &self.0 {
+            None => {
+                let canonical = value::canonical_of(state).map_err(edit_error)?;
+                serde_json::from_slice(&canonical).map_err(|e| PyValueError::new_err(e.to_string()))
+            }
+            Some(codec) => Python::attach(|py| {
+                let json = codec.call_method1(py, "to_json", (py_of_value(py, state)?,))?;
+                crate::json_of(json.bind(py), 0)
+            }),
+        }
+    }
+
+    fn of_json(&self, json: &serde_json::Value) -> PyResult<Value> {
+        match &self.0 {
+            None => Ok(value::value_of_serde(json)),
+            Some(codec) => Python::attach(|py| {
+                let json = crate::domains::py_of_json(py, json)?;
+                value_of_py(codec.call_method1(py, "of_json", (json,))?.bind(py), 0)
+            }),
+        }
+    }
+}
+
 // endregion
 
 // region: reading parts natively
@@ -331,6 +361,28 @@ log_methods!(PyValueLog, {
             cache: None,
             through: None,
         })
+    }
+
+    /// Writes one of `Value`'s edits as a change, if it applies to the
+    /// current state (see `value::edit_to_write`, `Log::write_checked`):
+    /// its payload is its canonical JSON, a negative list index is
+    /// written as the position it means now, and an edit that fails is
+    /// never written.
+    ///
+    /// Raises:
+    ///     ValueError: If the edit is unknown, or doesn't fit the state.
+    ///     TypeError: If the state isn't the kind the edit needs, or the
+    ///         edit holds what JSON can't.
+    ///     IndexError, KeyError: For a list index or dict key that isn't
+    ///         there.
+    fn write_edit(&mut self, replica: &str, edit: &Bound<'_, PyAny>) -> PyResult<PyChange> {
+        let edit = value::edit_to_write(self.state()?, crate::json_of(edit, 0)?);
+        let payload = fancy_core::recipe::canonical_json(&edit);
+        let written = done(self.log.write_checked(replica, &payload));
+        self.changed();
+        let written = written?;
+        crate::log::put_through(&self.through, &self.log, std::slice::from_ref(&written))?;
+        Ok(PyChange::of(written))
     }
 
     fn rebase(&mut self, clock: u64, state: &Bound<'_, PyAny>) -> PyResult<()> {

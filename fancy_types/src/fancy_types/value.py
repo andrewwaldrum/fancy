@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from operator import index
 from typing import Any
 
 from fancy_types import _core
@@ -46,6 +45,18 @@ def replace_whole(before: Any, after: Any) -> list:
     """The edit that turns any value into `after`: a diff for
     `combine_with`, so a squash of a Value is one change."""
     return ["set_in", [], after]
+
+
+def path_of(path: Iterable[str | int]) -> list[str | int]:
+    """A path for `set_in` or `delete_in`, as a list.
+
+    Raises:
+        ValueError: If it's empty.
+    """
+    path = list(path)
+    if not path:
+        raise ValueError("a path needs at least one key")
+    return path
 
 
 def encode_edit(edit: list) -> bytes:
@@ -136,30 +147,27 @@ class Value(Versioned):
             return self.value[key]
         return self.log.item(key)
 
-    def __setitem__(self, key, value):
-        """Sets a dict key or list item.
+    def write(self, edit: list, *, replica: str) -> str:
+        """Records an edit as a new change, if it applies to the current
+        value, and returns its hash. Every edit method writes through it.
 
-        A negative list index is recorded as the position it refers to now.
+        A negative list index on its path is recorded as the position it
+        means now, so it names the same item wherever it's replayed.
 
         Raises:
-            IndexError: If a list index is out of range.
-            TypeError: If the value isn't a dict or list, or a dict key isn't
-                a string.
+            ValueError: If the edit is unknown, or doesn't fit the value.
+            TypeError: If the value isn't the kind the edit needs (a dict
+                key that isn't a string, a set member that isn't a scalar),
+                or the edit holds what JSON can't.
+            IndexError, KeyError: For a list index or dict key that isn't
+                there.
+            Nothing is written when it raises.
         """
-        kind = self.log.kind()
-        if kind == "list":
-            key = index(key)
-            length = self.log.length()
-            if key < 0:
-                key += length
-            if not 0 <= key < length:
-                raise IndexError("list assignment index out of range")
-        elif kind != "dict":
-            raise TypeError("item assignment requires a dict or list")
-        elif not isinstance(key, str):
-            raise TypeError("this codec requires string dict keys")
+        return self.log.write_edit(replica, edit).hash()
 
-        self.write(("set_item", key, value), replica=self._replica)
+    def __setitem__(self, key, value):
+        """Sets a dict key or list item (see `write`)."""
+        self.write(["set_item", key, value], replica=self._replica)
 
     def set_in(self, path: Iterable[str | int], value) -> None:
         """Sets a value inside nested dicts (and lists), making missing dicts:
@@ -167,50 +175,30 @@ class Value(Versioned):
         merge; edits to the same path: the later one wins.
 
         Raises:
-            ValueError: If the path is empty.
+            ValueError: If the path is empty (to replace the whole value,
+                write `["set_in", [], value]`). And see `write`.
         """
-        path = list(path)
-        if not path:
-            raise ValueError("set_in needs a path")
-        self.write(("set_in", path, value), replica=self._replica)
+        self.write(["set_in", path_of(path), value], replica=self._replica)
 
     def delete_in(self, path: Iterable[str | int]) -> None:
         """Removes a value inside nested dicts (and lists).
 
         Raises:
-            ValueError: If the path is empty.
+            ValueError: If the path is empty. And see `write`.
         """
-        path = list(path)
-        if not path:
-            raise ValueError("delete_in needs a path")
-        self.write(("delete_in", path), replica=self._replica)
+        self.write(["delete_in", path_of(path)], replica=self._replica)
 
     def __delitem__(self, key):
         """Removes a dict key or list item."""
         self.delete_in([key])
 
     def append(self, item):
-        """Appends an item to a list.
-
-        Raises:
-            TypeError: If the value isn't a list.
-        """
-        if self.log.kind() != "list":
-            raise TypeError("append requires a list")
-        self.write(("append", item), replica=self._replica)
+        """Appends an item to a list (see `write`)."""
+        self.write(["append", item], replica=self._replica)
 
     def add(self, item):
-        """Adds a scalar member to a set.
-
-        Raises:
-            TypeError: If the value isn't a set, or the item isn't a scalar.
-        """
-        if self.log.kind() != "set":
-            raise TypeError("add requires a set")
-        hash(item)
-        if type(item) not in (str, int, float, bool, type(None)):
-            raise TypeError("this codec requires scalar set members")
-        self.write(("add", item), replica=self._replica)
+        """Adds a scalar member to a set (see `write`)."""
+        self.write(["add", item], replica=self._replica)
 
     def __add__(self, other):
         return self.value + other
@@ -225,6 +213,6 @@ class Value(Versioned):
             TypeError: If the value or the amount isn't an int.
         """
         if self.log.kind() != "int" or type(amount) is not int:
-            raise TypeError("this adapter supports += for integers")
-        self.write(("increment", amount), replica=self._replica)
+            raise TypeError("+= is for an int value and an int amount")
+        self.write(["increment", amount], replica=self._replica)
         return self

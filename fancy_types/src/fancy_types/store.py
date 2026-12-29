@@ -79,6 +79,7 @@ __all__ = [
     "Repository",
     "Store",
     "StoreAt",
+    "RefsLike",
     "StoreLike",
     "cached",
     "dir_refs",
@@ -115,6 +116,22 @@ class StoreLike(Protocol):
         """Every hash held, in any order."""
 
 
+class RefsLike(Protocol):
+    """What refs of your own provide, for a Repository's `refs` (see
+    at_rest.py). Exceptions you raise reach the caller unchanged."""
+
+    def read(self, name: str) -> str | None:
+        """The hash a name points at, or None."""
+
+    def swap(self, name: str, expected: str | None, new: str | None) -> bool:
+        """Points `name` at `new` (None removes it) if it points at
+        `expected` now (None: if it isn't there). False, and nothing
+        changed, if not."""
+
+    def names(self) -> Iterable[str]:
+        """Every name, sorted."""
+
+
 # endregion
 
 # region: the default
@@ -131,7 +148,7 @@ class Repository:
     """
 
     store: Store
-    refs: Refs
+    refs: Refs | RefsLike
     root: Path | None
 
 

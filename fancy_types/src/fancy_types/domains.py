@@ -29,7 +29,7 @@ layer registers, how they show, and how values are computed stay Python.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
@@ -38,6 +38,8 @@ from fancy_types import _core
 from fancy_types.hashing import Hash
 from fancy_types.lists import as_list
 from fancy_types.value import Value
+
+# region: kinds, domains and equations
 
 Kind = str
 """What a domain is. Any word: the ones in KIND_RULES have rules, and any
@@ -79,11 +81,6 @@ KIND_RULES: dict[Kind, KindRule] = {
 def register_kind(kind: Kind, rule: KindRule) -> None:
     """Gives a kind its rules."""
     KIND_RULES[kind] = rule
-
-
-def rule_of(kind: Kind) -> KindRule:
-    """A kind's rules; an unknown kind's are `meta`'s."""
-    return KIND_RULES.get(kind, KIND_RULES["meta"])
 
 
 class DomainError(ValueError):
@@ -134,19 +131,10 @@ Configuration = tuple[Equation, ...]
 """Equations, one per domain, sorted by domain name."""
 
 
-# ===================================================================
-# Declarations: parsing, writing, checking
-# ===================================================================
+# endregion
 
 
-def as_tuple(domain: Domain) -> tuple:
-    """A domain as the core takes it."""
-    return (domain.name, domain.kind, domain.path, domain.source, domain.value)
-
-
-def rules_table() -> dict[Kind, tuple[bool, bool]]:
-    """The kind rules as the core takes them: {kind: (path, valued)}."""
-    return {kind: (rule.path, rule.valued) for kind, rule in KIND_RULES.items()}
+# region: declarations: parsing, writing, checking
 
 
 def check_path(path: str) -> str:
@@ -170,14 +158,14 @@ def check(domain: Domain) -> Domain:
         DomainError: If it isn't.
     """
     try:
-        return Domain(*_core.check_domain(as_tuple(domain), rules_table()))
+        return Domain(*_core.check_domain(domain, KIND_RULES))
     except (ValueError, TypeError) as error:
         raise DomainError(str(error)) from None
 
 
 def to_line(domain: Domain) -> str:
     """A declaration as one line: the canonical JSON of its fields."""
-    return _core.domain_line(as_tuple(domain))
+    return _core.domain_line(domain)
 
 
 def parse(text: str, origin: str = "domains") -> list[Domain]:
@@ -188,7 +176,7 @@ def parse(text: str, origin: str = "domains") -> list[Domain]:
         DomainError: If a line isn't a valid declaration.
     """
     try:
-        found = _core.parse_domains(text, origin, rules_table())
+        found = _core.parse_domains(text, origin, KIND_RULES)
     except ValueError as error:
         raise DomainError(str(error)) from None
     return [Domain(*fields) for fields in found]
@@ -196,7 +184,7 @@ def parse(text: str, origin: str = "domains") -> list[Domain]:
 
 def dump(domains: Iterable[Domain]) -> str:
     """Writes declarations, sorted, one per line."""
-    return _core.dump_domains([as_tuple(d) for d in domains])
+    return _core.dump_domains(list(domains))
 
 
 def by_name(domains: Iterable[Domain]) -> dict[str, list[Domain]]:
@@ -210,9 +198,10 @@ def by_name(domains: Iterable[Domain]) -> dict[str, list[Domain]]:
     return grouped
 
 
-# ===================================================================
-# Editing declarations
-# ===================================================================
+# endregion
+
+
+# region: editing declarations
 
 
 def add(domains: list[Domain], domain: Domain) -> list[Domain]:
@@ -251,29 +240,25 @@ def remove(domains: list[Domain], name: str) -> list[Domain]:
     return [d for d in domains if d.name != name]
 
 
-# ===================================================================
-# Configurations
-# ===================================================================
+# endregion
 
 
-def declared_value(domain: Domain) -> JSON:
-    """A domain's value as declared."""
-    return domain.value
+# region: configurations
 
 
 def configure(
     domains: Iterable[Domain],
-    value_of: Callable[[Domain], JSON] = declared_value,
+    value_of: Callable[[Domain], JSON] | None = None,
 ) -> Configuration:
     """The equations the declarations give.
 
     Args:
         domains: The declarations.
-        value_of: A domain's value. Defaults to the declared one; a value
-            can also be computed (the vcs hashes a folder's files).
+        value_of: A domain's value; None for the declared one. A value can
+            also be computed (the vcs hashes a folder's files).
     """
-    compute = None if value_of is declared_value else lambda t: value_of(Domain(*t))
-    found = _core.configure([as_tuple(d) for d in domains], compute)
+    compute = None if value_of is None else lambda t: value_of(Domain(*t))
+    found = _core.configure(list(domains), compute)
     return tuple(
         Equation(name, kind, value, tuple(candidates))
         for name, kind, value, candidates in found
@@ -289,16 +274,15 @@ def as_dict(configuration: Configuration) -> dict[str, JSON]:
 
 def configuration_id(configuration: Configuration) -> Hash:
     """The configuration's content id: equal equations, equal ids."""
-    return _core.configuration_id(
-        [(e.domain, e.kind, e.value, list(e.candidates)) for e in configuration]
-    )
+    return _core.configuration_id(configuration)
 
 
 def equation_text(equation: Equation) -> str:
     """The equation as "domain=value", shown as its kind's rule says; a
     conflict lists every candidate."""
     values = equation.candidates if equation.conflict else (equation.value,)
-    shown = [rule_of(equation.kind).show(v) for v in values]
+    rule = KIND_RULES.get(equation.kind, KIND_RULES["meta"])
+    shown = [rule.show(v) for v in values]
     return f"{equation.domain}={' | '.join(shown)}"
 
 
@@ -325,13 +309,10 @@ def parse_value(text: str) -> JSON:
     return _core.parse_value(text)
 
 
-def lookup(configuration: Configuration) -> Mapping[str, Equation]:
-    return {e.domain: e for e in configuration}
+# endregion
 
 
-# ===================================================================
-# Domains: declarations as a versioned value
-# ===================================================================
+# region: domains: declarations as a versioned value
 
 
 def fields_of(domain: Domain) -> dict[str, JSON]:
@@ -361,8 +342,12 @@ class Domains(Value):
         return [Domain(name, **fields) for name, fields in sorted(self.value.items())]
 
     def get(self, name: str) -> Domain | None:
-        fields = self.value.get(name)
+        fields = self._fields(name)
         return None if fields is None else Domain(name, **fields)
+
+    def _fields(self, name: str) -> dict[str, JSON] | None:
+        """One declaration's fields, read natively, or None."""
+        return self.log.item(name) if self.log.has(name) else None
 
     def declare(self, domains: Domain | Iterable[Domain]) -> None:
         """Declares domains, or replaces their declarations. One that is
@@ -371,10 +356,8 @@ class Domains(Value):
         Raises:
             DomainError: If one is malformed (none are written then).
         """
-        domains = [check(d) for d in as_list(domains)]
-        held = dict(self.log.current())  # kept across writes: the log edits in place
-        for domain in domains:
-            if held.get(domain.name) != fields_of(domain):
+        for domain in [check(d) for d in as_list(domains)]:
+            if self._fields(domain.name) != fields_of(domain):
                 self.set_in([domain.name], fields_of(domain))
 
     def assign(self, name: str, value: JSON) -> None:
@@ -390,12 +373,14 @@ class Domains(Value):
 
     def remove(self, names: str | Iterable[str]) -> None:
         """Removes domains; names not declared are skipped."""
-        held = dict(self.log.current())  # kept across writes: the log edits in place
         for name in as_list(names):
-            if name in held:
+            if self.log.has(name):
                 self.delete_in([name])
 
     def configuration(
-        self, value_of: Callable[[Domain], JSON] = declared_value
+        self, value_of: Callable[[Domain], JSON] | None = None
     ) -> Configuration:
         return configure(self.declared(), value_of)
+
+
+# endregion

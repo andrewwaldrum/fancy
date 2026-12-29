@@ -162,3 +162,37 @@ log's checkpoints instead of replaying it. Best of three, same machine:
 |---|---|---|---|
 | squash, combine_with | 1.3 ms (was 5.9) | 12.8 ms (was 56.6) | 167.1 ms (was 600.3; 7.7× the baseline) |
 | Value squash, drop_redundant (100 keys) | 5.2 ms (was 55.0) | 51.4 ms (was 83.1) | 578.2 ms (was 900.4) |
+
+## After thinning the Python
+
+Value's checks moved into the core (`Log::write_checked`,
+`value::edit_to_write`), and so did saving and loading at rest
+(`fancy_core::rest`). Measured 2026-12-29 on the checkout's venv (Python
+3.15), best of 5 to 7 runs; `bench/thin_python.json` is the full benchmark
+after.
+
+| operation | before | after |
+|---|---|---|
+| 10k `v[i] = x` on a list, then a read | 21.4 ms | 21.4 ms |
+| 10k `v[k] = x` on a dict, then a read | 22.8 ms | 23.5 ms |
+| 10k `set_in`, then a read | 28.9 ms | 28.4 ms |
+| replace a 100k-node Value, then a read | 39.4 ms | 39.8 ms |
+| 11 saves, a load and `changes_at_rest`, 1k changes | 16.9 ms | 10.5 ms |
+| the same, 10k changes | 184.5 ms | 111.8 ms |
+
+"Before" for the writes is the old unchecked path (`Versioned.write`) with
+the old Python checks left out, so the old methods were a little slower
+still. A checked write costs nothing extra because its step is the one the
+next read would have made. The first version of the check parsed the
+payload to look for negative indices, and was 20–45% slower; it reads only
+the path now.
+
+Two rows of the full benchmark look slower, and aren't: "Value.set_in"
+(194 → 407 ms at 100k) and "replace a big Value" (23 → 54 ms) write and
+never read, so before, their steps never ran. Now each write runs its step.
+Value merge and Value `drop_redundant` moved by up to 30% between runs
+with no change to their code; this machine varies that much.
+
+Saving is quadratic in the log's size over many saves, as before: a head
+lists every change. A save now reads the head the ref names once (it read
+it three times) and puts only the changes the store doesn't hold.

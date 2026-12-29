@@ -116,18 +116,31 @@ JSON never contains a raw newline, so the split is unambiguous.
 |---|---|---|
 | `recipe` | `fj1`, `fb1`, hashes, kinds | 0 |
 | `change` | `Change`, clock order | 1 |
-| `log` | the log under `Versioned`: storing, merging, retiring, rebasing, keyframes, the cached state | 1 |
-| `value` | the persistent value, its canonical JSON, `Value`'s edits, `ValueRules` | 2 |
+| `log` | the log under `Versioned`: storing, merging, retiring, rebasing, keyframes, the cached state; `write_checked` (a change that can't step is never written) | 1 |
+| `value` | the persistent value, its canonical JSON, `Value`'s edits, `ValueRules`, `payload_to_write` (negative indices written as positions) | 2 |
 | `required` | `required` for any rules, and for Value rules by region | 2 |
 | `horizon` | `horizon_of`, `snap_to`, `agreed_clock`, `diverged_clocks` | 2 |
 | `dependent` | `hash_of`, `components`, `component_hash`, `plan` | 2 |
 | `domains` | names, paths, `check`, the line format, `parse`, `dump`, `configure`, `configuration_id`, `parse_value` | 2 |
+| `rest` | heads; `save`, `load`, `take`, `settle`, `changes_at_rest` for any log, through a `StateCodec` | 3 |
 
 Still Python, on purpose: what is mostly Python objects or extension
 points. `squash`'s `Run` and `combine_with` (a user's `diff`); `Memo`;
-`Drift`, `stale` and `propagate` (they write `Dependent`
-edits); the domain kind registry (`register_kind`, each kind's `show`),
-the list edits (`add`, `assign`, `remove`) and `Domains`.
+`StateCodec` and refs or stores of your own (`RefsLike`, `StoreLike`);
+the classes people hold (`Value`, `Dependent` and its `become`,
+`Domains`) and the dataclasses the core reads by attribute (`Domain`,
+`Equation`, `KindRule`, `Spec`); the domain kind registry
+(`register_kind`, each kind's `show`) and the list edits (`add`,
+`assign`, `remove`). Two checks stay on `Value`'s methods, since the
+edits allow more: `+=` takes ints only, and `set_in` and `delete_in` need
+a path (`["set_in", [], v]` replaces the whole value, as squash's
+`replace_whole` does).
+
+Gone rather than moved, as nothing called them: `Dependent.stale` and
+`update`, `stale`, `propagate`, `drift`, `source_hash`, `uses`,
+`cyclic`, `hashes`, `depend_all` (re-pin a set with `plan` and each
+node's `become`, as conflux does), and domains' `lookup`, `rule_of` and
+`declared_value` (`configure` takes `value_of=None`).
 
 ### Values (phase 2)
 
@@ -152,6 +165,14 @@ only the nodes on its path that are shared.
   Python does; `same_value` is the native, stricter comparison.
 - **Payloads are canonical JSON** (`encode_edit`), so the same edit is the
   same change everywhere.
+- **Every edit is checked before it's written** (`ValueLog.write_edit`,
+  which `Value.write` and every edit method use): it's applied to the
+  current state, and one that fails raises and leaves no change, so a bad
+  edit can't sit in the log until the next read. The step is the one the
+  next read would have made, so a write costs no more. A negative list
+  index anywhere on its path is written as the position it means now
+  (`del v[-1]` and `v.set_in(["a", -1], x)` too, not only `v[-1] = x`), so
+  it names the same item after a merge.
 
 Not done: caching each node's canonical bytes, so hashing a state reuses
 unchanged subtrees. It belongs with the Merkle recipe (phase 4).
@@ -393,8 +414,14 @@ A `Versioned` goes at rest by functions (`fancy_types/at_rest.py`, over
   rest, listed by the head before. `history` walks the heads back;
   `changes_at_rest` reads a head's changes when something asks.
 
-States are kept as JSON: as they are by default, or through a
-`StateCodec(to_json, of_json)` for other states. Cost
+The functions are `fancy_core::rest`'s, on any log; Python's are one
+call each, on `versioned.log`. A Python refs object (`RefsLike`: `read`,
+`swap`, `names`) works as a store of your own does, and what it raises
+reaches the caller.
+
+States are kept as JSON: as they are by default (no codec; a Value's is
+converted natively), or through a `StateCodec(to_json, of_json)` for
+other states. Cost
 (`tests/test_at_rest.py`): a Value of 100,000 changes saves in memory in
 about 140 ms, saves again with nothing new in 160 ms, and loads in 210 ms;
 10,000 in a directory (packed) save in 73 ms, again in 17 ms, and load in

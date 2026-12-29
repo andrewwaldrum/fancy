@@ -8,7 +8,7 @@ use fancy_core::compose::{self, Cached, Kept, Layered, Placed};
 use fancy_core::loose::DirStore;
 use fancy_core::pack::PackStore;
 use fancy_core::recipe::{self, Hash, Recipe};
-use fancy_core::refs::{DirRefs, MemoryRefs, RefName, SharedRefs};
+use fancy_core::refs::{DirRefs, MemoryRefs, RefName, Refs, SharedRefs};
 use fancy_core::store::{self, MemoryStore, Meta, Object, SharedStore, Store, StoreError};
 use pyo3::exceptions::{PyFileExistsError, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -435,6 +435,81 @@ fn name_of(name: &str) -> PyResult<RefName> {
     done(RefName::new(name))
 }
 
+/// A Python object as refs: `read(name)` giving a hash or None,
+/// `swap(name, expected, new)` giving whether it swapped, and `names()`.
+/// What it raises reaches the caller unchanged.
+struct PythonRefs(Py<PyAny>);
+
+impl PythonRefs {
+    fn call<T>(
+        &self,
+        name: &str,
+        args: impl for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyTuple>>,
+        read: impl for<'py> FnOnce(&Bound<'py, PyAny>) -> PyResult<T>,
+    ) -> Result<T, StoreError> {
+        Python::attach(|py| {
+            let args = args(py)?;
+            read(&self.0.bind(py).call_method1(name, args)?)
+        })
+        .map_err(kept_raised)
+    }
+}
+
+fn maybe_hash_of(out: &Bound<'_, PyAny>) -> PyResult<Option<Hash>> {
+    maybe_hash(out.extract::<Option<String>>()?.as_deref())
+}
+
+impl Refs for PythonRefs {
+    fn read(&self, name: &RefName) -> Result<Option<Hash>, StoreError> {
+        let name = name.to_string();
+        self.call(
+            "read",
+            |py| pyo3::types::PyTuple::new(py, [name]),
+            maybe_hash_of,
+        )
+    }
+
+    fn swap(
+        &self,
+        name: &RefName,
+        expected: Option<Hash>,
+        new: Option<Hash>,
+    ) -> Result<bool, StoreError> {
+        let text = |hash: Option<Hash>| hash.map(|hash| hash.to_string());
+        let args = (name.to_string(), text(expected), text(new));
+        self.call("swap", |py| args.into_pyobject(py), |out| out.is_truthy())
+    }
+
+    fn names(&self) -> Result<Vec<RefName>, StoreError> {
+        self.call(
+            "names",
+            |py| Ok(pyo3::types::PyTuple::empty(py)),
+            |out| {
+                out.try_iter()?
+                    .map(|item| name_of(item?.extract::<&str>()?))
+                    .collect()
+            },
+        )
+    }
+}
+
+/// The core's refs inside a Refs, or a Python object as refs.
+pub(crate) fn refs_of(object: &Bound<'_, PyAny>) -> SharedRefs {
+    match object.cast::<PyRefs>() {
+        Ok(native) => native.get().inner.clone(),
+        Err(_) => Arc::new(PythonRefs(object.clone().unbind())),
+    }
+}
+
+/// Where a log is kept: a store, its refs and a ref's name.
+pub(crate) fn home_of(
+    store: &Bound<'_, PyAny>,
+    refs: &Bound<'_, PyAny>,
+    name: &str,
+) -> PyResult<(SharedStore, SharedRefs, RefName)> {
+    Ok((store_of(store)?, refs_of(refs), name_of(name)?))
+}
+
 fn maybe_hash(text: Option<&str>) -> PyResult<Option<Hash>> {
     text.map(hash_of_text).transpose()
 }
@@ -507,6 +582,20 @@ pub(crate) fn read_head<'py>(
     py_of_json(py, &head.to_json())
 }
 
+/// A head's changes, in its apply order, read from `store`. KeyError if
+/// the head or one of its changes isn't held.
+#[pyfunction]
+pub(crate) fn changes_at_rest(
+    py: Python<'_>,
+    store: &Bound<'_, PyAny>,
+    hash: &str,
+) -> PyResult<Vec<PyChange>> {
+    let store = store_of(store)?;
+    let hash = hash_of_text(hash)?;
+    let changes = done(py.detach(|| fancy_core::rest::changes_at_rest(store.as_ref(), &hash)))?;
+    Ok(changes.into_iter().map(PyChange::of).collect())
+}
+
 /// Every head from `hash` back through those it replaced, newest first.
 #[pyfunction]
 pub(crate) fn head_history(
@@ -521,20 +610,3 @@ pub(crate) fn head_history(
 }
 
 // endregion
-
-/// Where a head starts: `(base, state, previous)`, without its changes.
-#[pyfunction]
-pub(crate) fn head_start(
-    py: Python<'_>,
-    store: &Bound<'_, PyAny>,
-    hash: &str,
-) -> PyResult<(Option<u64>, String, Option<String>)> {
-    let store = store_of(store)?;
-    let hash = hash_of_text(hash)?;
-    let head = done(py.detach(|| fancy_core::rest::get_head(store.as_ref(), &hash)))?;
-    Ok((
-        head.base,
-        head.state.to_string(),
-        head.previous.map(|d| d.to_string()),
-    ))
-}

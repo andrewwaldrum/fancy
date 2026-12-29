@@ -1,8 +1,8 @@
-//! The core's domain rules. A domain crosses as (name, kind, path,
-//! source, value), an equation as (domain, kind, value, candidates), and
-//! the kind rules as {kind: (path, valued)}. Errors are ValueErrors.
-
-use std::collections::BTreeMap;
+//! The core's domain rules. Domains, equations and kind rules are read by
+//! attribute (a `Domain`, an `Equation`, `KIND_RULES`: {kind: KindRule});
+//! domains come back as (name, kind, path, source, value) and equations as
+//! (domain, kind, value, candidates), for Python to wrap. Errors are
+//! ValueErrors.
 
 use fancy_core::domains::{self, Domain, DomainError, Equation, KindRule, KindRules};
 use fancy_core::value::value_of_serde;
@@ -30,15 +30,22 @@ pub(crate) fn py_of_json<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<
     py_of_value(py, &value_of_serde(value))
 }
 
-fn domain_of(domain: DomainTuple<'_>) -> PyResult<Domain> {
-    let (name, kind, path, source, value) = domain;
+/// A domain, from anything with its fields.
+fn domain_of(domain: &Bound<'_, PyAny>) -> PyResult<Domain> {
     Ok(Domain {
-        name,
-        kind,
-        path,
-        source,
-        value: json_of(&value, 0)?,
+        name: domain.getattr("name")?.extract()?,
+        kind: domain.getattr("kind")?.extract()?,
+        path: domain.getattr("path")?.extract()?,
+        source: domain.getattr("source")?.extract()?,
+        value: json_of(&domain.getattr("value")?, 0)?,
     })
+}
+
+fn domains_of(domains: &Bound<'_, PyAny>) -> PyResult<Vec<Domain>> {
+    domains
+        .try_iter()?
+        .map(|domain| domain_of(&domain?))
+        .collect()
 }
 
 fn tuple_of<'py>(py: Python<'py>, domain: &Domain) -> PyResult<DomainTuple<'py>> {
@@ -51,11 +58,16 @@ fn tuple_of<'py>(py: Python<'py>, domain: &Domain) -> PyResult<DomainTuple<'py>>
     ))
 }
 
-fn rules_of(rules: BTreeMap<String, (bool, bool)>) -> KindRules {
-    rules
-        .into_iter()
-        .map(|(kind, (path, valued))| (kind, KindRule { path, valued }))
-        .collect()
+/// The kind rules, from {kind: anything with `path` and `valued`}.
+fn rules_of(rules: &Bound<'_, PyAny>) -> PyResult<KindRules> {
+    let mut found = KindRules::new();
+    for item in rules.call_method0("items")?.try_iter()? {
+        let (kind, rule): (String, Bound<'_, PyAny>) = item?.extract()?;
+        let path = rule.getattr("path")?.extract()?;
+        let valued = rule.getattr("valued")?.extract()?;
+        found.insert(kind, KindRule { path, valued });
+    }
+    Ok(found)
 }
 
 /// A normalized relative path ("." for the whole tree).
@@ -68,16 +80,16 @@ pub(crate) fn check_path(path: &str) -> PyResult<String> {
 #[pyfunction]
 pub(crate) fn check_domain<'py>(
     py: Python<'py>,
-    domain: DomainTuple<'py>,
-    rules: BTreeMap<String, (bool, bool)>,
+    domain: &Bound<'py, PyAny>,
+    rules: &Bound<'py, PyAny>,
 ) -> PyResult<DomainTuple<'py>> {
-    let checked = domains::check(domain_of(domain)?, &rules_of(rules)).map_err(domain_error)?;
+    let checked = domains::check(domain_of(domain)?, &rules_of(rules)?).map_err(domain_error)?;
     tuple_of(py, &checked)
 }
 
 /// A declaration as one line.
 #[pyfunction]
-pub(crate) fn domain_line(domain: DomainTuple<'_>) -> PyResult<String> {
+pub(crate) fn domain_line(domain: &Bound<'_, PyAny>) -> PyResult<String> {
     Ok(domains::to_line(&domain_of(domain)?))
 }
 
@@ -87,20 +99,16 @@ pub(crate) fn parse_domains<'py>(
     py: Python<'py>,
     text: &str,
     origin: &str,
-    rules: BTreeMap<String, (bool, bool)>,
+    rules: &Bound<'py, PyAny>,
 ) -> PyResult<Vec<DomainTuple<'py>>> {
-    let parsed = domains::parse(text, origin, &rules_of(rules)).map_err(domain_error)?;
+    let parsed = domains::parse(text, origin, &rules_of(rules)?).map_err(domain_error)?;
     parsed.iter().map(|domain| tuple_of(py, domain)).collect()
 }
 
 /// Declarations as lines, sorted.
 #[pyfunction]
-pub(crate) fn dump_domains(domains: Vec<DomainTuple<'_>>) -> PyResult<String> {
-    let domains = domains
-        .into_iter()
-        .map(domain_of)
-        .collect::<PyResult<Vec<_>>>()?;
-    Ok(domains::dump(&domains))
+pub(crate) fn dump_domains(domains: &Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(domains::dump(&domains_of(domains)?))
 }
 
 /// The equations the declarations give. `value_of(domain tuple)` gives a
@@ -109,13 +117,10 @@ pub(crate) fn dump_domains(domains: Vec<DomainTuple<'_>>) -> PyResult<String> {
 #[pyo3(signature = (domains, value_of = None))]
 pub(crate) fn configure<'py>(
     py: Python<'py>,
-    domains: Vec<DomainTuple<'py>>,
+    domains: &Bound<'py, PyAny>,
     value_of: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Vec<EquationTuple<'py>>> {
-    let domains = domains
-        .into_iter()
-        .map(domain_of)
-        .collect::<PyResult<Vec<_>>>()?;
+    let domains = domains_of(domains)?;
     let equations = match value_of {
         None => domains::configure(&domains, &mut domains::declared_value)
             .map_err(|never| match never {})?,
@@ -145,17 +150,19 @@ pub(crate) fn configure<'py>(
 
 /// The configuration's content id.
 #[pyfunction]
-pub(crate) fn configuration_id(equations: Vec<EquationTuple<'_>>) -> PyResult<String> {
+pub(crate) fn configuration_id(equations: &Bound<'_, PyAny>) -> PyResult<String> {
     let equations = equations
-        .into_iter()
-        .map(|(domain, kind, value, candidates)| {
+        .try_iter()?
+        .map(|equation| {
+            let equation = equation?;
             Ok(Equation {
-                domain,
-                kind,
-                value: json_of(&value, 0)?,
-                candidates: candidates
-                    .iter()
-                    .map(|v| json_of(v, 0))
+                domain: equation.getattr("domain")?.extract()?,
+                kind: equation.getattr("kind")?.extract()?,
+                value: json_of(&equation.getattr("value")?, 0)?,
+                candidates: equation
+                    .getattr("candidates")?
+                    .try_iter()?
+                    .map(|v| json_of(&v?, 0))
                     .collect::<PyResult<_>>()?,
             })
         })

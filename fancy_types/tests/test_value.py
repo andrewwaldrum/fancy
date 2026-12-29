@@ -314,6 +314,75 @@ class SetTests(unittest.TestCase):
                 Value(initial, replica="a").add(1)
 
 
+class WriteTests(unittest.TestCase):
+    """Every edit is checked against the value before it's written."""
+
+    def test_a_bad_edit_raises_and_writes_nothing(self):
+        cases = [
+            ([0], ["set_item", 1, 0], IndexError),
+            ([0], ["set_in", [3, "x"], 0], IndexError),
+            ({"a": 1}, ["set_in", ["a", "b"], 0], TypeError),
+            ({}, ["delete_in", [0]], TypeError),
+            ([], ["delete_in", [0]], IndexError),
+            (1, ["append", 2], TypeError),
+            ({}, ["set_item", "k", {1}], TypeError),
+            (set(), ["add", [1]], TypeError),
+            ({}, ["explode"], ValueError),
+            ({}, ["set_in", "a", 1], TypeError),
+            (2**64 - 1, ["increment", 1], OverflowError),
+        ]
+        for initial, edit, error in cases:
+            v = Value(initial, replica="a")
+            with self.assertRaises(error, msg=edit):
+                v.write(edit, replica="a")
+            self.assertEqual(v.hashes(), set(), edit)
+            self.assertEqual(v.clock, 0, edit)
+            self.assertEqual(v.value, initial, edit)
+
+    def test_a_bad_edit_leaves_earlier_ones(self):
+        v = Value([], replica="a")
+        for i in range(300):
+            v.append(i)
+        with self.assertRaises(IndexError):
+            v[300] = "x"
+        v[-1] = "last"
+        self.assertEqual(len(v.hashes()), 301)
+        self.assertEqual(v.clock, 301)
+        self.assertEqual(v[299], "last")
+
+    def test_negative_indices_name_the_same_item_after_a_merge(self):
+        for write in [
+            lambda v: v.__setitem__(-1, "x"),
+            lambda v: v.__delitem__(-1),
+            lambda v: v.set_in([-1], "x"),
+        ]:
+            # b's append sorts first (replica "a" < "b"), so a -1 written as
+            # it is would mean "r" once merged, not the "q" it meant here.
+            a, b = replicas(["p", "q"], "b", "a")
+            write(a)
+            b.append("r")
+            sync(a, b)
+            self.assertEqual(a.value, b.value)
+            self.assertIn("r", a.value)
+
+    def test_a_negative_index_is_written_as_a_position(self):
+        v = Value({"a": [[1], [2, 3]]}, replica="a")
+        v.set_in(["a", -1, -2], 9)
+        del v["a"]
+        (change,) = [c for c in v.changes() if b"set_in" in c.payload]
+        self.assertEqual(change.payload, b'["set_in",["a",1,0],9]')
+
+    def test_writes_are_checked_quickly(self):
+        import time
+
+        v = Value({}, replica="a")
+        started = time.perf_counter()
+        for i in range(20_000):
+            v[str(i % 1000)] = i
+        took = time.perf_counter() - started
+        self.assertLess(took, 2.0, f"20k checked writes took {took:.2f}s")
+
+
 class ConvergenceTests(unittest.TestCase):
     def test_replicas_need_distinct_names(self):
         # Two handles sharing a replica name write identical changes, which

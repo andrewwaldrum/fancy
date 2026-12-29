@@ -8,6 +8,7 @@ use fancy_core::change::{Change, ClockOrder};
 use fancy_core::log::{Log, LogError, Rules};
 use fancy_core::recipe::{self, Hash, Kind};
 use fancy_core::required::required as required_by_trial;
+use fancy_core::rest::{RestError, StateCodec};
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PySet;
@@ -137,6 +138,46 @@ pub(crate) fn done<T>(result: Result<T, LogError<PyErr>>) -> PyResult<T> {
     let value = value?;
     key_error?;
     Ok(value)
+}
+
+// endregion
+
+// region: at rest
+
+/// A `StateCodec` from Python (anything with `to_json(state)` and
+/// `of_json(json)`), or None for states that are JSON already.
+pub(crate) struct PyCodec(pub(crate) Option<Py<PyAny>>);
+
+impl StateCodec<PyRules> for PyCodec {
+    fn to_json(&self, state: &Py<PyAny>) -> PyResult<serde_json::Value> {
+        Python::attach(|py| match &self.0 {
+            None => crate::json_of(state.bind(py), 0),
+            Some(codec) => crate::json_of(codec.call_method1(py, "to_json", (state,))?.bind(py), 0),
+        })
+    }
+
+    fn of_json(&self, json: &serde_json::Value) -> PyResult<Py<PyAny>> {
+        Python::attach(|py| {
+            let value = crate::domains::py_of_json(py, json)?;
+            match &self.0 {
+                None => Ok(value.unbind()),
+                Some(codec) => codec.call_method1(py, "of_json", (value,)),
+            }
+        })
+    }
+}
+
+/// Raises what went wrong at rest as Python would: a store's error as the
+/// store's, a rule's or codec's as itself.
+pub(crate) fn rest_done<T>(result: Result<T, RestError<PyErr>>) -> PyResult<T> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(RestError::Store(error)) => crate::store::done(Err(error)),
+        Err(RestError::Log(error)) => done(Err(error)),
+        Err(RestError::OtherInitial { head }) => Err(PyValueError::new_err(format!(
+            "head {head} started from another initial state than this log"
+        ))),
+    }
 }
 
 // endregion
@@ -343,57 +384,65 @@ macro_rules! log_methods {
                 Ok(())
             }
 
-            /// Puts every change held and this log's head into `store`: the
-            /// head starts from the log-state at `state` and replaced
-            /// `previous`. Returns the head's hash.
-            #[pyo3(signature = (store, state, previous))]
-            fn save(&self, py: Python<'_>, store: &Bound<'_, PyAny>, state: &str, previous: Option<&str>) -> PyResult<String> {
-                let store = crate::store::store_of(store)?;
-                let state = crate::hash_of_text(state)?;
-                let previous = previous.map(crate::hash_of_text).transpose()?;
-                let log = &self.log;
-                let saved = py.detach(|| {
-                    if self.through.as_ref().is_none_or(|t| !std::sync::Arc::ptr_eq(t, &store)) {
-                        fancy_core::rest::put_changes(log, store.as_ref())?;
-                    }
-                    let head = fancy_core::rest::Head::of_log(log, state, previous);
-                    fancy_core::rest::put_head(store.as_ref(), &head)
-                });
-                crate::store::done(saved).map(|d| d.to_string())
-            }
+            // The rules (and a codec) may be Python, so these stay attached.
 
-            /// The hash this log's head would have, without putting it.
-            #[pyo3(signature = (state, previous))]
-            fn head_hash(&self, state: &str, previous: Option<&str>) -> PyResult<String> {
-                let state = crate::hash_of_text(state)?;
-                let previous = previous.map(crate::hash_of_text).transpose()?;
-                let head = fancy_core::rest::Head::of_log(&self.log, state, previous);
-                Ok(fancy_core::rest::head_hash(&head).to_string())
-            }
-
-            /// Takes what a head in `store` holds that this log lacks: its
-            /// changes after this log's base (read from the store), what it
-            /// retired, and its clock. Start from the head's state first
-            /// (rebase), if it's newer.
-            fn take_head(&mut self, py: Python<'_>, store: &Bound<'_, PyAny>, head: &str) -> PyResult<usize> {
+            /// Takes what a head in `store` holds that this log lacks (see
+            /// `fancy_core::rest::take`). Returns how many changes it took.
+            #[pyo3(signature = (store, head, codec = None))]
+            fn take(&mut self, store: &Bound<'_, PyAny>, head: &str, codec: Option<Py<PyAny>>) -> PyResult<usize> {
                 let store = crate::store::store_of(store)?;
                 let hash = crate::hash_of_text(head)?;
-                let log = &self.log;
-                let (head, taken) = crate::store::done(py.detach(|| {
-                    let head = fancy_core::rest::get_head(store.as_ref(), &hash)?;
-                    let taken = fancy_core::rest::changes_to_take(log, store.as_ref(), &head)?;
-                    Ok((head, taken))
-                }))?;
-                let count = taken.len();
-                for (retired, clock) in &head.retired {
-                    self.log.retire(*retired, *clock);
-                }
-                let merged = done(self.log.merge(taken.iter().cloned()));
-                self.log.see(head.clock);
+                let codec = crate::log::PyCodec(codec);
+                let log = &mut self.log;
+                let taken = crate::log::rest_done(fancy_core::rest::take(log, store.as_ref(), &codec, &hash));
                 self.changed();
-                merged?;
+                let taken = taken?;
                 crate::log::put_through(&self.through, &self.log, &taken)?;
-                Ok(count)
+                Ok(taken.len())
+            }
+
+            /// Takes what the head a ref names holds (see `take`). Returns
+            /// the head's hash, or None if the ref isn't there.
+            #[pyo3(signature = (store, refs, name, codec = None))]
+            fn load(&mut self, store: &Bound<'_, PyAny>, refs: &Bound<'_, PyAny>, name: &str, codec: Option<Py<PyAny>>) -> PyResult<Option<String>> {
+                let (store, refs, name) = crate::store::home_of(store, refs, name)?;
+                let codec = crate::log::PyCodec(codec);
+                let log = &mut self.log;
+                let loaded = crate::log::rest_done(fancy_core::rest::load(log, store.as_ref(), refs.as_ref(), &name, &codec));
+                self.changed();
+                let Some(loaded) = loaded? else {
+                    return Ok(None);
+                };
+                crate::log::put_through(&self.through, &self.log, &loaded.taken)?;
+                Ok(Some(loaded.head.to_string()))
+            }
+
+            /// Puts this log at rest under a ref (see
+            /// `fancy_core::rest::save`). Returns the head's hash.
+            #[pyo3(signature = (store, refs, name, codec = None))]
+            fn save(&mut self, store: &Bound<'_, PyAny>, refs: &Bound<'_, PyAny>, name: &str, codec: Option<Py<PyAny>>) -> PyResult<String> {
+                let (store, refs, name) = crate::store::home_of(store, refs, name)?;
+                let codec = crate::log::PyCodec(codec);
+                let log = &mut self.log;
+                let saved = crate::log::rest_done(fancy_core::rest::save(log, store.as_ref(), refs.as_ref(), &name, &codec));
+                self.changed();
+                let saved = saved?;
+                crate::log::put_through(&self.through, &self.log, &saved.taken)?;
+                Ok(saved.head.to_string())
+            }
+
+            /// Folds history through a clock into a keyframe, and saves
+            /// (see `fancy_core::rest::settle`). Returns the head's hash.
+            #[pyo3(signature = (store, refs, name, through, codec = None))]
+            fn settle(&mut self, store: &Bound<'_, PyAny>, refs: &Bound<'_, PyAny>, name: &str, through: u64, codec: Option<Py<PyAny>>) -> PyResult<String> {
+                let (store, refs, name) = crate::store::home_of(store, refs, name)?;
+                let codec = crate::log::PyCodec(codec);
+                let log = &mut self.log;
+                let saved = crate::log::rest_done(fancy_core::rest::settle(log, store.as_ref(), refs.as_ref(), &name, through, &codec));
+                self.changed();
+                let saved = saved?;
+                crate::log::put_through(&self.through, &self.log, &saved.taken)?;
+                Ok(saved.head.to_string())
             }
 
             // endregion

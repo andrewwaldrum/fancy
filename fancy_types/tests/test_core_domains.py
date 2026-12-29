@@ -124,3 +124,41 @@ class ConfigurationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReadByAttributeTests(unittest.TestCase):
+    """The core reads a domain's, an equation's and a kind rule's fields by
+    attribute: anything with them will do, and one missing is said."""
+
+    def test_anything_with_the_fields_is_a_domain(self):
+        from types import SimpleNamespace
+
+        plain = SimpleNamespace(
+            name="numpy", kind="external", path=None, source="pypi", value="2.0"
+        )
+        self.assertEqual(
+            domains.to_line(plain),
+            domains.to_line(domains.Domain("numpy", "external", None, "pypi", "2.0")),
+        )
+        self.assertEqual(domains.check(plain).name, "numpy")
+
+    def test_a_missing_field_is_said(self):
+        from types import SimpleNamespace
+
+        for broken in [
+            SimpleNamespace(name="n", kind="meta", path=None, source=None),
+            SimpleNamespace(name=1, kind="meta", path=None, source=None, value=1),
+        ]:
+            with self.assertRaises((AttributeError, TypeError), msg=broken):
+                domains.dump([broken])
+
+    def test_a_kind_rule_of_your_own_is_read(self):
+        rule = domains.KindRule(True, False, "a place, no value")
+        domains.register_kind("place-for-a-test", rule)
+        try:
+            with self.assertRaises(domains.DomainError):
+                domains.check(domains.Domain("p", "place-for-a-test"))  # needs a path
+            placed = domains.check(domains.Domain("p", "place-for-a-test", "a/c"))
+            self.assertEqual(placed.path, "a/c")
+        finally:
+            del domains.KIND_RULES["place-for-a-test"]

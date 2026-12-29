@@ -1,0 +1,317 @@
+[
+ {
+  "operation": "write changes",
+  "size": 100,
+  "seconds": 0.0001783330226317048
+ },
+ {
+  "operation": "write changes",
+  "size": 1000,
+  "seconds": 0.0013052080757915974
+ },
+ {
+  "operation": "write changes",
+  "size": 10000,
+  "seconds": 0.014399750041775405
+ },
+ {
+  "operation": "write changes",
+  "size": 100000,
+  "seconds": 0.1677565419813618
+ },
+ {
+  "operation": "Value.append",
+  "size": 100,
+  "seconds": 0.0002372909802943468
+ },
+ {
+  "operation": "Value.append",
+  "size": 1000,
+  "seconds": 0.0019435420399531722
+ },
+ {
+  "operation": "Value.append",
+  "size": 10000,
+  "seconds": 0.021774000022560358
+ },
+ {
+  "operation": "Value.append",
+  "size": 100000,
+  "seconds": 0.22486254188697785
+ },
+ {
+  "operation": "read value (replay)",
+  "size": 100,
+  "seconds": 4.316610284149647e-05
+ },
+ {
+  "operation": "read value (replay)",
+  "size": 1000,
+  "seconds": 0.0002364589599892497
+ },
+ {
+  "operation": "read value (replay)",
+  "size": 10000,
+  "seconds": 0.0024422500282526016
+ },
+ {
+  "operation": "read value (replay)",
+  "size": 100000,
+  "seconds": 0.03423991601448506
+ },
+ {
+  "operation": "merge into a new replica",
+  "size": 100,
+  "seconds": 9.266694542020559e-05
+ },
+ {
+  "operation": "merge into a new replica",
+  "size": 1000,
+  "seconds": 0.00016416702419519424
+ },
+ {
+  "operation": "merge into a new replica",
+  "size": 10000,
+  "seconds": 0.0020763339707627892
+ },
+ {
+  "operation": "merge into a new replica",
+  "size": 100000,
+  "seconds": 0.028268625028431416
+ },
+ {
+  "operation": "sync two replicas (n/2 each)",
+  "size": 100,
+  "seconds": 0.00020150002092123032
+ },
+ {
+  "operation": "sync two replicas (n/2 each)",
+  "size": 1000,
+  "seconds": 0.0020904999691993
+ },
+ {
+  "operation": "sync two replicas (n/2 each)",
+  "size": 10000,
+  "seconds": 0.05590858298819512
+ },
+ {
+  "operation": "sync two replicas (n/2 each)",
+  "size": 100000,
+  "seconds": 0.2796332079451531
+ },
+ {
+  "operation": "Versioned.sync (n/2 each)",
+  "size": 100,
+  "seconds": 3.937492147088051e-05
+ },
+ {
+  "operation": "Versioned.sync (n/2 each)",
+  "size": 1000,
+  "seconds": 0.00024020799901336432
+ },
+ {
+  "operation": "Versioned.sync (n/2 each)",
+  "size": 10000,
+  "seconds": 0.003039457951672375
+ },
+ {
+  "operation": "Versioned.sync (n/2 each)",
+  "size": 100000,
+  "seconds": 0.054696000064723194
+ },
+ {
+  "operation": "hash every change",
+  "size": 100,
+  "seconds": 7.06670107319951e-05
+ },
+ {
+  "operation": "hash every change",
+  "size": 1000,
+  "seconds": 0.0006474999245256186
+ },
+ {
+  "operation": "hash every change",
+  "size": 10000,
+  "seconds": 0.006631250027567148
+ },
+ {
+  "operation": "hash every change",
+  "size": 100000,
+  "seconds": 0.06898208300117403
+ },
+ {
+  "operation": "squash, drop_redundant",
+  "size": 100,
+  "seconds": 0.0015182499773800373
+ },
+ {
+  "operation": "squash, drop_redundant",
+  "size": 1000,
+  "seconds": 0.13899129093624651
+ },
+ {
+  "operation": "squash, drop_redundant",
+  "size": 10000,
+  "seconds": 15.203709291992709
+ },
+ {
+  "operation": "squash, combine_with",
+  "size": 100,
+  "seconds": 0.0002264579525217414
+ },
+ {
+  "operation": "squash, combine_with",
+  "size": 1000,
+  "seconds": 0.0015262499218806624
+ },
+ {
+  "operation": "squash, combine_with",
+  "size": 10000,
+  "seconds": 0.03192758304066956
+ },
+ {
+  "operation": "squash, combine_with",
+  "size": 100000,
+  "seconds": 0.17225750000216067
+ },
+ {
+  "operation": "keyframe + rebase",
+  "size": 100,
+  "seconds": 6.383296567946672e-05
+ },
+ {
+  "operation": "keyframe + rebase",
+  "size": 1000,
+  "seconds": 0.00037412496749311686
+ },
+ {
+  "operation": "keyframe + rebase",
+  "size": 10000,
+  "seconds": 0.005178874940611422
+ },
+ {
+  "operation": "keyframe + rebase",
+  "size": 100000,
+  "seconds": 0.10347583307884634
+ },
+ {
+  "operation": "hash a state, json + sha256 (n nodes)",
+  "size": 100,
+  "seconds": 0.00011575000826269388
+ },
+ {
+  "operation": "hash a state, json + sha256 (n nodes)",
+  "size": 1000,
+  "seconds": 0.00010995904449373484
+ },
+ {
+  "operation": "hash a state, json + sha256 (n nodes)",
+  "size": 10000,
+  "seconds": 0.0008987500332295895
+ },
+ {
+  "operation": "hash a state, json + sha256 (n nodes)",
+  "size": 100000,
+  "seconds": 0.009243041044101119
+ },
+ {
+  "operation": "hash a state, core (n nodes)",
+  "size": 100,
+  "seconds": 3.6375015042722225e-05
+ },
+ {
+  "operation": "hash a state, core (n nodes)",
+  "size": 1000,
+  "seconds": 8.062506094574928e-05
+ },
+ {
+  "operation": "hash a state, core (n nodes)",
+  "size": 10000,
+  "seconds": 0.0007027500541880727
+ },
+ {
+  "operation": "hash a state, core (n nodes)",
+  "size": 100000,
+  "seconds": 0.008169042062945664
+ },
+ {
+  "operation": "replace a big Value (n nodes)",
+  "size": 100,
+  "seconds": 0.00010062498040497303
+ },
+ {
+  "operation": "replace a big Value (n nodes)",
+  "size": 1000,
+  "seconds": 0.00033458403777331114
+ },
+ {
+  "operation": "replace a big Value (n nodes)",
+  "size": 10000,
+  "seconds": 0.004844166920520365
+ },
+ {
+  "operation": "replace a big Value (n nodes)",
+  "size": 100000,
+  "seconds": 0.05378095794003457
+ },
+ {
+  "operation": "Value.set_in, 100 keys",
+  "size": 100,
+  "seconds": 0.0005217919824644923
+ },
+ {
+  "operation": "Value.set_in, 100 keys",
+  "size": 1000,
+  "seconds": 0.003390875062905252
+ },
+ {
+  "operation": "Value.set_in, 100 keys",
+  "size": 10000,
+  "seconds": 0.036622249986976385
+ },
+ {
+  "operation": "Value.set_in, 100 keys",
+  "size": 100000,
+  "seconds": 0.4064832499716431
+ },
+ {
+  "operation": "Value merge into a new replica",
+  "size": 100,
+  "seconds": 0.0001658330438658595
+ },
+ {
+  "operation": "Value merge into a new replica",
+  "size": 1000,
+  "seconds": 0.0017007499700412154
+ },
+ {
+  "operation": "Value merge into a new replica",
+  "size": 10000,
+  "seconds": 0.019127374980598688
+ },
+ {
+  "operation": "Value merge into a new replica",
+  "size": 100000,
+  "seconds": 0.23193087498657405
+ },
+ {
+  "operation": "Value squash, drop_redundant (100 keys)",
+  "size": 100,
+  "seconds": 0.0005593330133706331
+ },
+ {
+  "operation": "Value squash, drop_redundant (100 keys)",
+  "size": 1000,
+  "seconds": 0.09526566707063466
+ },
+ {
+  "operation": "Value squash, drop_redundant (100 keys)",
+  "size": 10000,
+  "seconds": 0.06202108401339501
+ },
+ {
+  "operation": "Value squash, drop_redundant (100 keys)",
+  "size": 100000,
+  "seconds": 0.6944282080512494
+ }
+]

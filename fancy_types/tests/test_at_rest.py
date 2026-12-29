@@ -9,7 +9,6 @@ from tempfile import TemporaryDirectory
 
 from fancy_types import Change, Value, Versioned, _core, combine_with, repository
 from fancy_types.at_rest import (
-    JSON_STATE,
     StateCodec,
     changes_at_rest,
     history,
@@ -19,7 +18,7 @@ from fancy_types.at_rest import (
     take,
     write_through,
 )
-from fancy_types.store import Repository, memory_store
+from fancy_types.store import Repository, memory_refs, memory_store
 
 
 def counter(initial=0):
@@ -383,6 +382,69 @@ class WriteThroughTests(unittest.TestCase):
 # endregion
 
 # region: performance
+
+
+class YourOwnTests(unittest.TestCase):
+    """Refs and codecs of your own: what they raise reaches you as raised."""
+
+    def saved(self, refs, codec=None, mine=None):
+        mine = mine or counter()
+        mine.write(1, replica="a")
+        return save(mine, Repository(memory_store(), refs, None), "h", codec)
+
+    def test_what_your_refs_raise_reaches_you(self):
+        class NoSwaps:
+            def read(self, name):
+                return None
+
+            def swap(self, name, expected, new):
+                raise RuntimeError("no swaps today")
+
+        with self.assertRaisesRegex(RuntimeError, "no swaps today"):
+            self.saved(NoSwaps())
+
+    def test_refs_that_dont_give_a_hash_are_refused(self):
+        class Odd:
+            def __init__(self, read):
+                self.read = lambda name: read
+
+            def swap(self, name, expected, new):
+                return True
+
+        for read in ["not a hash", 7]:
+            with self.assertRaises((ValueError, TypeError), msg=read):
+                self.saved(Odd(read))
+
+    def test_refs_without_a_method_are_refused(self):
+        class ReadOnly:
+            def read(self, name):
+                return None
+
+        with self.assertRaises(AttributeError):
+            self.saved(ReadOnly())
+
+    def test_what_your_codec_raises_reaches_you(self):
+        def refuse(state):
+            raise LookupError("no json for you")
+
+        with self.assertRaisesRegex(LookupError, "no json for you"):
+            self.saved(memory_refs(), StateCodec(refuse, refuse))
+
+    def test_a_codec_that_gives_what_isnt_json_is_refused(self):
+        with self.assertRaises(TypeError):
+            self.saved(memory_refs(), StateCodec(lambda s: {1, 2}, frozenset))
+
+    def test_a_value_takes_a_codec_too(self):
+        home = repository()
+        doubled = StateCodec(lambda s: {"half": s}, lambda j: j["half"])
+        mine = Value(3, replica="a")
+        mine += 1
+        save(mine, home, "v", doubled)
+        again = Value(3, replica="a")
+        load(again, home, "v", doubled)
+        self.assertEqual(again.value, 4)
+        with self.assertRaisesRegex(ValueError, "another initial state"):
+            load(Value(3, replica="a"), home, "v")  # kept as {"half": 3}
 
 
 class PerformanceTests(unittest.TestCase):

@@ -18,7 +18,11 @@ names: those are only for finding what to re-pin), so it changes when
 the thing changes or when it is re-pinned to a new version of something
 it uses. That is what makes it reactive: change `g`, and `f`'s pin on it
 is stale; re-pin it, and `f` has a new hash, so whatever uses `f` is
-stale in turn. `propagate` does that through a whole set at once.
+stale in turn. `plan` says what a whole set should be, and each one's
+`become` makes it so:
+
+    >>> for name, spec in plan(nodes, {"numpy": "2.0"}).items():
+    ...     nodes[name].become(spec)
 
 The graph work (hashes, components, the plan) is the Rust core's
 (`fancy_core::dependent`), the reference.
@@ -39,14 +43,13 @@ different names both keep theirs; pinning the same name, the later wins.
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Protocol
 
 from fancy_types.change import OrderKey, clock_order
 from fancy_types import _core
-from fancy_types.hashing import Hash, object_id
+from fancy_types.hashing import Hash
 from fancy_types.lists import as_list
 from fancy_types.value import Value
 
@@ -57,15 +60,6 @@ Pins = Mapping[Name, "Hash | None"]
 """Names and versions (hashes). None means the name is gone."""
 
 EMPTY = {"content": None, "depends": {}}
-
-
-def source_hash(obj: Any) -> Hash:
-    """The hash of a function's or class's source code.
-
-    Raises:
-        OSError, TypeError: If its source can't be found.
-    """
-    return object_id("blob", inspect.getsource(obj))
 
 
 def hash_of(content: Hash | None, depends: Pins) -> Hash:
@@ -99,25 +93,17 @@ class Spec:
 
 @dataclass(frozen=True)
 class Drift:
-    """A pin that no longer matches what it names."""
+    """A pin that changed."""
 
     pinned: Hash | None
-    """The version the dependent was made against; None if it's new."""
+    """The version it was pinned to; None if it's new."""
     current: Hash | None
-    """The version there is now; None if it's gone."""
+    """The version it's pinned to now; None if it's gone."""
 
 
-def drift(pinned: Mapping[Name, Hash], current: Pins) -> dict[Name, Drift]:
-    """The pins that differ from `current`. A name `current` doesn't
-    mention isn't judged; one mapped to None is gone."""
-    return {
-        name: Drift(pin, current[name])
-        for name, pin in pinned.items()
-        if name in current and current[name] != pin
-    }
-
-
-def pin_changes(before: Mapping[Name, Hash], after: Mapping[Name, Hash]):
+def pin_changes(
+    before: Mapping[Name, Hash], after: Mapping[Name, Hash]
+) -> dict[Name, Drift]:
     """Every pin that differs between two sets of pins: changed, new
     (pinned None), or gone (current None)."""
     names = sorted({*before, *after})
@@ -165,10 +151,6 @@ class Dependent(Value):
         # Copied: the log steps its state in place, so a kept dict would change.
         return Spec(state["content"], dict(state["depends"]))
 
-    def stale(self, current: Pins) -> dict[Name, Drift]:
-        """The pins that differ from `current` versions (see `drift`)."""
-        return drift(self.depends, current)
-
     # --- writing ---
 
     def set_content(self, hash: Hash | None) -> None:
@@ -180,10 +162,6 @@ class Dependent(Value):
         if self.depends.get(name) != hash:
             self.set_in(["depends", name], hash)
 
-    def depend_all(self, pins: Pins) -> None:
-        for name, hash in pins.items():
-            self.depend(name, hash)
-
     def forget(self, names: Name | Iterable[Name]) -> None:
         """Stops depending on one name or several."""
         held = self.depends
@@ -191,53 +169,25 @@ class Dependent(Value):
             if name in held:
                 self.delete_in(["depends", name])
 
-    def update(self, current: Pins) -> dict[Name, Drift]:
-        """Re-pins the stale names to their current versions; a name now
-        gone is forgotten. Returns what changed."""
-        found = self.stale(current)
-        for name, d in found.items():
-            if d.current is None:
-                self.forget(name)
-            else:
-                self.depend(name, d.current)
-        return found
-
     def become(self, spec: Node) -> dict[Name, Drift]:
         """Makes its content and pins exactly `spec`'s: pins it lacks are
         forgotten. Returns the pins that changed."""
         before = self.depends
         self.set_content(spec.content)
         self.forget([name for name in before if name not in spec.depends])
-        self.depend_all(spec.depends)
+        for name, hash in spec.depends.items():
+            self.depend(name, hash)
         return pin_changes(before, spec.depends)
 
 
-# ===================================================================
-# A set of dependents: the reactive part
-# ===================================================================
-
-
-def as_tuples(nodes: Mapping[Name, Node]) -> dict[Name, tuple]:
-    """Nodes as the core takes them: name -> (content, pins)."""
-    return {name: (node.content, dict(node.depends)) for name, node in nodes.items()}
-
-
-def uses(nodes: Mapping[Name, Node], name: Name) -> list[Name]:
-    """The names `name` pins that are themselves in `nodes`."""
-    return sorted(n for n in nodes[name].depends if n in nodes)
+# region: a set of dependents, the reactive part
 
 
 def components(nodes: Mapping[Name, Node]) -> list[list[Name]]:
     """The nodes grouped into strongly connected components (a cycle, or
     one node), each after the components it uses (Tarjan's algorithm,
     without recursion, so deep chains are fine)."""
-    return _core.components(as_tuples(nodes))
-
-
-def cyclic(nodes: Mapping[Name, Node], members: list[Name]) -> bool:
-    """Whether a component is a cycle: more than one member, or one that
-    pins itself."""
-    return len(members) > 1 or members[0] in nodes[members[0]].depends
+    return _core.components(nodes)
 
 
 def dependency_order(nodes: Mapping[Name, Node]) -> list[Name]:
@@ -249,7 +199,7 @@ def component_hash(
     nodes: Mapping[Name, Node], members: list[Name], current: Pins
 ) -> Hash:
     """One hash for a cycle: every member's content and outside pins."""
-    return _core.component_hash(as_tuples(nodes), list(members), dict(current))
+    return _core.component_hash(nodes, list(members), dict(current))
 
 
 def plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, Spec]:
@@ -257,33 +207,9 @@ def plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, Spec]:
     node is set to that node's planned hash (or, inside a cycle, the
     cycle's component hash); each pin on an `external` name is set to that
     version, or dropped if it's None. Pins on names in neither are kept as
-    they are. Nothing is written."""
-    planned = _core.plan(as_tuples(nodes), dict(external))
+    they are. Nothing is written: each node's `become` makes it so."""
+    planned = _core.plan(nodes, dict(external))
     return {name: Spec(content, depends) for name, (content, depends) in planned}
 
 
-def hashes(nodes: Mapping[Name, Node]) -> dict[Name, Hash]:
-    return {name: hash_of(n.content, n.depends) for name, n in nodes.items()}
-
-
-def stale(
-    nodes: Mapping[Name, Node], external: Pins = {}
-) -> dict[Name, dict[Name, Drift]]:
-    """Each node's pins that differ from the plan."""
-    planned = plan(nodes, external)
-    found = {
-        name: pin_changes(node.depends, planned[name].depends)
-        for name, node in nodes.items()
-    }
-    return {name: d for name, d in found.items() if d}
-
-
-def propagate(
-    nodes: Mapping[Name, Dependent], external: Pins = {}
-) -> dict[Name, dict[Name, Drift]]:
-    """Re-pins every stale dependent to the plan, so a change reaches
-    everything that uses it, however indirectly. Returns what each
-    re-pinned dependent changed."""
-    planned = plan(nodes, external)
-    changed = {name: nodes[name].become(spec) for name, spec in planned.items()}
-    return {name: d for name, d in changed.items() if d}
+# endregion

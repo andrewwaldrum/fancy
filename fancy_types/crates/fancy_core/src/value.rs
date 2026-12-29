@@ -544,6 +544,54 @@ fn delete_in(state: &mut Value, outer: &[Value], last: &Value) -> Result<(), Edi
 
 // endregion
 
+// region: writing an edit
+
+/// An edit, as its JSON, to write against `state`: each negative list
+/// index on its path made the position it means now, so that replayed
+/// after another replica's changes it still names the same item. Only the
+/// path is read, so it costs what the path does. Anything else, a
+/// malformed edit too, comes back as it is: applying it refuses what's
+/// wrong.
+pub fn edit_to_write(state: &Value, mut edit: serde_json::Value) -> serde_json::Value {
+    let Some(parts) = edit.as_array_mut() else {
+        return edit;
+    };
+    let kind = parts.first().and_then(serde_json::Value::as_str);
+    let (one_key, a_path) = (
+        kind == Some("set_item"),
+        matches!(kind, Some("set_in" | "delete_in")),
+    );
+    match parts.get_mut(1) {
+        Some(key) if one_key => fix_positions(state, std::slice::from_mut(key)),
+        Some(serde_json::Value::Array(path)) if a_path => fix_positions(state, path),
+        _ => {}
+    }
+    edit
+}
+
+/// Makes each negative list index a path reaches in `state` a position.
+/// An index out of range, or a key past what `state` holds, is left for
+/// the edit to refuse or make.
+fn fix_positions(state: &Value, path: &mut [serde_json::Value]) {
+    let mut target = Some(state);
+    for key in path {
+        target = match (target, key.as_i64()) {
+            (Some(Value::List(items)), Some(n)) => {
+                let at = if n < 0 { n + items.len() as i64 } else { n };
+                let item = usize::try_from(at).ok().and_then(|at| items.get(at));
+                if n < 0 && item.is_some() {
+                    *key = serde_json::Value::from(at);
+                }
+                item
+            }
+            (Some(Value::Map(entries)), _) => key.as_str().and_then(|name| entries.get(name)),
+            _ => None,
+        };
+    }
+}
+
+// endregion
+
 // region: rules
 
 /// The state after a change whose payload is an edit.
@@ -758,6 +806,104 @@ mod tests {
             started.elapsed().as_millis() < 500,
             "{:?}",
             started.elapsed()
+        );
+    }
+
+    fn to_write(state: &str, payload: &str) -> String {
+        let edit = serde_json::from_str(payload).unwrap();
+        let written = edit_to_write(&json(state), edit);
+        String::from_utf8(recipe::canonical_json(&written)).unwrap()
+    }
+
+    #[test]
+    fn a_negative_index_is_written_as_the_position_it_means_now() {
+        let cases = [
+            ("[0,0,0]", r#"["set_item",-1,5]"#, r#"["set_item",2,5]"#),
+            ("[0,0,0]", r#"["set_item",-3,5]"#, r#"["set_item",0,5]"#),
+            ("[0,0]", r#"["delete_in",[-2]]"#, r#"["delete_in",[0]]"#),
+            (
+                r#"{"a":[[1],[2,3]]}"#,
+                r#"["set_in",["a",-1,-2],9]"#,
+                r#"["set_in",["a",1,0],9]"#,
+            ),
+            (
+                r#"{"a":[{"b":[1,2]}]}"#,
+                r#"["delete_in",["a",-1,"b",-1]]"#,
+                r#"["delete_in",["a",0,"b",1]]"#,
+            ),
+        ];
+        for (state, payload, written) in cases {
+            assert_eq!(to_write(state, payload), written, "{payload}");
+            let replayed = edit(state, written).unwrap();
+            assert_eq!(edit(state, payload).unwrap(), replayed, "{payload}");
+        }
+    }
+
+    #[test]
+    fn other_payloads_are_written_as_they_are() {
+        let cases = [
+            ("[0]", r#"["set_item",-2,5]"#), // out of range: the edit refuses it
+            ("[0]", r#"["set_item",0,5]"#),
+            ("{}", r#"["set_item","k",5]"#),
+            ("{}", r#"["set_in",["a",-1],5]"#), // past what the state holds
+            (r#"{"a":1}"#, r#"["set_in",["a",-1],5]"#),
+            ("1", r#"["increment",-1]"#),
+            ("[]", r#"["append",-1]"#),
+            ("[]", r#"["set_in",[],-1]"#),
+            ("[[0]]", r#"["set_in",[0,"x"],1]"#),
+        ];
+        for (state, payload) in cases {
+            assert_eq!(to_write(state, payload), payload, "{payload}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_edit_comes_back_as_it_is_for_applying_to_refuse() {
+        for payload in [
+            r#"["explode",-1]"#,
+            r#"["explode"]"#,
+            "{}",
+            r#"["set_in",-1,2]"#,
+            r#"["set_in",1,2]"#,
+            r#"["set_item"]"#,
+            "-1",
+            r#"[-1]"#,
+        ] {
+            assert_eq!(to_write("[0]", payload), payload);
+            assert!(edit("[0]", payload).is_err(), "{payload}");
+        }
+    }
+
+    #[test]
+    fn floats_and_bools_arent_indices() {
+        for payload in [r#"["set_item",-1.0,5]"#, r#"["delete_in",[true]]"#] {
+            assert_eq!(to_write("[0,0]", payload), payload);
+        }
+    }
+
+    #[test]
+    fn a_long_path_is_read_once() {
+        let depth = 2_000;
+        let mut state = Value::List(Vector::new());
+        for _ in 0..depth {
+            state = Value::List(Vector::unit(state));
+        }
+        let path = vec![serde_json::json!(-1); depth];
+        let started = std::time::Instant::now();
+        let written = edit_to_write(&state, serde_json::json!(["delete_in", path]));
+        assert!(
+            started.elapsed().as_millis() < 200,
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            written[1]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|k| *k == 0)
+                .count(),
+            depth
         );
     }
 }

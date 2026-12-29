@@ -18,8 +18,9 @@
 use serde_json::{Value, json};
 
 use crate::change::Change;
-use crate::log::{Log, Rules};
-use crate::recipe::{HEAD, Hash, Hashes, Recipe, canonical_json};
+use crate::log::{Log, LogError, Rules};
+use crate::recipe::{HEAD, Hash, Hashes, LOG_STATE, Recipe, canonical_json};
+use crate::refs::{RefName, Refs};
 use crate::store::{self, Store, StoreError};
 
 /// A log at rest, as a head lists it.
@@ -126,12 +127,15 @@ pub fn get_head(store: &dyn Store, hash: &Hash) -> Result<Head, StoreError> {
     Head::of_json(&value).ok_or_else(corrupt)
 }
 
-/// Puts every change a log holds. Returns how many.
+/// Puts every change a log holds that the store doesn't. Returns how many
+/// it put.
 pub fn put_changes<R: Rules>(log: &Log<R>, store: &dyn Store) -> Result<usize, StoreError> {
     let mut count = 0;
     for change in log.changes() {
-        store::put_change(store, change)?;
-        count += 1;
+        if !store.has(&change.hash())? {
+            store::put_change(store, change)?;
+            count += 1;
+        }
     }
     Ok(count)
 }
@@ -172,6 +176,213 @@ pub fn history(store: &dyn Store, from: &Hash) -> Result<Vec<Hash>, StoreError> 
     }
     Ok(heads)
 }
+
+// region: a log at rest
+
+/// How a log's start state is kept at rest: as JSON, and back.
+pub trait StateCodec<R: Rules> {
+    /// A state as JSON. It must not change the state.
+    fn to_json(&self, state: &R::State) -> Result<Value, R::Error>;
+    /// The state a JSON value stands for.
+    fn of_json(&self, json: &Value) -> Result<R::State, R::Error>;
+}
+
+/// What went wrong putting a log at rest, or taking it back.
+#[derive(Debug)]
+pub enum RestError<E> {
+    Store(StoreError),
+    /// A rule or the codec failed, or a keyframe was older than the base.
+    Log(LogError<E>),
+    /// Neither the log nor this head has a keyframe, and they started
+    /// from different initial states.
+    OtherInitial {
+        head: Hash,
+    },
+}
+
+impl<E> From<StoreError> for RestError<E> {
+    fn from(error: StoreError) -> Self {
+        RestError::Store(error)
+    }
+}
+
+impl<E> From<LogError<E>> for RestError<E> {
+    fn from(error: LogError<E>) -> Self {
+        RestError::Log(error)
+    }
+}
+
+type Rested<T, R> = Result<T, RestError<<R as Rules>::Error>>;
+
+/// A save: the head the ref names now, and the changes taken on the way
+/// from what it named before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub head: Hash,
+    pub taken: Vec<Change>,
+}
+
+/// The hash of a log's initial state, kept as JSON: a log-state value.
+fn initial_hash<R: Rules>(log: &Log<R>, codec: &dyn StateCodec<R>) -> Rested<(Hash, Value), R> {
+    let json = codec.to_json(log.initial()).map_err(LogError::Rule)?;
+    Ok((crate::recipe::hash_value(LOG_STATE, &json), json))
+}
+
+/// Takes what a head holds that a log lacks, and returns the changes it took.
+///
+/// If the head starts from a newer keyframe than the log, the log rebases
+/// onto it first; if neither has one, both must start from the same
+/// initial state. Then it takes the head's changes after its base, what the
+/// head retired, and its clock.
+pub fn take<R: Rules>(
+    log: &mut Log<R>,
+    store: &dyn Store,
+    codec: &dyn StateCodec<R>,
+    hash: &Hash,
+) -> Rested<Vec<Change>, R> {
+    take_head(log, store, codec, hash, &get_head(store, hash)?)
+}
+
+/// `take`, with the head already read.
+fn take_head<R: Rules>(
+    log: &mut Log<R>,
+    store: &dyn Store,
+    codec: &dyn StateCodec<R>,
+    hash: &Hash,
+    head: &Head,
+) -> Rested<Vec<Change>, R> {
+    match (head.base, log.base()) {
+        (Some(base), ours) if ours.is_none_or(|ours| base > ours) => {
+            let json = get_value(store, &head.state)?;
+            let state = codec.of_json(&json).map_err(LogError::Rule)?;
+            log.rebase(base, &state)?;
+        }
+        (None, None) if initial_hash(log, codec)?.0 != head.state => {
+            return Err(RestError::OtherInitial { head: *hash });
+        }
+        _ => {}
+    }
+    let taken = changes_to_take(log, store, head)?;
+    for (retired, clock) in &head.retired {
+        log.retire(*retired, *clock);
+    }
+    log.merge(taken.iter().cloned())?;
+    log.see(head.clock);
+    Ok(taken)
+}
+
+/// Takes what the head a ref names holds (see `take`). None, and nothing
+/// taken, if the ref isn't there.
+pub fn load<R: Rules>(
+    log: &mut Log<R>,
+    store: &dyn Store,
+    refs: &dyn Refs,
+    name: &RefName,
+    codec: &dyn StateCodec<R>,
+) -> Rested<Option<Saved>, R> {
+    let Some(head) = refs.read(name)? else {
+        return Ok(None);
+    };
+    let taken = take(log, store, codec, &head)?;
+    Ok(Some(Saved { head, taken }))
+}
+
+/// Puts a log at rest under a name: its changes, its start state and a
+/// head, then points the ref at the head.
+///
+/// What the ref pointed at is taken first, so nothing saved there is lost;
+/// if another save moves the ref meanwhile, that is taken too and the swap
+/// tried again. Saving a log with nothing new leaves the ref where it is.
+pub fn save<R: Rules>(
+    log: &mut Log<R>,
+    store: &dyn Store,
+    refs: &dyn Refs,
+    name: &RefName,
+    codec: &dyn StateCodec<R>,
+) -> Rested<Saved, R> {
+    let mut taken = Vec::new();
+    loop {
+        let current = refs.read(name)?;
+        let held = match current {
+            Some(current) => {
+                let held = get_head(store, &current)?;
+                taken.extend(take_head(log, store, codec, &current, &held)?);
+                Some(held)
+            }
+            None => None,
+        };
+        let (_, json) = initial_hash(log, codec)?;
+        let state = put_value(store, &json)?;
+        let mut head = Head::of_log(log, state, held.as_ref().and_then(|h| h.previous));
+        if let Some(current) = current
+            && held.as_ref() == Some(&head)
+        {
+            // Nothing new: the head would be the one there.
+            return Ok(Saved {
+                head: current,
+                taken,
+            });
+        }
+        head.previous = current;
+        put_changes(log, store)?;
+        let hash = put_head(store, &head)?;
+        if refs.swap(name, current, Some(hash))? {
+            return Ok(Saved { head: hash, taken });
+        }
+    }
+}
+
+/// Folds history through a clock into a keyframe, and saves: first as it
+/// is, so a head lists every change, then rebased onto the keyframe at
+/// `through`. The changes folded in leave memory and stay at rest, listed
+/// by the head before. Call it only up to a horizon, as for any keyframe.
+pub fn settle<R: Rules>(
+    log: &mut Log<R>,
+    store: &dyn Store,
+    refs: &dyn Refs,
+    name: &RefName,
+    through: u64,
+    codec: &dyn StateCodec<R>,
+) -> Rested<Saved, R> {
+    let mut saved = save(log, store, refs, name, codec)?;
+    let state = log.state_through(Some(through))?;
+    log.rebase(through, &state)?;
+    let again = save(log, store, refs, name, codec)?;
+    saved.taken.extend(again.taken);
+    Ok(Saved {
+        head: again.head,
+        taken: saved.taken,
+    })
+}
+
+/// A head's changes, in its apply order, read from the store. `Missing`
+/// if the head or one of its changes isn't held.
+pub fn changes_at_rest(store: &dyn Store, hash: &Hash) -> Result<Vec<Change>, StoreError> {
+    get_head(store, hash)?
+        .changes
+        .iter()
+        .map(|hash| store::get_change(store, hash)?.ok_or(StoreError::Missing(*hash)))
+        .collect()
+}
+
+/// Puts a log-state value.
+fn put_value(store: &dyn Store, json: &Value) -> Result<Hash, StoreError> {
+    store::put_object(store, Recipe::Fj1, LOG_STATE, &canonical_json(json))
+}
+
+/// The log-state value under a hash. `Missing` if it isn't held,
+/// `Corrupt` if what's held there isn't one.
+fn get_value(store: &dyn Store, hash: &Hash) -> Result<Value, StoreError> {
+    let object = store.get(hash)?.ok_or(StoreError::Missing(*hash))?;
+    let corrupt = || StoreError::Corrupt(*hash);
+    if object.kind != LOG_STATE.name() {
+        return Err(corrupt());
+    }
+    let text = std::str::from_utf8(&object.body).map_err(|_| corrupt())?;
+    crate::recipe::value_of_json(text).map_err(|_| corrupt())
+}
+
+// endregion
 
 #[cfg(test)]
 mod tests {
@@ -298,4 +509,231 @@ mod tests {
         heads.reverse();
         assert_eq!(history(&store, &heads[0]).unwrap(), heads);
     }
+
+    // region: a log at rest
+
+    use crate::refs::MemoryRefs;
+    use std::sync::Mutex;
+
+    /// Sum's state as a JSON number.
+    struct AsNumber;
+
+    impl StateCodec<Sum> for AsNumber {
+        fn to_json(&self, state: &i64) -> Result<Value, String> {
+            Ok(json!(state))
+        }
+
+        fn of_json(&self, json: &Value) -> Result<i64, String> {
+            json.as_i64().ok_or_else(|| format!("not a number: {json}"))
+        }
+    }
+
+    fn name(text: &str) -> RefName {
+        RefName::new(text).unwrap()
+    }
+
+    fn sum(log: &mut Log<Sum>) -> i64 {
+        *log.value().unwrap()
+    }
+
+    #[test]
+    fn a_saved_log_loads_again() {
+        let (store, refs) = (MemoryStore::new(), MemoryRefs::new());
+        let mut mine = written(20);
+        let saved = save(&mut mine, &store, &refs, &name("heads/a"), &AsNumber).unwrap();
+        assert!(saved.taken.is_empty());
+        assert_eq!(refs.read(&name("heads/a")).unwrap(), Some(saved.head));
+        let mut again = Log::new(Sum, 0);
+        let loaded = load(&mut again, &store, &refs, &name("heads/a"), &AsNumber).unwrap();
+        assert_eq!(loaded.unwrap().taken.len(), 20);
+        assert_eq!(sum(&mut again), 20);
+        assert_eq!(again.clock(), 20);
+        assert_eq!(changes_at_rest(&store, &saved.head).unwrap().len(), 20);
+        assert_eq!(
+            load(&mut again, &store, &refs, &name("nothing"), &AsNumber).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn saving_nothing_new_leaves_the_ref() {
+        let (store, refs) = (MemoryStore::new(), MemoryRefs::new());
+        let mut mine = written(3);
+        let first = save(&mut mine, &store, &refs, &name("h"), &AsNumber).unwrap();
+        let again = save(&mut mine, &store, &refs, &name("h"), &AsNumber).unwrap();
+        assert_eq!(first.head, again.head);
+        assert_eq!(history(&store, &again.head).unwrap(), vec![first.head]);
+        mine.write("a", b"1").unwrap();
+        let third = save(&mut mine, &store, &refs, &name("h"), &AsNumber).unwrap();
+        assert_eq!(
+            history(&store, &third.head).unwrap(),
+            vec![third.head, first.head]
+        );
+    }
+
+    #[test]
+    fn two_logs_saving_under_one_name_merge() {
+        let (store, refs) = (MemoryStore::new(), MemoryRefs::new());
+        let mut a = written(2);
+        let mut b = Log::new(Sum, 0);
+        for _ in 0..3 {
+            b.write("b", b"10").unwrap();
+        }
+        save(&mut a, &store, &refs, &name("h"), &AsNumber).unwrap();
+        let saved = save(&mut b, &store, &refs, &name("h"), &AsNumber).unwrap();
+        assert_eq!(saved.taken.len(), 2);
+        assert_eq!(sum(&mut b), 32);
+        load(&mut a, &store, &refs, &name("h"), &AsNumber).unwrap();
+        assert_eq!(sum(&mut a), 32);
+    }
+
+    /// Refs that move a name to another head the first time a swap is tried,
+    /// as a save racing this one would.
+    struct Raced {
+        inner: MemoryRefs,
+        other: Mutex<Option<Hash>>,
+    }
+
+    impl Refs for Raced {
+        fn read(&self, name: &RefName) -> Result<Option<Hash>, StoreError> {
+            self.inner.read(name)
+        }
+
+        fn swap(
+            &self,
+            name: &RefName,
+            expected: Option<Hash>,
+            new: Option<Hash>,
+        ) -> Result<bool, StoreError> {
+            if let Some(other) = self.other.lock().unwrap().take() {
+                assert!(self.inner.swap(name, expected, Some(other))?);
+                return Ok(false);
+            }
+            self.inner.swap(name, expected, new)
+        }
+
+        fn names(&self) -> Result<Vec<RefName>, StoreError> {
+            self.inner.names()
+        }
+    }
+
+    #[test]
+    fn a_save_raced_takes_the_other_and_tries_again() {
+        let store = MemoryStore::new();
+        let mut other = Log::new(Sum, 0);
+        other.write("b", b"100").unwrap();
+        let elsewhere = MemoryRefs::new();
+        let theirs = save(&mut other, &store, &elsewhere, &name("h"), &AsNumber).unwrap();
+        let refs = Raced {
+            inner: MemoryRefs::new(),
+            other: Mutex::new(Some(theirs.head)),
+        };
+        let mut mine = written(1);
+        let saved = save(&mut mine, &store, &refs, &name("h"), &AsNumber).unwrap();
+        assert_eq!(saved.taken.len(), 1);
+        assert_eq!(sum(&mut mine), 101);
+        assert_eq!(refs.read(&name("h")).unwrap(), Some(saved.head));
+        assert_eq!(
+            history(&store, &saved.head).unwrap(),
+            vec![saved.head, theirs.head]
+        );
+    }
+
+    #[test]
+    fn another_initial_state_is_refused() {
+        let (store, refs) = (MemoryStore::new(), MemoryRefs::new());
+        save(&mut written(1), &store, &refs, &name("h"), &AsNumber).unwrap();
+        let mut five = Log::new(Sum, 5);
+        for result in [
+            load(&mut five, &store, &refs, &name("h"), &AsNumber).map(|_| ()),
+            save(&mut five, &store, &refs, &name("h"), &AsNumber).map(|_| ()),
+        ] {
+            assert!(matches!(result, Err(RestError::OtherInitial { .. })));
+        }
+        assert_eq!(five.changes().count(), 0);
+    }
+
+    #[test]
+    fn settling_folds_history_into_a_keyframe_kept_at_rest() {
+        let (store, refs) = (MemoryStore::new(), MemoryRefs::new());
+        let mut mine = written(10);
+        let saved = settle(&mut mine, &store, &refs, &name("h"), 6, &AsNumber).unwrap();
+        assert_eq!(mine.base(), Some(6));
+        assert_eq!(mine.changes().count(), 4);
+        assert_eq!(sum(&mut mine), 10);
+        let heads = history(&store, &saved.head).unwrap();
+        assert_eq!(heads.len(), 2);
+        assert_eq!(changes_at_rest(&store, &heads[1]).unwrap().len(), 10);
+        let mut again = Log::new(Sum, 0);
+        load(&mut again, &store, &refs, &name("h"), &AsNumber).unwrap();
+        assert_eq!((again.base(), sum(&mut again)), (Some(6), 10));
+        assert_eq!(again.changes().count(), 4);
+    }
+
+    #[test]
+    fn what_a_head_needs_and_lacks_is_said() {
+        let (store, refs) = (MemoryStore::new(), MemoryRefs::new());
+        let mut mine = written(10);
+        let saved = settle(&mut mine, &store, &refs, &name("h"), 6, &AsNumber).unwrap();
+        let head = get_head(&store, &saved.head).unwrap();
+        // A head whose state is a blob, not a log-state value.
+        let blob = store::put_object(&store, Recipe::Fb1, BLOB, b"x").unwrap();
+        let odd = put_head(
+            &store,
+            &Head {
+                state: blob,
+                ..head.clone()
+            },
+        )
+        .unwrap();
+        let taken = take(&mut Log::new(Sum, 0), &store, &AsNumber, &odd);
+        assert!(matches!(
+            taken,
+            Err(RestError::Store(StoreError::Corrupt(_)))
+        ));
+        // A state the codec can't read.
+        let text = put_value(&store, &json!("ten")).unwrap();
+        let odd = put_head(
+            &store,
+            &Head {
+                state: text,
+                ..head.clone()
+            },
+        )
+        .unwrap();
+        let taken = take(&mut Log::new(Sum, 0), &store, &AsNumber, &odd);
+        assert!(matches!(taken, Err(RestError::Log(LogError::Rule(_)))));
+        // A change not held.
+        let fresh = MemoryStore::new();
+        put_head(&fresh, &head).unwrap();
+        let nowhere = hash_bytes(BLOB, b"nowhere");
+        for result in [
+            changes_at_rest(&fresh, &saved.head),
+            changes_at_rest(&store, &nowhere),
+        ] {
+            assert!(matches!(result, Err(StoreError::Missing(_))));
+        }
+    }
+
+    #[test]
+    fn saving_many_heads_is_quick() {
+        let (store, refs) = (MemoryStore::new(), MemoryRefs::new());
+        let mut mine = written(0);
+        let started = std::time::Instant::now();
+        for _ in 0..30 {
+            for _ in 0..100 {
+                mine.write("a", b"1").unwrap();
+            }
+            save(&mut mine, &store, &refs, &name("h"), &AsNumber).unwrap();
+        }
+        let took = started.elapsed();
+        let head = refs.read(&name("h")).unwrap().unwrap();
+        assert_eq!(history(&store, &head).unwrap().len(), 30);
+        // 30 saves of a log growing to 3k changes. A head lists every change,
+        // so saves together cost the square of the log's size: about 0.05 s
+        // in release, 0.5 s in debug.
+        assert!(took.as_secs_f64() < 10.0, "{took:?}");
+    }
+
+    // endregion
 }

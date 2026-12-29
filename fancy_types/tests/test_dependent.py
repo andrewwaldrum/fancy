@@ -5,18 +5,26 @@ import unittest
 
 from fancy_types import Dependent, Value
 from fancy_types.value import apply_edit
-from fancy_types.dependent import (
-    Drift,
-    Spec,
-    components,
-    dependency_order,
-    hashes,
-    plan,
-    propagate,
-    source_hash,
-    stale,
-)
+from fancy_types.dependent import Drift, Spec, components, dependency_order, plan
 from fancy_types.hashing import object_id
+
+
+def repin(nodes, external={}):
+    """Makes every node what the plan says (as conflux does), and returns
+    the pins each one changed."""
+    planned = plan(nodes, external)
+    changed = {name: nodes[name].become(spec) for name, spec in planned.items()}
+    return {name: drifts for name, drifts in changed.items() if drifts}
+
+
+def off_plan(nodes, external={}):
+    """The nodes the plan would change."""
+    planned = plan(nodes, external)
+    return [name for name, spec in planned.items() if spec != nodes[name].spec()]
+
+
+def hashes(nodes):
+    return {name: node.hash for name, node in nodes.items()}
 
 
 class NestedEditTests(unittest.TestCase):
@@ -61,16 +69,6 @@ class DependentTests(unittest.TestCase):
         f.forget(["numpy", "missing"])
         self.assertEqual(f.depends, {"g": "g2"})
 
-    def test_stale_and_update(self):
-        f = Dependent(replica="a")
-        f.depend_all({"g": "g1", "h": "h1", "lib": "1.0"})
-        current = {"g": "g2", "h": "h1", "lib": None}
-        self.assertEqual(
-            f.stale(current), {"g": Drift("g1", "g2"), "lib": Drift("1.0", None)}
-        )
-        f.update(current)
-        self.assertEqual(f.depends, {"g": "g2", "h": "h1"})
-
     def test_names_dont_count_only_versions(self):
         a, b = Dependent(replica="a"), Dependent(replica="a")
         a.depend("old.place.g", "g1")
@@ -87,10 +85,6 @@ class DependentTests(unittest.TestCase):
         self.assertEqual(alice.depends, bob.depends)
         self.assertEqual(alice.hash, bob.hash)
 
-    def test_source_hash(self):
-        self.assertEqual(source_hash(object_id), source_hash(object_id))
-        self.assertNotEqual(source_hash(object_id), source_hash(source_hash))
-
 
 class PropagateTests(unittest.TestCase):
     def chain(self):
@@ -105,20 +99,20 @@ class PropagateTests(unittest.TestCase):
 
     def test_a_change_reaches_everything_that_uses_it(self):
         nodes = self.chain()
-        self.assertEqual(stale(nodes, {"lib": "1.0"}), {})
+        self.assertEqual(off_plan(nodes, {"lib": "1.0"}), [])
         before = {n: d.hash for n, d in nodes.items()}
-        changed = propagate(nodes, {"lib": "2.0"})
+        changed = repin(nodes, {"lib": "2.0"})
         self.assertEqual(list(changed), ["g", "f", "main"])
         self.assertEqual(changed["g"], {"lib": Drift("1.0", "2.0")})
         self.assertTrue(all(nodes[n].hash != before[n] for n in nodes))
-        self.assertEqual(stale(nodes, {"lib": "2.0"}), {})
-        self.assertEqual(propagate(nodes, {"lib": "2.0"}), {})
+        self.assertEqual(off_plan(nodes, {"lib": "2.0"}), [])
+        self.assertEqual(repin(nodes, {"lib": "2.0"}), {})
 
     def test_editing_a_function_marks_its_users(self):
         nodes = self.chain()
         nodes["g"].set_content(object_id("blob", "g, rewritten"))
-        self.assertEqual(list(stale(nodes, {"lib": "1.0"})), ["f", "main"])
-        propagate(nodes)
+        self.assertEqual(off_plan(nodes, {"lib": "1.0"}), ["f", "main"])
+        repin(nodes)
         self.assertEqual(nodes["main"].depends["f"], nodes["f"].hash)
 
     def test_order(self):
@@ -130,13 +124,13 @@ class PropagateTests(unittest.TestCase):
         nodes = self.chain()
         nodes["g"].depend("main", "x")  # g -> main -> f -> g
         self.assertEqual(components(nodes), [["f", "g", "main"]])
-        propagate(nodes, {"lib": "1.0"})
-        self.assertEqual(stale(nodes, {"lib": "1.0"}), {})
+        repin(nodes, {"lib": "1.0"})
+        self.assertEqual(off_plan(nodes, {"lib": "1.0"}), [])
         shared = nodes["f"].depends["g"]
         self.assertEqual(nodes["g"].depends["main"], shared)
         self.assertEqual(nodes["main"].depends["f"], shared)
         before = hashes(nodes)
-        propagate(nodes, {"lib": "2.0"})  # reaches every member
+        repin(nodes, {"lib": "2.0"})  # reaches every member
         after = hashes(nodes)
         self.assertTrue(all(before[n] != after[n] for n in nodes))
 
@@ -145,11 +139,11 @@ class PropagateTests(unittest.TestCase):
         nodes["a"].depend("b", "")
         nodes["b"].depend("a", "")
         nodes["user"].depend("a", "")
-        propagate(nodes)
+        repin(nodes)
         pinned = nodes["user"].depends["a"]
         self.assertEqual(pinned, nodes["a"].hash)
         nodes["b"].set_content(object_id("blob", "b changed"))
-        propagate(nodes)
+        repin(nodes)
         self.assertNotEqual(nodes["user"].depends["a"], pinned)
 
     def test_plan_writes_nothing(self):
@@ -161,7 +155,7 @@ class PropagateTests(unittest.TestCase):
 
     def test_become(self):
         node = Dependent(replica="a")
-        node.depend_all({"x": "1", "y": "2"})
+        node.become(Spec(None, {"x": "1", "y": "2"}))
         changed = node.become(Spec("c", {"y": "3", "z": "4"}))
         self.assertEqual(node.depends, {"y": "3", "z": "4"})
         self.assertEqual(
