@@ -207,7 +207,7 @@ class NativeReadTests(unittest.TestCase):
             v = Value(state, replica="a")
             self.assertEqual(bool(v), bool(state), state)
             self.assertEqual(repr(v), repr(state))
-            self.assertEqual(v._log.kind(), type(state).__name__)
+            self.assertEqual(v.log.kind(), type(state).__name__)
             try:
                 expected = len(state)
             except TypeError:
@@ -263,12 +263,12 @@ class NativeReadTests(unittest.TestCase):
 
     def test_current_is_shared_until_a_write(self):
         v = Value({"a": 1}, replica="a")
-        first = v._current()
-        self.assertIs(v._current(), first)
+        first = v.log.current()
+        self.assertIs(v.log.current(), first)
         v["b"] = 2
-        self.assertIsNot(v._current(), first)
+        self.assertIsNot(v.log.current(), first)
         self.assertEqual(first, {"a": 1})
-        self.assertEqual(v._current(), {"a": 1, "b": 2})
+        self.assertEqual(v.log.current(), {"a": 1, "b": 2})
 
     def test_value_is_a_new_copy(self):
         v = Value({"a": [1]}, replica="a")

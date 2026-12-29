@@ -20,10 +20,14 @@ function build_core_for()
     _tag="$("$_python" -c 'import sys; print(sys.implementation.cache_tag)')" || return 1
     local _name="libfancy_py.so"
     [[ "$(uname)" == "Darwin" ]] && _name="libfancy_py.dylib"
+    local _built="$_root/src/fancy_types/_core$_suffix"
+    # Copied beside it, then renamed into place: macOS kills a process that
+    # loads a signed library overwritten where it lay.
     PYO3_PYTHON="$_python" cargo build --release --manifest-path "$_root/Cargo.toml" \
         -p fancy_py --target-dir "$_root/target/$_tag" &&
-        cp -- "$_root/target/$_tag/release/$_name" "$_root/src/fancy_types/_core$_suffix" &&
-        echo "built: $_root/src/fancy_types/_core$_suffix"
+        cp -- "$_root/target/$_tag/release/$_name" "$_built.tmp" &&
+        mv -f -- "$_built.tmp" "$_built" &&
+        echo "built: $_built"
 }
 
 function build_core()

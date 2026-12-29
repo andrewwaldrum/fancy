@@ -15,10 +15,10 @@ fn nodes_of(nodes: BTreeMap<String, NodeTuple>) -> Nodes {
         .collect()
 }
 
-/// The digest of content and pins (None pins are gone).
+/// The hash of content and pins (None pins are gone).
 #[pyfunction]
-pub(crate) fn digest_of(content: Option<String>, pins: Vec<Option<String>>) -> String {
-    dependent::digest_of(content.as_deref(), pins.iter().map(Option::as_deref)).to_string()
+pub(crate) fn hash_of(content: Option<String>, pins: Vec<Option<String>>) -> String {
+    dependent::hash_of(content.as_deref(), pins.iter().map(Option::as_deref)).to_string()
 }
 
 /// The nodes in strongly connected components, each after what it uses.

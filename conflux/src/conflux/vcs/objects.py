@@ -2,15 +2,20 @@
 
 The objects are a fancy_types pack store (`fancy_types.store`), in
 `objects/packs/<n>.pack`: each is appended once, under its id, as
-`kind + b"\\0" + body`, and checked against its id whenever it's read:
+`kind + b"\\0" + body`, and checked against its id whenever it's read.
+Content is hashed as bytes (fb1), and structured content as a JSON value
+(fj1):
 
-    blob      A file's bytes.
-    instance  A snapshot of files: path -> blob id. Its id depends only on
-              the files, so one instance can be reached by many histories.
-    change    One edit to the files (a `fancy_types.change.Change`), kept as
-              the core's change body, so its id is the change's own digest.
-    commit    Links an instance to the history that makes it: the parent
-              commits plus the changes this commit adds.
+    blob      fb1  A file's bytes.
+    change    fb1  One edit to the files (a `fancy_types.change.Change`),
+                   kept as the core's change body, so its id is the
+                   change's own hash.
+    instance  fj1  A snapshot of files: path -> blob id. Its id depends
+                   only on the files, so one instance can be reached by
+                   many histories.
+    commit    fj1  Links an instance to the history that makes it: the
+                   parent commits plus the changes this commit adds.
+    state     fj1  A repository's state, for the journal (journal.py).
 """
 
 from __future__ import annotations
@@ -22,11 +27,11 @@ from functools import lru_cache
 from pathlib import Path
 
 from fancy_types.change import Change
-from fancy_types.hashing import canonical, is_digest, object_id, short_of
+from fancy_types.hashing import is_hash, json_hash, object_id, short_of
 from fancy_types.store import Store, pack_store
 
 Id = str
-"""The digest that names an object (`fb1:<64 hex>`)."""
+"""The hash that names an object (`fb1:<64 hex>` or `fj1:<64 hex>`)."""
 
 Files = Mapping[str, Id]
 """A snapshot's files: posix path -> blob id."""
@@ -80,29 +85,15 @@ def subject_of(message: str) -> str:
 # ===================================================================
 
 
-def instance_body(files: Files) -> bytes:
-    return canonical(dict(files))
-
-
-def change_body(change: Change) -> bytes:
-    return change.body()
-
-
-def commit_body(commit: Commit) -> bytes:
-    return canonical(
-        {
-            "instance": commit.instance,
-            "parents": list(commit.parents),
-            "changes": list(commit.changes),
-            "author": commit.author,
-            "time": commit.time,
-            "message": commit.message,
-        }
-    )
-
-
-def parse_change(body: bytes) -> Change:
-    return Change.of_body(body)
+def commit_value(commit: Commit) -> dict:
+    return {
+        "instance": commit.instance,
+        "parents": list(commit.parents),
+        "changes": list(commit.changes),
+        "author": commit.author,
+        "time": commit.time,
+        "message": commit.message,
+    }
 
 
 def parse_commit(body: bytes) -> Commit:
@@ -119,7 +110,7 @@ def parse_commit(body: bytes) -> Commit:
 
 def instance_id(files: Files) -> Id:
     """Returns the id an instance of `files` has, without storing it."""
-    return object_id("instance", instance_body(files))
+    return json_hash(dict(files), "instance")
 
 
 def blob_id(data: bytes) -> Id:
@@ -140,7 +131,7 @@ def store_at(objects: Path) -> Store:
 
 
 def has_object(objects: Path, oid: Id) -> bool:
-    return is_digest(oid) and store_at(objects).has(oid)
+    return is_hash(oid) and store_at(objects).has(oid)
 
 
 def write_raw(objects: Path, oid: Id, raw: bytes) -> Id:
@@ -164,11 +155,18 @@ def write_object(objects: Path, oid: Id, kind: str, body: bytes) -> Id:
     """Stores an object under `oid`. Existing ones are left alone: an id
     always names the same content.
 
+    An fj1 object's body is a JSON value's canonical text: it is put as
+    that value.
+
     Raises:
         CorruptObject: If `oid` isn't the object's id, or the kind is bad.
     """
+    store = store_at(objects)
     try:
-        made = store_at(objects).put(body, kind)
+        if oid.startswith("fj1:"):
+            made = store.put_value(json.loads(body), kind)
+        else:
+            made = store.put(body, kind)
     except ValueError as error:
         raise CorruptObject(f"{short_of(oid)}: {error}") from None
     if made != oid:
@@ -183,7 +181,7 @@ def read_object(objects: Path, oid: Id) -> tuple[str, bytes]:
         MissingObject: If there's no object with that id.
         CorruptObject: If what's kept under it isn't it.
     """
-    if not is_digest(oid):
+    if not is_hash(oid):
         raise MissingObject(oid)
     try:
         found = store_at(objects).get(oid)
@@ -209,7 +207,7 @@ def read_kind(objects: Path, oid: Id, kind: str) -> bytes:
 
 def iter_objects(objects: Path) -> Iterator[Id]:
     """Yields the id of every stored object, sorted."""
-    yield from sorted(store_at(objects).digests())
+    yield from sorted(store_at(objects).hashes())
 
 
 def find_prefix(objects: Path, prefix: str) -> list[Id]:
@@ -220,7 +218,7 @@ def find_prefix(objects: Path, prefix: str) -> list[Id]:
         return []
     return sorted(
         oid
-        for oid in store_at(objects).digests()
+        for oid in store_at(objects).hashes()
         if oid.split(":")[1].startswith(digits)
         and (not recipe or oid.startswith(recipe + ":"))
     )
@@ -229,6 +227,11 @@ def find_prefix(objects: Path, prefix: str) -> list[Id]:
 # ===================================================================
 # Typed objects
 # ===================================================================
+
+
+def save_value(objects: Path, value: object, kind: str) -> Id:
+    """Stores a JSON value as an object of `kind` (fj1)."""
+    return store_at(objects).put_value(value, kind)
 
 
 def save_blob(objects: Path, data: bytes) -> Id:
@@ -241,7 +244,7 @@ def load_blob(objects: Path, oid: Id) -> bytes:
 
 def save_instance(objects: Path, files: Files) -> Id:
     """Stores an instance of files whose blobs are already stored."""
-    return write_object(objects, instance_id(files), "instance", instance_body(files))
+    return save_value(objects, dict(files), "instance")
 
 
 def load_instance(objects: Path, oid: Id) -> dict[str, Id]:
@@ -267,8 +270,7 @@ def load_change(objects: Path, oid: Id) -> Change:
 
 
 def save_commit(objects: Path, commit: Commit) -> Id:
-    body = commit_body(commit)
-    return write_object(objects, object_id("commit", body), "commit", body)
+    return save_value(objects, commit_value(commit), "commit")
 
 
 def load_commit(objects: Path, oid: Id) -> Commit:

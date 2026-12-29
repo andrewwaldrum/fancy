@@ -408,7 +408,7 @@ def unused_executor(repo: Repo, record: jr.Record) -> None:
 def journal_lines(repo: Repo, count: int = 5) -> list[str]:
     journal = jr.open_journal(repo, unused_executor)
     listed = jr.entries(journal)
-    numbers = {e.digest: e.number for e in listed}
+    numbers = {e.hash: e.number for e in listed}
     return [
         f"  {e.number:>4}{'x' if e.undone_by else ' '} {jr.describe(e.record, numbers)}"
         for e in listed[-count:]

@@ -107,8 +107,8 @@ class TreeStats:
 
 def rng_for(seed: Seed, *keys: object) -> random.Random:
     """A generator that depends only on the seed and the keys."""
-    digest = hashlib.sha256(repr((seed, *keys)).encode()).digest()
-    return random.Random(int.from_bytes(digest[:8], "big"))
+    hash = hashlib.sha256(repr((seed, *keys)).encode()).digest()
+    return random.Random(int.from_bytes(hash[:8], "big"))
 
 
 def folders(shape: Shape) -> list[str]:

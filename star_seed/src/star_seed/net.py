@@ -5,7 +5,7 @@ Another peer asks for everything after a cursor and gets a batch:
 
     {"epoch": "<id of this run>", "clock": <latest clock held>,
      "changes": [<a change as a line (codec.py)>, ...], "next": <the new cursor>,
-     "more": <whether there are more>, "marks": [[clock, digest], ...],
+     "more": <whether there are more>, "marks": [[clock, hash], ...],
      "base": {"clock": ..., "state": ...}   (only for a cursor before
                                              what's still held)}
 
@@ -18,18 +18,18 @@ The batch's clock also certifies: once we've taken everything a peer
 held, every change it writes later has a later clock. So the lowest
 clock of all our peers (and our own) is a point in history nothing can
 be added before: the state there is final, and peers that agree on
-history have the same digest there. See `certified_clock`.
+history have the same hash there. See `certified_clock`.
 
 Keyframes (fancy_types' horizon.py has the reasoning). Below its certified
 clock a peer marks a keyframe every RUNTIME.keyframe_every clocks: the state
-there, and its digest. Marks ride on every batch. The latest clock that
-every peer has marked with the same digest is agreed: each peer holds all
+there, and its hash. Marks ride on every batch. The latest clock that
+every peer has marked with the same hash is agreed: each peer holds all
 of history up to it, so each forgets that history (`keep_keyframes`) and
 starts from the keyframe. A peer whose cursor is from before that (it
 restarted with nothing, or is new) gets the keyframe in the batch, and
 starts from it too. A peer that has marked that keyframe itself (it
 says which clocks it has marked when it asks) gets only its clock and
-digest, {"clock": ..., "digest": ...}, and starts from its own mark: an
+hash, {"clock": ..., "hash": ...}, and starts from its own mark: an
 idle peer's newest arrivals may all be from before an agreement, so a
 busy puller's cursor can be behind it though it holds all of it. A
 peer that's down or cut off holds every horizon,
@@ -90,7 +90,7 @@ class Remote:
 def batch_since(ledger: Ledger, epoch: str, cursor: int, marked: Marked = ()) -> Batch:
     """The changes after `cursor` in arrival order (at most RUNTIME.batch_limit),
     with this ledger's marks, and its base if `cursor` is before it: as a
-    digest if the puller `marked` it too, else whole."""
+    hash if the puller `marked` it too, else whole."""
     start = max(cursor, ledger.arrivals_start)
     changes = ledger.arrivals_from(start, RUNTIME.batch_limit)
     batch = {
@@ -99,12 +99,12 @@ def batch_since(ledger: Ledger, epoch: str, cursor: int, marked: Marked = ()) ->
         "changes": [change_line(c) for c in changes],
         "next": start + len(changes),
         "more": start + len(changes) < ledger.arrival_count(),
-        "marks": sorted([clock, digest] for clock, digest in ledger.marks.items()),
+        "marks": sorted([clock, hash] for clock, hash in ledger.marks.items()),
     }
     base = ledger.base
     if cursor < ledger.arrivals_start and base is not None:
         if base.clock in marked:
-            batch["base"] = {"clock": base.clock, "digest": ledger.base_digest()}
+            batch["base"] = {"clock": base.clock, "hash": ledger.base_hash()}
         else:
             batch["base"] = {"clock": base.clock, "state": base.state}
     return batch
@@ -115,9 +115,9 @@ def marked_of(ledger: Ledger) -> Marked:
 
 
 def is_base_usable(ledger: Ledger, base: dict) -> bool:
-    """Whether a batch's base can be started from: whole, or the digest
+    """Whether a batch's base can be started from: whole, or the hash
     of a keyframe marked here."""
-    return "state" in base or ledger.marks.get(base["clock"]) == base.get("digest")
+    return "state" in base or ledger.marks.get(base["clock"]) == base.get("hash")
 
 
 def take_batch(ledger: Ledger, remote: Remote, batch: Batch) -> int:
@@ -129,7 +129,7 @@ def take_batch(ledger: Ledger, remote: Remote, batch: Batch) -> int:
             ledger.rebase(Keyframe(base["clock"], base["state"]))
         else:
             ledger.rebase_to_mark(base["clock"])
-    remote.marks = {clock: digest for clock, digest in batch.get("marks", [])}
+    remote.marks = {clock: hash for clock, hash in batch.get("marks", [])}
     new = ledger.merge(change_of_line(line) for line in batch["changes"])
     remote.cursor = batch["next"]
     if not batch["more"]:
@@ -193,7 +193,7 @@ def keep_keyframes(ledger: Ledger, remotes: list[Remote]) -> bool:
 
 
 def diverged_from(ledger: Ledger, remotes: list[Remote]) -> list[int]:
-    """Clocks where some peer's keyframe digest differs from ours."""
+    """Clocks where some peer's keyframe hash differs from ours."""
     return diverged_clocks(ledger.marks, [r.marks for r in remotes])
 
 

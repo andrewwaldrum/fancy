@@ -35,7 +35,7 @@ from typing import Any
 
 from fancy_types.change import OrderKey, clock_order
 from fancy_types import _core
-from fancy_types.hashing import Hash, canonical
+from fancy_types.hashing import Hash
 from fancy_types.lists import as_list
 from fancy_types.value import Value
 
@@ -52,7 +52,7 @@ JSON = Any
 def show_value(value: JSON) -> str:
     if isinstance(value, str):
         return value
-    return canonical(value).decode()
+    return _core.canonical_json(value).decode()
 
 
 @dataclass(frozen=True)
@@ -84,10 +84,6 @@ def register_kind(kind: Kind, rule: KindRule) -> None:
 def rule_of(kind: Kind) -> KindRule:
     """A kind's rules; an unknown kind's are `meta`'s."""
     return KIND_RULES.get(kind, KIND_RULES["meta"])
-
-
-JSON = Any
-"""A JSON value: a domain's value."""
 
 
 class DomainError(ValueError):
@@ -376,7 +372,7 @@ class Domains(Value):
             DomainError: If one is malformed (none are written then).
         """
         domains = [check(d) for d in as_list(domains)]
-        held = dict(self._current())  # kept across writes: the log edits in place
+        held = dict(self.log.current())  # kept across writes: the log edits in place
         for domain in domains:
             if held.get(domain.name) != fields_of(domain):
                 self.set_in([domain.name], fields_of(domain))
@@ -394,7 +390,7 @@ class Domains(Value):
 
     def remove(self, names: str | Iterable[str]) -> None:
         """Removes domains; names not declared are skipped."""
-        held = dict(self._current())  # kept across writes: the log edits in place
+        held = dict(self.log.current())  # kept across writes: the log edits in place
         for name in as_list(names):
             if name in held:
                 self.delete_in([name])

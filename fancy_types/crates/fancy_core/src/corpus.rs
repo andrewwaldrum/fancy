@@ -3,9 +3,9 @@
 //! One JSON object per line, an input and what it must make:
 //!
 //! ```text
-//! {"name": …, "kind": …, "json": <JSON text>,  "canonical": <text>, "digest": …}
-//! {"name": …, "kind": …, "hex": <bytes>,       "body_hex": …,       "digest": …}
-//! {"name": …, "change": {"clock", "replica", "covers", "payload_hex"}, "body_hex": …, "digest": …}
+//! {"name": …, "kind": …, "json": <JSON text>,  "canonical": <text>, "hash": …}
+//! {"name": …, "kind": …, "hex": <bytes>,       "body_hex": …,       "hash": …}
+//! {"name": …, "change": {"clock", "replica", "covers", "payload_hex"}, "body_hex": …, "hash": …}
 //! {"name": …, …input…, "refused": true}
 //! ```
 //!
@@ -15,14 +15,14 @@
 
 use serde_json::{Map, Value};
 
-use crate::recipe::{self, Digest, Kind};
+use crate::recipe::{self, Hash, Kind};
 
 // region: outcomes
 
 /// What a case's input makes.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Made { body: Vec<u8>, digest: Digest },
+    Made { body: Vec<u8>, hash: Hash },
     Refused(String),
 }
 
@@ -38,16 +38,16 @@ pub fn outcome_of(case: &Map<String, Value>) -> Result<Outcome, String> {
         return Ok(match recipe::value_of_json(text) {
             Ok(value) => {
                 let body = recipe::canonical_json(&value);
-                let digest = recipe::digest_of(recipe::Recipe::Fj1, kind, &body);
-                Outcome::Made { body, digest }
+                let hash = recipe::hash_of(recipe::Recipe::Fj1, kind, &body);
+                Outcome::Made { body, hash }
             }
             Err(error) => Outcome::Refused(error.to_string()),
         });
     }
     if let Some(hex) = case.get("hex") {
         let body = bytes_of_hex(hex.as_str().ok_or("hex must be text")?)?;
-        let digest = recipe::hash_bytes(kind_of()?, &body);
-        return Ok(Outcome::Made { body, digest });
+        let hash = recipe::hash_bytes(kind_of()?, &body);
+        return Ok(Outcome::Made { body, hash });
     }
     if let Some(change) = case.get("change") {
         let change = change.as_object().ok_or("change must be an object")?;
@@ -61,17 +61,17 @@ pub fn outcome_of(case: &Map<String, Value>) -> Result<Outcome, String> {
             .get("covers")
             .and_then(Value::as_array)
             .ok_or("covers must be a list")?;
-        let mut digests = Vec::with_capacity(covers.len());
+        let mut hashes = Vec::with_capacity(covers.len());
         for cover in covers {
-            match cover.as_str().map(str::parse::<Digest>) {
-                Some(Ok(digest)) => digests.push(digest),
+            match cover.as_str().map(str::parse::<Hash>) {
+                Some(Ok(hash)) => hashes.push(hash),
                 Some(Err(error)) => return Ok(Outcome::Refused(error.to_string())),
                 None => return Err("covers must be text".into()),
             }
         }
-        let body = recipe::change_body(clock, replica, &digests, &payload);
-        let digest = recipe::digest_of(recipe::Recipe::Fb1, recipe::CHANGE, &body);
-        return Ok(Outcome::Made { body, digest });
+        let body = recipe::change_body(clock, replica, &hashes, &payload);
+        let hash = recipe::hash_of(recipe::Recipe::Fb1, recipe::CHANGE, &body);
+        return Ok(Outcome::Made { body, hash });
     }
     Err("a case needs json, hex or change".into())
 }
@@ -84,14 +84,14 @@ pub fn outcome_of(case: &Map<String, Value>) -> Result<Outcome, String> {
 fn expected_of(case: &Map<String, Value>, outcome: &Outcome) -> Map<String, Value> {
     let mut fields = Map::new();
     match outcome {
-        Outcome::Made { body, digest } => {
+        Outcome::Made { body, hash } => {
             if case.contains_key("json") {
                 let text = String::from_utf8(body.clone()).expect("canonical JSON is UTF-8");
                 fields.insert("canonical".into(), text.into());
             } else {
                 fields.insert("body_hex".into(), hex_of(body).into());
             }
-            fields.insert("digest".into(), digest.to_string().into());
+            fields.insert("hash".into(), hash.to_string().into());
         }
         Outcome::Refused(_) => {
             fields.insert("refused".into(), true.into());
@@ -100,7 +100,7 @@ fn expected_of(case: &Map<String, Value>, outcome: &Outcome) -> Map<String, Valu
     fields
 }
 
-const EXPECTED: [&str; 4] = ["canonical", "body_hex", "digest", "refused"];
+const EXPECTED: [&str; 4] = ["canonical", "body_hex", "hash", "refused"];
 
 /// Checks a case makes what it says. Errors name the first difference.
 pub fn check_case(case: &Map<String, Value>) -> Result<(), String> {

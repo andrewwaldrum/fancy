@@ -1,6 +1,6 @@
 """Blame: the change, the commit, and the original author of each line.
 
-A line's id starts with the digest of the change that wrote it (see
+A line's id starts with the hash of the change that wrote it (see
 files.py), so blame needs no line-by-line history walk: replay the history
 to the tree, and each live line names its change. The commit is the one
 that brought that change into the history.
@@ -116,7 +116,7 @@ def origins_by_prefix(
 
 
 def last_change_to(path: str, changes: Mapping[Id, Change], order: OrderKey) -> Id:
-    return [c.digest() for c in ordered(changes, order) if path in touched(c)][-1]
+    return [c.hash() for c in ordered(changes, order) if path in touched(c)][-1]
 
 
 def blame(objects: Path, tip: Id, path: str, order: OrderKey) -> list[BlameLine]:

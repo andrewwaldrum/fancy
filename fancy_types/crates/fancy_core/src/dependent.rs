@@ -2,19 +2,19 @@
 //! everything that uses it. The reasoning is in fancy_types/dependent.py.
 //!
 //! A node is a content hash and pins: names it uses, each pinned to a
-//! version. Its digest is the hash of its content and every pinned version
+//! version. Its hash is the hash of its content and every pinned version
 //! (the names are only for finding what to re-pin). Nodes in a cycle pin a
-//! component hash instead of each other's digests.
+//! component hash instead of each other's hashes.
 
 use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 
-use crate::recipe::{self, Digest, Recipe};
+use crate::recipe::{self, Hash, Recipe};
 
 pub type Name = String;
 
-/// What a node pins: name -> version. Versions are any strings (a digest,
+/// What a node pins: name -> version. Versions are any strings (a hash,
 /// or a library's "1.26.4").
 pub type Pins = BTreeMap<Name, String>;
 
@@ -27,12 +27,9 @@ pub struct Spec {
 
 pub type Nodes = BTreeMap<Name, Spec>;
 
-/// The digest of content and pins: `{"content": content, "depends": the
+/// The hash of content and pins: `{"content": content, "depends": the
 /// pinned versions, sorted}`, as a value. A pin that's None is gone.
-pub fn digest_of<'a>(
-    content: Option<&str>,
-    pins: impl IntoIterator<Item = Option<&'a str>>,
-) -> Digest {
+pub fn hash_of<'a>(content: Option<&str>, pins: impl IntoIterator<Item = Option<&'a str>>) -> Hash {
     let mut versions: Vec<&str> = pins.into_iter().flatten().collect();
     versions.sort_unstable();
     // The canonical JSON, written directly: keys in order, strings escaped
@@ -51,12 +48,12 @@ pub fn digest_of<'a>(
         serde_json::to_writer(&mut out, version).expect("a string writes");
     }
     out.extend_from_slice(b"]}");
-    recipe::digest_of(Recipe::Fj1, recipe::VALUE, &out)
+    recipe::hash_of(Recipe::Fj1, recipe::VALUE, &out)
 }
 
 impl Spec {
-    pub fn digest(&self) -> Digest {
-        digest_of(
+    pub fn hash(&self) -> Hash {
+        hash_of(
             self.content.as_deref(),
             self.depends.values().map(|pin| Some(pin.as_str())),
         )
@@ -185,9 +182,9 @@ fn pin_now<'a>(current: &'a Current, name: &str, pin: &'a str) -> Option<&'a str
 }
 
 /// One hash for a cycle: every member's content and outside pins.
-pub fn component_hash(nodes: &Nodes, members: &[Name], current: &Current) -> Digest {
+pub fn component_hash(nodes: &Nodes, members: &[Name], current: &Current) -> Hash {
     let inside: HashSet<&str> = members.iter().map(String::as_str).collect();
-    let mut digests: Vec<String> = members
+    let mut hashes: Vec<String> = members
         .iter()
         .map(|name| {
             let spec = &nodes[name];
@@ -196,15 +193,15 @@ pub fn component_hash(nodes: &Nodes, members: &[Name], current: &Current) -> Dig
                 .iter()
                 .filter(|(used, _)| !inside.contains(used.as_str()))
                 .map(|(used, pin)| pin_now(current, used, pin));
-            digest_of(spec.content.as_deref(), outside).to_string()
+            hash_of(spec.content.as_deref(), outside).to_string()
         })
         .collect();
-    digests.sort();
-    recipe::hash_value(recipe::VALUE, &Value::from(digests))
+    hashes.sort();
+    recipe::hash_value(recipe::VALUE, &Value::from(hashes))
 }
 
 /// What every node should be. Its content stays; each pin on another node
-/// is set to that node's planned digest (or, inside a cycle, the cycle's
+/// is set to that node's planned hash (or, inside a cycle, the cycle's
 /// component hash); each pin on an `external` name is set to that version,
 /// or dropped if it's None. Pins on names in neither are kept. In plan
 /// order: each after what it uses.
@@ -242,7 +239,7 @@ pub fn plan(nodes: &Nodes, external: &Current) -> Vec<(Name, Spec)> {
             ));
         }
         for (name, spec) in &planned[planned.len() - members.len()..] {
-            current.insert(name.clone(), Some(spec.digest().to_string()));
+            current.insert(name.clone(), Some(spec.hash().to_string()));
         }
     }
     planned
@@ -289,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_pins_digests_and_component_hashes() {
+    fn a_plan_pins_hashes_and_component_hashes() {
         let graph = nodes(&[
             ("f", node("F", &[("g", "old"), ("numpy", "1.25")])),
             ("g", node("G", &[])),
@@ -307,7 +304,7 @@ mod tests {
             .map(|(name, _)| name)
             .collect();
         assert_eq!(order, ["g", "f", "x", "y"]);
-        assert_eq!(planned["f"].depends["g"], graph["g"].digest().to_string());
+        assert_eq!(planned["f"].depends["g"], graph["g"].hash().to_string());
         assert_eq!(planned["f"].depends["numpy"], "1.26");
         assert_eq!(planned["x"].depends["y"], planned["y"].depends["x"]);
         assert!(!planned["y"].depends.contains_key("gone"));
@@ -334,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn digests_are_of_the_canonical_value() {
+    fn hashes_are_of_the_canonical_value() {
         for (content, pins) in [
             (None, vec![]),
             (Some("c\"\u{1}é"), vec![Some("b"), None, Some("a")]),
@@ -346,7 +343,7 @@ mod tests {
                 recipe::VALUE,
                 &json!({"content": content, "depends": sorted}),
             );
-            assert_eq!(digest_of(content, pins), expected);
+            assert_eq!(hash_of(content, pins), expected);
         }
     }
 
@@ -354,9 +351,9 @@ mod tests {
     fn empty() {
         assert!(components(&Nodes::new()).is_empty());
         assert!(plan(&Nodes::new(), &Current::new()).is_empty());
-        let digest = digest_of(None, []);
+        let hash = hash_of(None, []);
         assert_eq!(
-            digest,
+            hash,
             recipe::hash_value(recipe::VALUE, &json!({"content": null, "depends": []}))
         );
     }

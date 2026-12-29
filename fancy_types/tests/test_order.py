@@ -8,7 +8,7 @@ from fancy_types.change import Change, clock_order, ordered
 
 
 def by_hash(*changes):
-    return {c.digest(): c for c in changes}
+    return {c.hash(): c for c in changes}
 
 
 def replica_first(change):
@@ -28,7 +28,7 @@ class OrderedTests(unittest.TestCase):
 
     def test_ties_break_by_hash_whatever_the_input_order(self):
         changes = [Change(1, "a", bytes([n])) for n in range(8)]
-        expected = sorted(changes, key=Change.digest)
+        expected = sorted(changes, key=Change.hash)
         for seed in range(5):
             shuffled = random.Random(seed).sample(changes, len(changes))
             constant = ordered(by_hash(*shuffled), lambda change: 0)
@@ -74,7 +74,7 @@ class VersionedOrderTests(unittest.TestCase):
         a, b = (Value({}, replica=name, order=first_wins) for name in "ab")
         for i in range(5):
             b["k"] = i
-        a.sync(b, mode="required")
+        a.sync_required(b)
         self.assertEqual(a["k"], 0)
         self.assertEqual(a, b)
         self.assertEqual(len(a.hashes()), 1)

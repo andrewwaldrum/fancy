@@ -3,8 +3,8 @@
 import shutil
 import unittest
 
-from fancy_types.change import Change, active, cancelled
-from fancy_types.versioned import Versioned
+from fancy_types.change import Change
+from fancy_types.versioned import Memo, Versioned
 from test_vcs_cli import Sandbox
 
 
@@ -27,42 +27,37 @@ def log_of(calls=None, **options):
 
 
 class ActiveTests(unittest.TestCase):
+    """What applies once undos are taken into account (the core log's)."""
+
     def setUp(self):
-        self.changes = [Change(n, "r", f"c{n}".encode()) for n in range(1, 5)]
-        self.targets = {}
+        self.log = log_of()
+        self.changes = [self.log.write(("add", n), replica="r") for n in range(1, 5)]
 
-    def undo(self, target, clock):
-        change = Change(clock, "r", f"undo{clock}".encode())
-        self.targets[change.digest()] = target.digest()
-        self.changes.append(change)
-        return change
+    def undo(self, target):
+        return self.log.write(("undo", target), replica="r")
 
-    def undoes(self, change):
-        return self.targets.get(change.digest())
-
-    def payloads(self):
-        return [c.payload for c in active(self.changes, self.undoes)]
+    def added(self):
+        return [eval(c.payload.decode())[1] for c in self.log.applied()]
 
     def test_no_undos(self):
-        self.assertEqual(self.payloads(), [b"c1", b"c2", b"c3", b"c4"])
+        self.assertEqual(self.added(), [1, 2, 3, 4])
 
     def test_undo_cancels_its_target(self):
-        self.undo(self.changes[1], 5)
-        self.assertEqual(self.payloads(), [b"c1", b"c3", b"c4"])
+        self.undo(self.changes[1])
+        self.assertEqual(self.added(), [1, 3, 4])
 
     def test_undoing_an_undo_redoes(self):
-        first = self.undo(self.changes[1], 5)
-        second = self.undo(first, 6)
-        self.assertEqual(self.payloads(), [b"c1", b"c2", b"c3", b"c4"])
-        self.assertEqual(cancelled(self.changes, self.undoes), {first.digest()})
-        self.undo(second, 7)
-        self.assertEqual(self.payloads(), [b"c1", b"c3", b"c4"])
+        first = self.undo(self.changes[1])
+        second = self.undo(first)
+        self.assertEqual(self.added(), [1, 2, 3, 4])
+        self.assertEqual(self.log.undone(), {first})
+        self.undo(second)
+        self.assertEqual(self.added(), [1, 3, 4])
 
     def test_undo_of_a_later_change_is_ignored(self):
-        early = Change(0, "r", b"undo-early")
-        self.targets[early.digest()] = self.changes[2].digest()
-        self.changes.insert(0, early)
-        self.assertEqual(self.payloads(), [b"c1", b"c2", b"c3", b"c4"])
+        early = Change(0, "r", repr(("undo", self.changes[2])).encode())
+        self.log.merge([early])
+        self.assertEqual(self.added(), [1, 2, 3, 4])
 
 
 class VersionedUndoTests(unittest.TestCase):
@@ -88,7 +83,7 @@ class VersionedUndoTests(unittest.TestCase):
 
     def test_memo_applies_each_step_once(self):
         calls = []
-        log = log_of(calls, key=tuple)
+        log = log_of(calls, memo=Memo(key=tuple))
         for n in range(3):
             log.write(("add", n), replica="a")
         self.assertEqual(log.value, [0, 1, 2])
@@ -97,15 +92,17 @@ class VersionedUndoTests(unittest.TestCase):
 
     def test_written_results_are_not_recomputed(self):
         calls = []
-        log = log_of(calls, key=tuple)
-        log.write(("add", 1), replica="a", result=[1])
-        log.write(("add", 2), replica="a", result=[1, 2])
+        log = log_of(calls, memo=Memo(key=tuple))
+        one = log.write(("add", 1), replica="a")
+        log.memo.remember([], one, [1])
+        two = log.write(("add", 2), replica="a")
+        log.memo.remember([1], two, [1, 2])
         self.assertEqual(log.value, [1, 2])
         self.assertEqual(calls, [])
 
     def test_undo_reruns_only_what_follows(self):
         calls = []
-        log = log_of(calls, key=tuple)
+        log = log_of(calls, memo=Memo(key=tuple))
         hashes = [log.write(("add", n), replica="a") for n in range(4)]
         _ = log.value
         calls.clear()
@@ -115,10 +112,10 @@ class VersionedUndoTests(unittest.TestCase):
 
     def test_results_carry_over(self):
         calls = []
-        log = log_of(calls, key=tuple)
+        log = log_of(calls, memo=Memo(key=tuple))
         log.write(("add", 1), replica="a")
         _ = log.value
-        copy = log_of(calls, key=tuple, results=log.results)
+        copy = log_of(calls, memo=Memo(tuple, dict(log.memo.results)))
         copy.merge(log.changes())
         self.assertEqual(copy.value, [1])
         self.assertEqual(len(calls), 1)
@@ -130,10 +127,6 @@ class VersionedUndoTests(unittest.TestCase):
         self.assertEqual(
             [(b, a) for _, b, a in log.trace()], [([], [1]), ([1], [1, 2])]
         )
-
-    def test_result_needs_a_key(self):
-        with self.assertRaises(ValueError):
-            log_of().write(("add", 1), replica="a", result=[1])
 
 
 class JournalTests(Sandbox):

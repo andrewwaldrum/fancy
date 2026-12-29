@@ -1,9 +1,12 @@
-"""Hashing: the one byte encoding of a JSON value, and the digests taken of
-content, under the Rust core's recipes (docs/recipes.md).
+"""Hashing: content and structured content, named by their hash under the
+Rust core's recipes (docs/recipes.md).
 
-A digest is written `<recipe>:<64 hex digits>`: `fj1:…` for a JSON value,
-`fb1:…` for bytes. Its kind (blob, commit, change, …) is hashed with it,
-so equal bytes of two kinds have two digests.
+    object_id(kind, content)    content: bytes (text as UTF-8)    fb1:…
+    json_hash(value, kind)      structured content: a JSON value  fj1:…
+
+A hash is written `<recipe>:<64 hex digits>`. Its kind (blob, commit,
+change, …) is hashed with it, so equal content of two kinds has two hashes.
+Equal JSON values have equal hashes however they were written.
 """
 
 from __future__ import annotations
@@ -13,68 +16,41 @@ from typing import Any
 from fancy_types import _core
 
 Hash = str
-"""A digest, written `<recipe>:<64 hex>`."""
-
-HEX_LENGTH = 64
+"""A hash, written `<recipe>:<64 hex>`."""
 
 
-def canonical(value: Any) -> bytes:
-    """The one byte encoding of a JSON value that digests are taken of.
+def object_id(kind: str, content: bytes | str) -> Hash:
+    """The hash of some content, as its kind (text is hashed as UTF-8).
 
     Raises:
-        ValueError: For NaN, the infinities, integers outside i64/u64, lone
-            surrogates, or nesting past 127.
+        ValueError: If the kind is empty or holds a NUL.
+    """
+    data = content.encode() if isinstance(content, str) else content
+    return _core.hash_bytes(kind, data)
+
+
+def json_hash(value: Any, kind: str = "value") -> Hash:
+    """The hash of a JSON value, as its kind: equal values, equal hashes.
+
+    Raises:
+        ValueError: For NaN, the infinities, integers outside i64/u64, or
+            nesting past 127.
         TypeError: For non-string dict keys, or what isn't JSON.
     """
-    return _core.canonical_json(value)
+    return _core.hash_value(kind, value)
 
 
-def content_hash(content: str | bytes) -> Hash:
-    """The digest of some content, as a blob (text is encoded as UTF-8)."""
-    data = content.encode() if isinstance(content, str) else content
-    return _core.hash_bytes("blob", data)
-
-
-def json_hash(value: Any) -> Hash:
-    """The digest of a JSON value: equal values, equal digests."""
-    return _core.hash_value("value", value)
-
-
-def object_id(kind: str, body: bytes) -> Hash:
-    """The id of an object: the digest of its body, as its kind."""
-    return _core.hash_bytes(kind, body)
-
-
-def recipe_of(digest: Hash) -> str:
-    """The recipe a digest was taken under ("fj1", "fb1").
-
-    Raises:
-        ValueError: If it isn't a digest.
-    """
-    return _core.recipe_of(digest)
-
-
-def hex_of(digest: Hash) -> str:
-    """A digest's 64 hex digits, without its recipe: for file names and
-    prefixes, where the recipe is known from the place.
-
-    Raises:
-        ValueError: If it isn't a digest.
-    """
-    recipe_of(digest)
-    return digest.partition(":")[2]
-
-
-def short_of(digest: Hash, length: int = 12) -> str:
-    """The first hex digits of a digest, for showing to people; other text
-    is cut to `length` as it is. Not a digest: something else may share
-    them."""
-    return (hex_of(digest) if is_digest(digest) else digest)[:length]
-
-
-def is_digest(text: str) -> bool:
+def is_hash(text: str) -> bool:
+    """Whether text is a hash: a known recipe and 64 hex digits."""
     try:
-        recipe_of(text)
+        _core.recipe_of(text)
     except ValueError:
         return False
     return True
+
+
+def short_of(hash: Hash, length: int = 12) -> str:
+    """The first hex digits of a hash, for showing to people; other text
+    is cut to `length` as it is. Not a hash: something else may share
+    them."""
+    return (hash.partition(":")[2] if is_hash(hash) else hash)[:length]

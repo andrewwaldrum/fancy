@@ -42,17 +42,17 @@ class ObjectTests(unittest.TestCase):
         )
         oid = save_commit(self.objects, commit)
         self.assertEqual(load_blob(self.objects, blob), b"one\ntwo\n")
-        self.assertEqual(load_change(self.objects, change.digest()), change)
+        self.assertEqual(load_change(self.objects, change.hash()), change)
         self.assertEqual(load_commit(self.objects, oid), commit)
         self.assertEqual(
-            list(iter_objects(self.objects)), sorted([blob, change.digest(), oid])
+            list(iter_objects(self.objects)), sorted([blob, change.hash(), oid])
         )
 
     def test_a_change_is_kept_as_the_cores_body(self):
         change = Change(1, "a", b"x", (save_blob(self.objects, b""),))
         save_change(self.objects, change)
         self.assertEqual(
-            read_object(self.objects, change.digest()), ("change", change.body())
+            read_object(self.objects, change.hash()), ("change", change.body())
         )
 
     def test_raw_objects_copy_between_stores(self):

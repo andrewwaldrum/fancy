@@ -18,7 +18,7 @@ use imbl::{OrdMap, OrdSet, Vector};
 
 use crate::change::{Change, ClockOrder};
 use crate::log::Rules;
-use crate::recipe::{self, Digest, Kind, MAX_DEPTH, Recipe};
+use crate::recipe::{self, Hash, Kind, MAX_DEPTH, Recipe};
 
 // region: the value
 
@@ -258,9 +258,9 @@ fn write_canonical(value: &Value, out: &mut Vec<u8>, depth: usize) -> Result<(),
     Ok(())
 }
 
-/// The digest of a value of some kind (recipe fj1).
-pub fn digest_of_value(kind: Kind, value: &Value) -> Result<Digest, EditError> {
-    Ok(recipe::digest_of(Recipe::Fj1, kind, &canonical_of(value)?))
+/// The hash of a value of some kind (recipe fj1).
+pub fn hash_of_value(kind: Kind, value: &Value) -> Result<Hash, EditError> {
+    Ok(recipe::hash_of(Recipe::Fj1, kind, &canonical_of(value)?))
 }
 
 // endregion
@@ -564,7 +564,7 @@ impl Rules for ValueRules {
         Ok(ClockOrder::of(change))
     }
 
-    fn undoes(&self, _change: &Change) -> Result<Option<Digest>, EditError> {
+    fn undoes(&self, _change: &Change) -> Result<Option<Hash>, EditError> {
         Ok(None)
     }
 
@@ -610,7 +610,7 @@ mod tests {
                 "{case}"
             );
             assert_eq!(
-                digest_of_value(recipe::VALUE, &json(case)).unwrap(),
+                hash_of_value(recipe::VALUE, &json(case)).unwrap(),
                 recipe::hash_value(recipe::VALUE, &serde)
             );
         }

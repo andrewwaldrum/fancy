@@ -253,7 +253,7 @@ class SettleTests(Places, unittest.TestCase):
         behind, ahead = counter(), counter()
         for _ in range(5):
             behind.write(1, replica="b")
-        ahead.merge(behind._log.changes())
+        ahead.merge(behind.log.changes())
         for _ in range(5):
             ahead.write(1, replica="a")
         settle(ahead, home, "head", ahead.clock)
@@ -268,7 +268,7 @@ class SettleTests(Places, unittest.TestCase):
             old.write(1, replica="a")
         settle(old, home, "old", 5)
         newer = counter()
-        newer.merge(old._log.changes())
+        newer.merge(old.log.changes())
         newer.rebase(old.keyframe())
         base = newer.base.clock
         load(newer, home, "old")
@@ -278,9 +278,9 @@ class SettleTests(Places, unittest.TestCase):
         home = repository(self.root)
         mine = counter()
         mine.write(1, replica="a")
-        change = mine._log.changes()[0]
+        change = mine.log.changes()[0]
         head = save(mine, home, "head")
-        self.assertEqual(home.store.retain(lambda m: m.digest != change.digest()), 1)
+        self.assertEqual(home.store.retain(lambda m: m.hash != change.hash()), 1)
         with self.assertRaises(KeyError):
             load(counter(), home, "head")
         with self.assertRaises(KeyError):
@@ -288,8 +288,8 @@ class SettleTests(Places, unittest.TestCase):
 
     def test_a_damaged_head_is_said(self):
         home = repository()
-        digest = home.store.put_value({"not": "a head"}, "head")
-        home.refs.swap("head", None, digest)
+        hash = home.store.put_value({"not": "a head"}, "head")
+        home.refs.swap("head", None, hash)
         with self.assertRaises(ValueError):
             load(counter(), home, "head")
         with self.assertRaises(KeyError):
@@ -307,16 +307,16 @@ class WriteThroughTests(unittest.TestCase):
         mine = counter()
         mine.write(1, replica="a")
         write_through(mine, store)
-        self.assertEqual(len(store.digests()), 1, "what it held is put at once")
+        self.assertEqual(len(store.hashes()), 1, "what it held is put at once")
         written = mine.write(2, replica="a")
         self.assertIn(written, store)
         other = counter()
         other.write(5, replica="b")
-        mine.merge(other._log.changes())
-        self.assertEqual(len(store.digests()), 3)
+        mine.merge(other.log.changes())
+        self.assertEqual(len(store.hashes()), 3)
         write_through(mine, None)
         mine.write(3, replica="a")
-        self.assertEqual(len(store.digests()), 3, "None stops")
+        self.assertEqual(len(store.hashes()), 3, "None stops")
 
     def test_a_squash_puts_what_replaces_the_run(self):
         store = memory_store()
@@ -334,31 +334,31 @@ class WriteThroughTests(unittest.TestCase):
             def __init__(self):
                 self.objects = {}
 
-            def put(self, digest, kind, body):
-                self.objects[digest] = (kind, body)
+            def put(self, hash, kind, body):
+                self.objects[hash] = (kind, body)
 
-            def get(self, digest):
-                return self.objects.get(digest)
+            def get(self, hash):
+                return self.objects.get(hash)
 
-            def has(self, digest):
-                return digest in self.objects
+            def has(self, hash):
+                return hash in self.objects
 
-            def digests(self):
+            def hashes(self):
                 return list(self.objects)
 
         store = Mine()
         mine = counter()
         write_through(mine, store)
-        digest = mine.write(1, replica="a")
-        self.assertEqual(store.objects[digest][0], "change")
+        hash = mine.write(1, replica="a")
+        self.assertEqual(store.objects[hash][0], "change")
 
     def test_a_failing_store_fails_the_write_and_says_so(self):
         class Full:
-            def put(self, digest, kind, body):
+            def put(self, hash, kind, body):
                 raise OSError("disk full")
 
-            get = has = lambda self, digest: None
-            digests = lambda self: []
+            get = has = lambda self, hash: None
+            hashes = lambda self: []
 
         mine = counter()
         write_through(mine, Full())
@@ -371,7 +371,7 @@ class WriteThroughTests(unittest.TestCase):
         mine = counter()
         for _ in range(10):
             mine.write(1, replica="a")
-        originals = mine._log.changes()
+        originals = mine.log.changes()
         mine.squash(method=combine_with(lambda before, after: after - before))
         save(mine, home, "head")
         again = counter()

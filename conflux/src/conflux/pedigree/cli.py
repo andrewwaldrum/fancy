@@ -41,7 +41,7 @@ from .python_files import PythonFilesError, read_python_files_at
 from .scan import scan_python_files
 from .state import Moved, Pedigree, closure, empty, observe
 
-SHORT_DIGEST = 12
+SHORT_HASH = 12
 
 
 # ===================================================================
@@ -63,8 +63,8 @@ def source_locations(pedigree: Pedigree) -> dict[str, str]:
     return {name: f.get("source", "") for name, f in pedigree.domains.value.items()}
 
 
-def short_digest(digest: str | None) -> str:
-    return short_of(digest or "-", SHORT_DIGEST).ljust(SHORT_DIGEST)
+def short_hash(hash: str | None) -> str:
+    return short_of(hash or "-", SHORT_HASH).ljust(SHORT_HASH)
 
 
 def moved_reason(moved: Moved) -> str:
@@ -82,7 +82,7 @@ def moved_reason(moved: Moved) -> str:
 
 def moved_line(found: Mapping[str, str], moved: Moved) -> str:
     return (
-        f"{short_digest(moved.before)} -> {short_digest(moved.after)}  "
+        f"{short_hash(moved.before)} -> {short_hash(moved.after)}  "
         f"{location_text(found, moved.name)}  {moved.name}  ({moved_reason(moved)})"
     )
 
@@ -90,7 +90,7 @@ def moved_line(found: Mapping[str, str], moved: Moved) -> str:
 def listing_lines(pedigree: Pedigree) -> list[str]:
     found = source_locations(pedigree)
     return [
-        f"{short_digest(node.digest)}  {location_text(found, name)}  {name}"
+        f"{short_hash(node.hash)}  {location_text(found, name)}  {name}"
         for name, node in sorted(pedigree.nodes.items())
     ]
 
@@ -101,13 +101,13 @@ def definition_lines(pp: Path, pedigree: Pedigree, name: str) -> list[str]:
     found = source_locations(pedigree)
     values = pedigree.domains.value
     lines = [
-        f"{node.digest}  {location_text(found, name)}  {name}",
-        f"  tags: {', '.join(sorted(st.current_tags(pp, node.digest))) or '-'}",
+        f"{node.hash}  {location_text(found, name)}  {name}",
+        f"  tags: {', '.join(sorted(st.current_tags(pp, node.hash))) or '-'}",
     ]
     for used, pin in sorted(node.depends.items()):
         kind = values.get(used, {}).get("kind", "?")
         lines.append(
-            f"  {short_digest(pin)}  {kind:<8}  {location_text(found, used)}  {used}"
+            f"  {short_hash(pin)}  {kind:<8}  {location_text(found, used)}  {used}"
         )
     return lines
 
@@ -147,7 +147,7 @@ def resolve_name(pedigree: Pedigree, text: str) -> str | None:
     """A name, or the name whose pedigree starts with `text`."""
     if text in pedigree.nodes:
         return text
-    found = [n for n, node in pedigree.nodes.items() if node.digest.startswith(text)]
+    found = [n for n, node in pedigree.nodes.items() if node.hash.startswith(text)]
     return found[0] if len(found) == 1 else None
 
 
@@ -202,17 +202,17 @@ def pedigree_record(args) -> list[str]:
 
 def pedigree_status(args) -> list[str]:
     """The store: where, how many definitions, and how many have each tag."""
-    digests = st.read_digests(args.pp)
+    hashes = st.read_hashes(args.pp)
     counts: dict[str, int] = {}
-    for digest in digests.values():
-        for tag in st.current_tags(args.pp, digest):
+    for hash in hashes.values():
+        for tag in st.current_tags(args.pp, hash):
             counts[tag] = counts.get(tag, 0) + 1
     kind = "a cit store" if sv.is_cit_store(args.pp) else "a folder"
     shown = os.path.relpath(args.pp)
     return [
         f"store: {shown} ({kind})",
-        f"recorded: {len(digests)} definitions",
-        *(f"{tag}: {n} of {len(digests)}" for tag, n in sorted(counts.items())),
+        f"recorded: {len(hashes)} definitions",
+        *(f"{tag}: {n} of {len(hashes)}" for tag, n in sorted(counts.items())),
     ]
 
 
@@ -237,7 +237,7 @@ def pedigree_tag(args, value: bool) -> list[str]:
         raise st.StoreError("nothing to tag (record first, or use --from)")
     note = args.note or (f"at {args.at}" if args.at else "")
     event = st.Event(args.tag, value, note=note, **st.stamp_now())
-    count = st.add_event(args.pp, [pedigree.nodes[n].digest for n in chosen], event)
+    count = st.add_event(args.pp, [pedigree.nodes[n].hash for n in chosen], event)
     verb = "tagged" if value else "untagged"
     sv.commit_store(args.pp, f"{verb} {args.tag}: {count}", **st.stamp_now())
     return [f"{verb}: {args.tag} on {count} pedigrees ({len(chosen)} definitions)"]
@@ -247,10 +247,10 @@ def pedigree_find(args) -> list[str]:
     st.check_tag(args.tag)
     pedigree = st.load(args.pp)
     found = source_locations(pedigree)
-    digests = {name: node.digest for name, node in pedigree.nodes.items()}
+    hashes = {name: node.hash for name, node in pedigree.nodes.items()}
     return [
-        f"{short_digest(digests[name])}  {location_text(found, name)}  {name}"
-        for name in st.names_with_tag(args.pp, digests, args.tag)
+        f"{short_hash(hashes[name])}  {location_text(found, name)}  {name}"
+        for name in st.names_with_tag(args.pp, hashes, args.tag)
     ]
 
 
@@ -261,9 +261,9 @@ def pedigree_generate_workbook(args) -> list[str]:
     kinds = {n: f.get("kind", "") for n, f in values.items()}
     found = source_locations(pedigree)
     wheres = {n: location_text(found, n) for n in pedigree.nodes}
-    digests = {n: node.digest for n, node in pedigree.nodes.items()}
+    hashes = {n: node.hash for n, node in pedigree.nodes.items()}
     rows = wb.rows_of(
-        args.pp, select_names(pedigree, args.names), digests, kinds, wheres
+        args.pp, select_names(pedigree, args.names), hashes, kinds, wheres
     )
     text = wb.write(rows)
     if args.out:
@@ -277,13 +277,13 @@ def pedigree_ingest_workbook(args) -> list[str]:
     """Reads a workbook back: each changed cell becomes an event."""
     rows = wb.read(args.file.read_text())
     edits = wb.edits(args.pp, rows)
-    digests = st.read_digests(args.pp)
+    hashes = st.read_hashes(args.pp)
     lines = [
-        f"{'tag' if e.value else 'untag'} {e.tag}  {e.name}  {short_digest(e.pedigree)}"
+        f"{'tag' if e.value else 'untag'} {e.tag}  {e.name}  {short_hash(e.pedigree)}"
         + (f"  ({e.note})" if e.note else "")
         for e in edits
     ]
-    old = wb.stale([r for r in rows if r.name in {e.name for e in edits}], digests)
+    old = wb.stale([r for r in rows if r.name in {e.name for e in edits}], hashes)
     if old:
         lines.append(f"note: {len(old)} of these rows are for older code than recorded")
     if args.check:

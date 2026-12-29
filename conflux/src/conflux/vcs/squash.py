@@ -141,7 +141,7 @@ def origins(run: Mapping[Id, Change], held, order: OrderKey) -> list[dict]:
     squash change for blame."""
     found: dict[Id, dict] = {}
     for change in ordered(run, order):
-        for origin in [*carried_origins(change), own_origin(change.digest(), held)]:
+        for origin in [*carried_origins(change), own_origin(change.hash(), held)]:
             found.setdefault(origin.change, asdict(origin))
     return list(found.values())
 
@@ -201,14 +201,14 @@ def squash(
         clock = next_clock(head_changes.values())
         change = Change(clock, replica, encode_edit(edit))
     rebuilt = build(
-        {**base_changes, **({change.digest(): change} if change else {})}, order
+        {**base_changes, **({change.hash(): change} if change else {})}, order
     )
     if render(rebuilt) != render(after):
         raise SquashError(f"the {strategy} squash didn't rebuild the files")
     commit = Commit(
         instance=save_tree(objects, rebuilt),
         parents=(base,),
-        changes=(change.digest(),) if change else (),
+        changes=(change.hash(),) if change else (),
         author=author,
         time=time,
         message=message,

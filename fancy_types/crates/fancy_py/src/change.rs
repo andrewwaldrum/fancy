@@ -7,7 +7,7 @@ use pyo3::basic::CompareOp;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
 
-use crate::digest_of_text;
+use crate::hash_of_text;
 
 /// One edit, as written by one replica.
 ///
@@ -15,7 +15,7 @@ use crate::digest_of_text;
 ///     clock: The Lamport clock when the change was written.
 ///     replica: The name of the replica that wrote it.
 ///     payload: The encoded edit.
-///     covers: The digests of the changes this one replaces (a squash),
+///     covers: The hashes of the changes this one replaces (a squash),
 ///         sorted. Empty for an ordinary change.
 #[pyclass(frozen, name = "Change", module = "fancy_types")]
 #[derive(Clone)]
@@ -36,7 +36,7 @@ impl PyChange {
     fn new(clock: u64, replica: &str, payload: &[u8], covers: Vec<String>) -> PyResult<Self> {
         let covers = covers
             .iter()
-            .map(|text| digest_of_text(text))
+            .map(|text| hash_of_text(text))
             .collect::<PyResult<Vec<_>>>()?;
         Ok(PyChange::of(Change::new(clock, replica, payload, covers)))
     }
@@ -71,10 +71,7 @@ impl PyChange {
 
     #[getter]
     fn covers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        PyTuple::new(
-            py,
-            self.inner.covers().iter().map(|digest| digest.to_string()),
-        )
+        PyTuple::new(py, self.inner.covers().iter().map(|hash| hash.to_string()))
     }
 
     /// The body this change is hashed and kept by: the canonical JSON of
@@ -91,9 +88,9 @@ impl PyChange {
             .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("not a change body"))
     }
 
-    /// The digest that names this change (recipe fb1, kind "change").
-    fn digest(&self) -> String {
-        self.inner.digest().to_string()
+    /// The hash that names this change (recipe fb1, kind "change").
+    fn hash(&self) -> String {
+        self.inner.hash().to_string()
     }
 
     fn __richcmp__(&self, other: &Bound<'_, PyAny>, op: CompareOp, py: Python<'_>) -> Py<PyAny> {
@@ -120,7 +117,7 @@ impl PyChange {
 
     fn __hash__(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
-        self.inner.digest().hash(&mut hasher);
+        self.inner.hash().hash(&mut hasher);
         hasher.finish()
     }
 

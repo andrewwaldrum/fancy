@@ -1,28 +1,30 @@
 """Store and Refs: where content and names live.
 
-Content is named by its digest and never changes, so a store is four
+Content is named by its hash and never changes, so a store is four
 calls, and copying, caching or moving content between stores needs no
-invalidation. Names that point at digests (a replica's head, the latest
+invalidation. Names that point at hashes (a replica's head, the latest
 keyframe) are the only mutable state; refs change them by compare-and-swap.
 
-    Store   put(body, kind) -> digest       content: immutable, by digest
-            put_value(value, kind) -> digest
-            put_change(change) -> digest    (a change's own digest)
-            get(digest) -> (kind, body) | None
-            has(digest), digests()
+    Store   put(body, kind) -> hash       content: immutable, by hash
+            put_value(value, kind) -> hash
+            put_change(change) -> hash    (a change's own hash)
+            get(hash) -> (kind, body) | None
+            has(hash), hashes()
             retain(keep) -> dropped        the one way anything leaves
 
-    Refs    read(name) -> digest | None     names: the only mutable state
+    Refs    read(name) -> hash | None     names: the only mutable state
             swap(name, expected, new) -> bool
             names()
 
 The default is git-like: `repository(root)` keeps objects packed, many to
 a file (`<root>/packs/<n>.pack`, appended to and indexed in memory), and
-refs in `<root>/refs/<name>`; with no root, both are in memory. Other
-stores:
+refs in `<root>/refs/<name>`; with no root, both are in memory. How the
+objects lie on disk is a function you pass, `repository(root, dir_store)`,
+so the data and its layout stay apart:
 
     memory_store()          in memory
-    pack_store(root)        packed: a put is one append, not a file
+    pack_store(root)        packed: a put is one append, not a file (the
+                            default)
     dir_store(root)         one file per object, as git keeps loose ones:
                             `<root>/objects/<recipe>/<2 hex>/<62 hex>`
 
@@ -35,7 +37,7 @@ Anything more is composed from functions and stores:
 
 Each takes the core's stores or your own: any object with the methods of
 `StoreLike` (a database, an object store, a wrapper that compresses).
-What you give back is checked against the digest asked for.
+What you give back is checked against the hash asked for.
 
 Nothing leaves a store unless `retain(keep)` drops it: `keep(meta)` sees
 each object's kind, size and (for a change) clock and replica. A pack
@@ -44,14 +46,14 @@ retaining also packs a store's files together.
 
 Example:
     >>> store = memory_store()
-    >>> digest = store.put(b"hello")
-    >>> store.get(digest)
+    >>> hash = store.put(b"hello")
+    >>> store.get(hash)
     ('blob', b'hello')
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -76,6 +78,7 @@ __all__ = [
     "Refs",
     "Repository",
     "Store",
+    "StoreAt",
     "StoreLike",
     "cached",
     "dir_refs",
@@ -96,20 +99,20 @@ __all__ = [
 class StoreLike(Protocol):
     """What a store of your own provides, to compose with the core's.
 
-    Digests are text (`<recipe>:<64 hex>`). An object is a kind and a body;
+    Hashes are text (`<recipe>:<64 hex>`). An object is a kind and a body;
     keep both. Exceptions you raise reach the caller unchanged.
     """
 
-    def put(self, digest: str, kind: str, body: bytes) -> None:
+    def put(self, hash: str, kind: str, body: bytes) -> None:
         """Keeps an object; putting one already held does nothing."""
 
-    def get(self, digest: str) -> tuple[str, bytes] | None:
-        """The object under a digest, or None."""
+    def get(self, hash: str) -> tuple[str, bytes] | None:
+        """The object under a hash, or None."""
 
-    def has(self, digest: str) -> bool: ...
+    def has(self, hash: str) -> bool: ...
 
-    def digests(self) -> Iterable[str]:
-        """Every digest held, in any order."""
+    def hashes(self) -> Iterable[str]:
+        """Every hash held, in any order."""
 
 
 # endregion
@@ -122,8 +125,8 @@ class Repository:
     """A store and its refs, kept together.
 
     Attributes:
-        store: Content by digest.
-        refs: Names that point at digests.
+        store: Content by hash.
+        refs: Names that point at hashes.
         root: The directory they're in; None in memory.
     """
 
@@ -132,12 +135,20 @@ class Repository:
     root: Path | None
 
 
-def repository(root: str | Path | None = None) -> Repository:
-    """The git-like default: objects packed and refs in a directory, made
-    as they're first written; in memory when there's no root.
+StoreAt = Callable[[Path], Store]
+"""Makes the store kept in a directory: `pack_store`, `dir_store`, or your
+own."""
+
+
+def repository(
+    root: str | Path | None = None, store_at: StoreAt = pack_store
+) -> Repository:
+    """The git-like default: objects and refs in a directory, made as
+    they're first written; in memory when there's no root.
 
     Args:
         root: The directory, or None for memory only.
+        store_at: Makes the object store in `root`: packed by default.
 
     Returns:
         The repository.
@@ -145,7 +156,7 @@ def repository(root: str | Path | None = None) -> Repository:
     if root is None:
         return Repository(memory_store(), memory_refs(), None)
     root = Path(root)
-    return Repository(pack_store(root), dir_refs(root), root)
+    return Repository(store_at(root), dir_refs(root), root)
 
 
 # endregion

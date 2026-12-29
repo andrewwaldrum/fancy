@@ -7,8 +7,8 @@ import time
 import unittest
 
 from fancy_types import Value, Versioned
-from fancy_types.change import Change, change_from_json, change_to_json
-from fancy_types.hashing import content_hash, json_hash
+from fancy_types.change import Change
+from fancy_types.hashing import json_hash, object_id
 from fancy_types.horizon import agreed_clock, diverged_clocks, horizon_of, snap_to
 from fancy_types.squash import (
     SQUASH_REPLICA,
@@ -44,37 +44,35 @@ def undoable(initial=0):
     )
 
 
-H, P, Q, C1, C2 = (content_hash(name) for name in ("h", "p", "q", "c1", "c2"))
+H, P, Q, C1, C2 = (object_id("blob", name) for name in ("h", "p", "q", "c1", "c2"))
 
 
 class ChangeCoversTests(unittest.TestCase):
     def test_an_ordinary_change_is_named_by_the_change_recipe(self):
-        digest = Change(1, "a", b"x").digest()
-        self.assertTrue(digest.startswith("fb1:"))
-        self.assertEqual(Change(1, "a", b"x", ()).digest(), digest)
+        hash = Change(1, "a", b"x").hash()
+        self.assertTrue(hash.startswith("fb1:"))
+        self.assertEqual(Change(1, "a", b"x", ()).hash(), hash)
 
     def test_covers_are_part_of_the_hash(self):
         self.assertNotEqual(
-            Change(1, "a", b"x").digest(), Change(1, "a", b"x", (H,)).digest()
+            Change(1, "a", b"x").hash(), Change(1, "a", b"x", (H,)).hash()
         )
 
-    def test_covers_are_sorted_and_must_be_digests(self):
+    def test_covers_are_sorted_and_must_be_hashes(self):
         self.assertEqual(Change(2, "s", b"", (Q, P, Q)).covers, tuple(sorted((P, Q))))
         with self.assertRaises(ValueError):
-            Change(2, "s", b"", ("not a digest",))
+            Change(2, "s", b"", ("not a hash",))
 
-    def test_json_round_trips_with_and_without_covers(self):
+    def test_body_round_trips_with_and_without_covers(self):
         for change in [Change(1, "a", b"x"), Change(2, "b", b"y", (P, Q))]:
-            data = change_to_json(change)
-            self.assertEqual(change_from_json(data), change)
-        self.assertNotIn("covers", change_to_json(Change(1, "a", b"x")))
+            self.assertEqual(Change.of_body(change.body()), change)
 
     def test_covered_by_includes_what_earlier_squashes_covered(self):
         first = Change(1, "a", b"x")
         squash = Change(2, SQUASH_REPLICA, b"y", (C1, C2))
         self.assertEqual(
             set(covered_by([first, squash])),
-            {first.digest(), squash.digest(), C1, C2},
+            {first.hash(), squash.hash(), C1, C2},
         )
 
 
@@ -130,9 +128,9 @@ class CombineTests(unittest.TestCase):
         value = counter("a")
         write_colors(value, 20)
         before = value.value
-        [digest] = value.squash(method=combine)
+        [hash] = value.squash(method=combine)
         [change] = value.changes()
-        self.assertEqual(change.digest(), digest)
+        self.assertEqual(change.hash(), hash)
         self.assertEqual(change.replica, SQUASH_REPLICA)
         self.assertEqual(change.clock, 20)
         self.assertEqual(len(change.covers), 20)
@@ -312,7 +310,7 @@ class HorizonTests(unittest.TestCase):
         self.assertIsNone(agreed_clock({}, [{40: "x"}]))
         self.assertIsNone(agreed_clock({40: "x"}, [{80: "x"}]))
 
-    def test_a_differing_digest_is_never_agreed(self):
+    def test_a_differing_hash_is_never_agreed(self):
         own = {40: "x", 80: "y"}
         others = [{40: "x", 80: "BAD"}]
         self.assertEqual(agreed_clock(own, others), 40)

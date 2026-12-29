@@ -38,7 +38,7 @@ ship's controls and the timings. `--config FILE` merges a file onto it
 that need only hold what it changes, say `{"paths": {"plan_budget":
 400}}`; a key the defaults don't have is an error, so a typo can't
 change nothing silently. The world, breaking, motion, economy and rules
-sections are **shared**: every peer must use the same, so their digest
+sections are **shared**: every peer must use the same, so their hash
 is part of each peer's recipe, and a game under other shared numbers
 keeps its own store (and `replay` needs the same `--config`). The rest
 are each peer's own. `play` hands its config to its peers. Say
@@ -186,7 +186,7 @@ the ground hides show as glowing ghosts.
   nothing. Your ship has no colony; its blasts gather both resources,
   and `dock` deposits and charges. The rules have a version
   (`RULES_VERSION`), which is part of each peer's recipe with the shared
-  config's digest, so a log made under older rules, or other numbers,
+  config's hash, so a log made under older rules, or other numbers,
   keeps its own store.
 - **Strategies** (`plans.py`). A strategy is a build order in text, such
   as `bots:2 factory:1 solar:2 lines bots:3 solar:4 lines tower`.
@@ -285,7 +285,7 @@ the ground hides show as glowing ghosts.
   move) and the bots' paths. `cell_at` is plain arithmetic now (no
   generators), each cell's lineage of mark keys is cached, the rules'
   room checks don't rebuild boxes, and the ledger copies states as JSON
-  (its marks whole): 6.0 ms, the same game to the digest.
+  (its marks whole): 6.0 ms, the same game to the hash.
 - **The hot geometry is in Rust** (`native/`, the `star_core` crate, by
   `native.py`): which piece a point is in, presence under the marks, and
   room, footing, falls, climbs and walks. It's a port of the Python,
@@ -295,7 +295,7 @@ the ground hides show as glowing ghosts.
   each change. 3.5 ms a tick. Without the library (or with
   `STAR_SEED_NATIVE=off`) the Python runs. `tests/test_native.py` checks
   that both answer the same on thousands of points and bodies, and that
-  a whole game plays out the same, digest for digest, so peers agree
+  a whole game plays out the same, hash for hash, so peers agree
   whichever they run.
 
 ### The sync
@@ -310,26 +310,26 @@ the ground hides show as glowing ghosts.
   keeps a cursor per remote; a restarted remote has a new epoch, which
   resets it. `marked` is the keyframe clocks the puller has marked. When
   the remote has already forgotten past the cursor, it sends its
-  keyframe whole, or only that keyframe's digest if the puller marked it
+  keyframe whole, or only that keyframe's hash if the puller marked it
   too.
 - **A Ledger reads the log incrementally** (`ledger.py`): it wraps a
   `Versioned`, keeps checkpoints, and rolls back when an earlier change
   arrives late. The tests check `ledger.state == ledger.log.value`.
-- **Certified digests prove the sync.** A peer's certified clock is the
+- **Certified hashes prove the sync.** A peer's certified clock is the
   earliest of its own and what each remote had when last fully pulled:
   no change can still arrive before it. Each pane shows its state's
-  digest at the latest multiple of 40 below that, and all panes at the
+  hash at the latest multiple of 40 below that, and all panes at the
   same point match (✓). Press P and yours stalls; restore it and it
   catches up.
 - **Peers forget the history they all agree on** (fancy_types' `horizon.py`
   explains why it's safe). Every 400 clocks below its certified clock, a
-  peer marks a keyframe: the state there and its digest. Marks ride on
+  peer marks a keyframe: the state there and its hash. Marks ride on
   every `/sync` batch. The latest clock every peer has marked with the same
-  digest is agreed: each peer holds all history up to it, so each rebases
+  hash is agreed: each peer holds all history up to it, so each rebases
   onto it and compacts its store, with no extra messages. A peer that is
   down or cut off holds everyone back, so nothing is forgotten without it.
   A peer that asks from before what's held (new, or restarted with no
-  store) gets the keyframe in its batch. A differing digest is divergence:
+  store) gets the keyframe in its batch. A differing hash is divergence:
   it's never agreed, and the frame reports it (`diverged`). Peers hold a
   few hundred changes instead of the whole game.
 

@@ -24,11 +24,18 @@ It ends with a plan in phases and the questions still open.
   parameter with a small default. Little effort gets the default; more
   effort (a Python function, then a compiled one) gets more. Versioned
   already works this way (`encode`, `decode`, `apply`, `order`, `undoes`,
-  `key`); everything new follows it.
+  a `Memo`); everything new follows it.
 - **Rust first, Python as an interface.** The core is a Rust library that
   needs no Python. The Python API is a binding over it, and an important
   one: conflux's 257 tests, star_seed's 466 and fancy_types' own 147 keep
   passing against it, apart from tests that pin today's hash bytes.
+- **Python is thin, and reads like the Rust.** A rule lives once, in the
+  core; Python binds it and keeps only the extension points and the
+  classes people hold. Names match across the two (`Store.hashes`,
+  `Change.hash`, `apply_edit`), so a project can move from one to the
+  other.
+- **One word: hash.** A content address is a *hash* everywhere: the Rust
+  type `Hash`, `hashes()`, `meta.hash`, `Change.hash()`.
 - **Measure first, then decide.** Every phase starts and ends with
   benchmarks.
 
@@ -50,7 +57,7 @@ A recipe is an encoding plus a hash function. Every new hash names its
 recipe, and the recipe's name is also mixed into the hashed bytes:
 
 ```
-digest = BLAKE3( recipe ‖ 0x00 ‖ kind ‖ 0x00 ‖ body )
+hash = BLAKE3( recipe ‖ 0x00 ‖ kind ‖ 0x00 ‖ body )
 written  <recipe>:<64 lower-case hex digits>      e.g. fj1:9f2c…
 ```
 
@@ -85,8 +92,11 @@ JSON never contains a raw newline, so the split is unambiguous.
   The golden corpus (`corpus/`) pins the exact bytes and hash for each
   case. A change to either is a new recipe, never an edit.
 - **The `Hash` type knows its recipe.** In Rust it's
-  `Digest { recipe, bytes: [u8; 32] }`; in Python, still a `str` (so
-  comparisons and dict keys keep working), with `recipe_of(hash)`.
+  `Hash { recipe, bytes: [u8; 32] }`; in Python, still a `str` (so
+  comparisons and dict keys keep working), with `is_hash(text)`. Python
+  hashes two ways, named for what's hashed: `object_id(kind, content)`
+  for content (fb1) and `json_hash(value, kind)` for structured content
+  (fj1).
 
 ### Recipes worth adding later
 
@@ -104,18 +114,18 @@ JSON never contains a raw newline, so the split is unambiguous.
 
 | module | what | phase |
 |---|---|---|
-| `recipe` | `fj1`, `fb1`, digests, kinds | 0 |
+| `recipe` | `fj1`, `fb1`, hashes, kinds | 0 |
 | `change` | `Change`, clock order | 1 |
 | `log` | the log under `Versioned`: storing, merging, retiring, rebasing, keyframes, the cached state | 1 |
 | `value` | the persistent value, its canonical JSON, `Value`'s edits, `ValueRules` | 2 |
 | `required` | `required` for any rules, and for Value rules by region | 2 |
 | `horizon` | `horizon_of`, `snap_to`, `agreed_clock`, `diverged_clocks` | 2 |
-| `dependent` | `digest_of`, `components`, `component_hash`, `plan` | 2 |
+| `dependent` | `hash_of`, `components`, `component_hash`, `plan` | 2 |
 | `domains` | names, paths, `check`, the line format, `parse`, `dump`, `configure`, `configuration_id`, `parse_value` | 2 |
 
 Still Python, on purpose: what is mostly Python objects or extension
-points. `squash`'s `Run` and `combine_with` (a user's `diff`); `memoized`
-and `results`; `Drift`, `stale` and `propagate` (they write `Dependent`
+points. `squash`'s `Run` and `combine_with` (a user's `diff`); `Memo`;
+`Drift`, `stale` and `propagate` (they write `Dependent`
 edits); the domain kind registry (`register_kind`, each kind's `show`),
 the list edits (`add`, `assign`, `remove`) and `Domains`.
 
@@ -133,7 +143,7 @@ only the nodes on its path that are shared.
   decoded from their payload and applied in Rust, checkpoints and keyframes
   are clones, and nothing crosses into Python per change. A subclass picks
   its log by `_make_log`; `Dependent` and `Domains` inherit it.
-- **Python sees plain values.** `_current()` is the state converted once
+- **Python sees plain values.** `log.current()` is the state converted once
   per write and shared until the next (read it, don't change it); `.value`
   and `v[key]` are new copies. `len`, `bool`, `in` on a dict, and indexing
   read the native value without converting it.
@@ -158,7 +168,7 @@ No backwards compatibility, so these are new rules, not regressions:
 - Domain names and kinds can't end in a newline (Python's `$` allowed one).
   Domain files split on `"\n"` only, and a value's candidates are distinct
   by their canonical JSON (`1` and `1.0` are two candidates).
-- `digest_of` and `plan` give the same digests as before.
+- `hash_of` and `plan` give the same hashes as before.
 
 ### The log (phase 1)
 
@@ -167,7 +177,7 @@ functions, a trait in Rust and callables from Python:
 
 ```
 key(change)            -> where it sorts (None from Python: clock, replica)
-undoes(change)         -> the digest it cancels, or None
+undoes(change)         -> the hash it cancels, or None
 step(state, change)    -> the next state; may change the state it's given
 snapshot(state)        -> a copy later steps can't change (deepcopy)
 ```
@@ -181,12 +191,14 @@ snapshot(state)        -> a copy later steps can't change (deepcopy)
   never costs more than stepping, for small states or large.
 - **Steps may edit in place.** The log owns the state it steps and copies
   only checkpoints, and a start that is shared, before its first step.
-  `Value` now edits in place (`apply_edit_in_place`).
-- **The shared state.** `Versioned._current()` is the log's own state, not
-  a copy; anything kept from it must be copied, since later steps change
-  it. `.value` is still a fresh copy.
-- **Still Python:** the memo (`key`, `results`), and `combine_with`'s
-  replay; `Value`'s edits moved to the core in phase 2.
+  `Value`'s edits are the core's, one copy (`value::apply_edit`, and
+  `fancy_types.value.apply_edit` binds it).
+- **The log is public.** `Versioned.log` is the core log, and
+  `log.current()` its own state, not a copy; anything kept from it must be
+  copied, since later steps change it. `.value` is a fresh copy.
+  `at_rest` saves and loads through it.
+- **Still Python:** the `Memo` (results kept by state key and change hash),
+  and `combine_with`'s replay.
 
 ### required and squash (phase 2)
 
@@ -213,8 +225,8 @@ change). `drop_redundant` and `Versioned.required_changes` and
 `view`, for conflux) calls the generic one. A `Run` carries `required`, so a
 squash method uses whichever the log has.
 
-`Versioned.pull` and `needs_sync` compare the two logs natively
-(`lacking_from`): no digest strings are made. `missing_hashes`,
+`Versioned.pull`, `pull_required`, `sync` and `sync_required` compare the
+two logs natively (`lacking_from`): no hash strings are made. `missing_hashes`,
 `hashes` and `get_changes` remain, for syncing across a network.
 
 ### The functions users pass
@@ -263,23 +275,23 @@ replica's head, a branch, the latest keyframe). So storage splits into two
 interfaces:
 
 ```
-Store   put(digest, object)             # content: immutable, by digest
-        get(digest) -> object | None
-        has(digest) -> bool
-        digests() -> [digest]
+Store   put(hash, object)             # content: immutable, by hash
+        get(hash) -> object | None
+        has(hash) -> bool
+        hashes() -> [hash]
 
-Refs    read(name) -> digest | None     # names: the only mutable state
+Refs    read(name) -> hash | None     # names: the only mutable state
         swap(name, expected, new) -> bool   # compare-and-swap; new None removes
         names() -> [name]
 ```
 
 An object is a kind and a body, kept as `kind ‖ 0 ‖ body`: with its recipe
-in front, exactly the bytes its digest hashes, so every copy can be checked
+in front, exactly the bytes its hash hashes, so every copy can be checked
 (the directory store checks each read; a store you supply is checked by the
 binding). A store never hashes: `put_object(store, recipe, kind, body)` names
 the object and puts it, refusing fj1 bodies that aren't canonical JSON, and
 `put_change` keeps a change as an `fb1` object of kind `change`, named by
-its own digest. From Python, `Store.put(body, kind)`, `put_value(value,
+its own hash. From Python, `Store.put(body, kind)`, `put_value(value,
 kind)` and `put_change(change)` do the naming (`fancy_types/store.py`).
 
 A ref name is parts split by `/`, each of ASCII letters, digits, `.`, `_`
@@ -299,12 +311,12 @@ layer that loads what is asked for.
 
 - **Objects** are packed: `repository(root)` is a `pack_store`. A pack is a
   header (`fpack 1\n`), then records, each `u32 LE size ‖ recipe byte ‖
-  32-byte digest ‖ kind ‖ 0 ‖ body`. A put is one append to an open file;
+  32-byte hash ‖ kind ‖ 0 ‖ body`. A put is one append to an open file;
   an object already held isn't written again. Nothing is compressed by
   default.
-- **The index** (digest to pack and offset) is in memory. It is built by
+- **The index** (hash to pack and offset) is in memory. It is built by
   reading the packs the first time it's needed, and brought up to date by
-  reading only what was appended since, whenever a digest isn't found. So
+  reading only what was appended since, whenever a hash isn't found. So
   processes can share a store: appends take `packs/lock`, and each sees
   what the others put.
 - **A crash** mid-append leaves a record cut short at the end of a pack.
@@ -312,15 +324,22 @@ layer that loads what is asked for.
   it is lost. A pack past 64 MiB is full, and the next put starts a new one
   too. A damaged record (a recipe byte that isn't one) is an error; a
   damaged body is found when it's read, as every object is checked against
-  its digest.
+  its hash.
 - **Dropping** is `retain(keep)`, on every store: `keep(meta)` sees each
   object's kind, size, and a change's clock and replica, and what it's false
   of goes. A pack store writes what it keeps to a new pack, syncs it, and
   removes the old ones, so retaining also packs a store's files together.
   It's the one way anything leaves a store.
-- **Loose objects**, one file each as git keeps them, are `dir_store(root)`:
+- **The layout is passed in.** `repository(root, store_at)` takes the
+  function that makes the store in `root`, `pack_store` by default, so a
+  `Versioned` and how it lies on disk aren't tied together. Loose objects,
+  one file each as git keeps them, are `repository(root, dir_store)`:
   `<root>/objects/<recipe>/<2 hex>/<62 hex>`, written to a temporary file
   and renamed into place.
+- **In Rust** each sits in its own module: `store` (the trait, objects,
+  `Meta`, the memory store), `pack`, `loose`, `compose` (`Cached`,
+  `Layered`, `Placed`, `Kept`), `refs`, and `rest` (logs at rest). Python's
+  `fancy_types.store` gathers them in one place.
 - **Refs** are swapped the way git does it: a lock file, a re-read to check
   the expected hash, then a rename.
 - **In memory** is only what is in use: a log's working state, the changes
@@ -361,7 +380,7 @@ A `Versioned` goes at rest by functions (`fancy_types/at_rest.py`, over
   then on each one it takes: written, merged, squashed in or loaded.
 - `save(log, home, name)` puts the changes, the log's start state (kind
   `log-state`) and a **head** (kind `head`: clock, base, the changes in
-  apply order, retired digests, the state's digest, and the head it
+  apply order, retired hashes, the state's hash, and the head it
   replaced), then swaps the ref `name` to it. It first takes whatever head
   the ref names, so two replicas saving under one name merge there, and if
   another save swaps first it takes that one too and goes again. A save
@@ -407,7 +426,7 @@ Measured in phase 0 (`docs/baseline.md`):
   (10,000 changes: 54 s). The core keeps a current state that a write
   applies one edit to, and persistent values make copies, keyframes and
   rollback cost nothing.
-- **Change digests** cost 1.9 µs in Python and are recomputed on every
+- **Change hashes** cost 1.9 µs in Python and are recomputed on every
   pass; in Rust they cost 0.2 µs, once.
 - **Crossing from Python** is most of the cost of hashing a Python state
   (100k nodes: Rust 1.9 ms, binding 6.7 ms, current Python 9.2 ms), so states
@@ -438,7 +457,7 @@ Where phase 2 landed (`docs/baseline.md`, "After phase 2"):
 | 0 | Baseline benchmarks of the current Python. The recipe spec. `fj1` and `fb1` in `fancy_core`, with their golden corpus. `fancy_py` builds and hashes from Python. | Done: Rust and the binding reproduce the corpus; baseline numbers recorded. |
 | 1 | `Change` and the log under `Versioned` in the core; hashing, conflux and star_seed on the new recipes. | Done: all tests pass, with those that pinned old hash bytes updated. |
 | 2 | Persistent values; squash (with `drop_redundant` no longer quadratic), horizon, `Value`, dependent and domains in the core; callbacks at all three levels. | Done: all tests pass; targets met but for sync (3.8×) and `drop_redundant` on a counter (see Performance). |
-| 3 | `Store`/`Refs`: directory and memory stores, the hydration cache, `layered`, `placed`, `kept`; lazily loaded logs. | conflux and star_seed run on it, their stores made afresh. Done: stores, refs and compositions (`store.rs`, `store.py`); the packed store and `retain` (`pack.rs`); logs at rest (`rest.rs`, `at_rest.py`); conflux's objects and refs, and star_seed's peer stores, on them, star_seed's dropping what its keyframes fold in. |
+| 3 | `Store`/`Refs`: directory and memory stores, the hydration cache, `layered`, `placed`, `kept`; lazily loaded logs. | conflux and star_seed run on it, their stores made afresh. Done: stores, refs and compositions (`store.rs`, `loose.rs`, `compose.rs`, `refs.rs`, `store.py`); the packed store and `retain` (`pack.rs`); logs at rest (`rest.rs`, `at_rest.py`); conflux's objects and refs, and star_seed's peer stores, on them, star_seed's dropping what its keyframes fold in. |
 | 4 | A Merkle recipe, and a binary encoding if still needed. | Their corpora; measured speedups. |
 | 5 | pedigree's quality instances (its own design). | See `pedigree/design.md`. |
 

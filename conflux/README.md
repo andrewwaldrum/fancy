@@ -171,7 +171,7 @@ cit blame PATH [REV]                     # who wrote each line
 cit squash BASE [--strategy blame|diff] [-m MSG]
 ```
 
-A line's id starts with the digest of the change that wrote it, so blame
+A line's id starts with the hash of the change that wrote it, so blame
 reads each line's change straight from the replayed tree.
 
 `cit squash BASE` replaces the commits after BASE with one commit holding one

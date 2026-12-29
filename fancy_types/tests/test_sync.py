@@ -10,7 +10,7 @@ from helpers import merge_dict, replicas
 
 
 def by_hash(*changes):
-    return {c.digest(): c for c in changes}
+    return {c.hash(): c for c in changes}
 
 
 def payloads(changes):
@@ -136,11 +136,6 @@ class SyncAllTests(unittest.TestCase):
         a.sync(b)
         self.assertEqual((a.hashes(), b.hashes()), before)
 
-    def test_bad_mode(self):
-        a, b = replicas(0, "a", "b")
-        with self.assertRaises(ValueError):
-            a.sync(b, mode="some")
-
     def test_stops_when_states_never_compare_equal(self):
         # nan != nan: the states can't confirm they match, so sync must stop
         # once neither side has anything left to give.
@@ -152,11 +147,11 @@ class SyncAllTests(unittest.TestCase):
                 apply=lambda s, e: s + e,
             )
 
-        for mode in ("all", "required"):
+        for sync in (Versioned.sync, Versioned.sync_required):
             a, b = counter(), counter()
             a.write(1, replica="a")
             b.write(2, replica="b")
-            a.sync(b, mode)  # returns rather than recursing forever
+            sync(a, b)  # returns rather than recursing forever
 
 
 class SyncRequiredTests(unittest.TestCase):
@@ -164,7 +159,7 @@ class SyncRequiredTests(unittest.TestCase):
         a, b = replicas({}, "a", "b")
         for i in range(10):
             b["k"] = i
-        a.sync(b, mode="required")
+        a.sync_required(b)
         self.assertEqual(a, b)
         self.assertEqual(len(a.hashes()), 1)
         self.assertEqual(len(b.hashes()), 10)
@@ -175,7 +170,7 @@ class SyncRequiredTests(unittest.TestCase):
             a["x"] = i
             b["y"] = i * 10
         b["x"] = "b wins"
-        a.sync(b, mode="required")
+        a.sync_required(b)
         self.assertEqual(a.value, {"x": "b wins", "y": 40})
         self.assertEqual(a, b)
 
@@ -191,7 +186,7 @@ class SyncRequiredTests(unittest.TestCase):
                     for key, item in script:
                         value[key] = item
             full[0].sync(full[1])
-            lean[0].sync(lean[1], mode="required")
+            lean[0].sync_required(lean[1])
             self.assertEqual(lean[0].value, full[0].value)
             self.assertEqual(lean[1].value, full[0].value)
 
@@ -199,9 +194,9 @@ class SyncRequiredTests(unittest.TestCase):
         values = replicas(0, "a", "b", "c")
         for amount, value in zip([1, 2, 3], values):
             value += amount
-        values[0].sync(values[1], mode="required")
-        values[1].sync(values[2], mode="required")
-        values[2].sync(values[0], mode="required")
+        values[0].sync_required(values[1])
+        values[1].sync_required(values[2])
+        values[2].sync_required(values[0])
         self.assertEqual([v.value for v in values], [6, 6, 6])
 
     def test_skipped_changes_still_advance_the_clock(self):
@@ -210,7 +205,7 @@ class SyncRequiredTests(unittest.TestCase):
         a, b = merge_dict(), merge_dict()
         b.write({"color": "red"}, replica="b")
         b.write({"size": 1}, replica="b")  # size is already 1
-        a.pull(b, mode="required")
+        a.pull_required(b)
         self.assertEqual(len(a.hashes()), 1)
         a.write({"size": 3}, replica="a")
         a.pull(b)  # now take everything

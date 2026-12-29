@@ -30,11 +30,9 @@ def test_corpus_case_through_the_binding(case):
         # The same value made in Python encodes and hashes the same.
         value = json.loads(canonical)
         assert core.canonical_json(value) == canonical
-        assert core.hash_value(case["kind"], value) == case["digest"]
+        assert core.hash_value(case["kind"], value) == case["hash"]
     elif "hex" in case:
-        assert (
-            core.hash_bytes(case["kind"], bytes.fromhex(case["hex"])) == case["digest"]
-        )
+        assert core.hash_bytes(case["kind"], bytes.fromhex(case["hex"])) == case["hash"]
     else:
         change = case["change"]
         args = (
@@ -47,7 +45,7 @@ def test_corpus_case_through_the_binding(case):
             with pytest.raises(ValueError):
                 core.hash_change(*args)
             return
-        assert core.hash_change(*args) == case["digest"]
+        assert core.hash_change(*args) == case["hash"]
 
 
 def test_corpus_covers_every_form():
@@ -130,7 +128,7 @@ def test_depth_limit_matches_what_text_reads():
         core.canonical_json({"a": nested(core.MAX_DEPTH)})
 
 
-def test_equal_values_equal_digests_whatever_the_insertion_order():
+def test_equal_values_equal_hashes_whatever_the_insertion_order():
     one = {"a": 1, "b": [1, 2], "c": {"x": None, "y": 2.5}}
     two = {"c": {"y": 2.5, "x": None}, "b": [1, 2], "a": 1}
     assert core.hash_value("value", one) == core.hash_value("value", two)
@@ -138,13 +136,13 @@ def test_equal_values_equal_digests_whatever_the_insertion_order():
 
 
 def test_1_and_1_0_differ_but_true_is_not_1():
-    digests = {core.hash_value("value", v) for v in (1, 1.0, True)}
-    assert len(digests) == 3
+    hashes = {core.hash_value("value", v) for v in (1, 1.0, True)}
+    assert len(hashes) == 3
 
 
 # endregion
 
-# region: kinds and digests
+# region: kinds and hashes
 
 
 @pytest.mark.parametrize("kind", ["", "a\0b"])
@@ -155,7 +153,7 @@ def test_bad_kinds_are_refused(kind):
         core.hash_bytes(kind, b"")
 
 
-def test_recipe_of_reads_only_digests():
+def test_recipe_of_reads_only_hashes():
     assert core.recipe_of(core.hash_value("value", 1)) == "fj1"
     assert core.recipe_of(core.hash_bytes("blob", b"")) == "fb1"
     good = core.hash_bytes("blob", b"")
@@ -172,7 +170,7 @@ def test_recipe_of_reads_only_digests():
             core.recipe_of(bad)
 
 
-def test_change_covers_must_be_digests():
+def test_change_covers_must_be_hashes():
     with pytest.raises(ValueError):
         core.hash_change(1, "a", ["0" * 64], b"")
     with pytest.raises(OverflowError):
@@ -181,7 +179,7 @@ def test_change_covers_must_be_digests():
         core.hash_change(2**64, "a", [], b"")
 
 
-def test_change_digest_depends_on_every_field():
+def test_change_hash_depends_on_every_field():
     base = (1, "a", [], b"x")
     cover = core.hash_bytes("blob", b"")
     variants = [

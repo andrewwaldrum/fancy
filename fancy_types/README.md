@@ -7,7 +7,7 @@ Replicas holding the same changes hold the same value, whatever order the
 changes arrived in. conflux (cit, pedigree) and star_seed are built on it.
 
 It runs on a Rust core, which is the reference, with Python as a binding
-over it (`docs/design.md`). The core does the recipes digests are taken
+over it (`docs/design.md`). The core does the recipes hashes are taken
 under (`docs/recipes.md`), `Change`, the log under `Versioned` (apply
 order, the cached state, checkpoints), `Value`'s persistent state and
 edits, `required` and `drop_redundant`, horizons, the dependent graph and
@@ -17,20 +17,21 @@ run `scripts/build_core` first.
 
 ```
 fancy_types/
-  src/fancy_types/hashing.py      canonical JSON, digests (the core's recipes)
-  src/fancy_types/change.py       Change (the core's): one edit, by digest; ordering, replay, undo
-  src/fancy_types/versioned.py    Versioned: a replica's log of changes over a state
+  src/fancy_types/hashing.py      object_id (content), json_hash (structured content)
+  src/fancy_types/change.py       Change (the core's): one edit, by hash; ordering, replay, required
+  src/fancy_types/versioned.py    Versioned: a replica's log (public as .log) over a state; Memo
   src/fancy_types/squash.py       squash methods, Keyframe: making history smaller
   src/fancy_types/horizon.py      when history is final, and when all agree to forget it
   src/fancy_types/value.py        Value: edits like an int, dict, list, or set
   src/fancy_types/dependent.py    Dependent: a Value pinning what a thing depends on
   src/fancy_types/domains.py      Domain, Domains: named parts and their versions
   src/fancy_types/lists.py        as_list: one value or many, as a list
-  src/fancy_types/store.py        Store, Refs: content by digest, names; packed, loose or in memory, composed
+  src/fancy_types/store.py        Store, Refs: content by hash, names; packed, loose or in memory, composed
   src/fancy_types/at_rest.py      a Versioned at rest: save, load, settle under a ref; write-through
   crates/fancy_core/              the Rust core: recipes, Change, the log, values, required, horizon,
-                                  dependent graphs, domains, stores (packed, loose, memory) and refs,
-                                  the corpus checker
+                                  dependent graphs, domains, the corpus checker; and where data lives:
+                                  store.rs (the trait, objects, memory), pack.rs, loose.rs,
+                                  compose.rs (cached, layered, placed, kept), refs.rs, rest.rs
   crates/fancy_py/                its Python binding, fancy_types._core
   corpus/                         golden cases pinning every recipe, byte for byte
   bench/                          benchmarks; docs/baseline.md has the numbers
@@ -73,6 +74,18 @@ change a case that already says what it makes. Without the core built,
 (3, 3)
 ```
 
+`sync` leaves both replicas holding every change; `sync_required` only
+the changes each needs to reach the same state, skipping what was
+overwritten. `pull` and `pull_required` are the one-way halves.
+
+Any state works, given how to encode, decode and apply its edits:
+`Versioned(initial, encode=, decode=, apply=)`, plus an `order`, an
+`undoes`, or a `Memo` when they're wanted. A step that is costly or has
+effects (a command that runs) can be remembered with
+`Versioned(..., memo=Memo(key))`: each (state, change) steps once, and
+`memo.remember(before, change, after)` records a step already carried
+out. The core log is public as `log.log`.
+
 ## Making history smaller
 
 A `Versioned` grows with every change. Two operations shrink it:
@@ -105,11 +118,11 @@ need to agree only on when, never on what. `horizon.py` covers the when:
    another held, nothing that one writes later can sort earlier. The lowest
    such clock across every replica is final (`horizon_of`).
 2. **Marked.** Each replica keyframes at the same snapped clocks below its
-   horizon (`snap_to`), and advertises *marks* (clock → state digest) with
+   horizon (`snap_to`), and advertises *marks* (clock → state hash) with
    the sync it already does.
 3. **Agreed.** The latest clock every replica has marked with the same
-   digest (`agreed_clock`) is held in full by all of them. Each one rebases
-   there whenever it learns of the agreement. A digest that differs is
+   hash (`agreed_clock`) is held in full by all of them. Each one rebases
+   there whenever it learns of the agreement. A hash that differs is
    divergence, and that clock is never agreed (`diverged_clocks`).
 
 No extra round of messages and no coordinator. A replica that is down holds
@@ -118,8 +131,8 @@ start from a peer's keyframe and pull the rest.
 
 ## Where data lives
 
-Content is named by its digest and never changes, so a `Store` is put,
-get, has and the digests held; `Refs` are the names that point at digests,
+Content is named by its hash and never changes, so a `Store` is put,
+get, has and the hashes held; `Refs` are the names that point at hashes,
 changed only by compare-and-swap. The default is git-like:
 
 ```python
@@ -127,8 +140,8 @@ from fancy_types import repository
 from fancy_types.store import cached, layered, placed, kept
 
 home = repository("data")          # data/packs/<n>.pack, data/refs/<name>
-digest = home.store.put_value({"tick": 3})
-home.refs.swap("heads/you", None, digest)      # True: it wasn't there
+hash = home.store.put_value({"tick": 3})
+home.refs.swap("heads/you", None, hash)      # True: it wasn't there
 
 fast = cached(home.store, 64 << 20)            # a hydration cache, by bytes
 by_size = placed(lambda meta: int(meta.size > 4096), [fast, big_store])
@@ -138,7 +151,10 @@ home.store.retain(lambda meta: meta.kind != "change" or meta.clock > 800)
 Objects are packed, appended many to a file, so a put is one write and a
 store of a million changes is a few files. `retain(keep)` is the one way
 anything leaves a store; on a pack store it also packs the files together.
-`dir_store(root)` keeps a file per object instead, as git's loose objects.
+How objects lie on disk is passed in, so the data model and its layout
+stay apart: `repository("data", dir_store)` keeps a file per object
+instead, as git's loose objects, and any function from a directory to a
+store will do.
 
 A log goes at rest under a ref: `save(log, home, "heads/you")` puts its
 changes and a head and swaps the ref (merging first whatever the ref
@@ -146,7 +162,7 @@ named), `load` fills a fresh log from it, and `settle` folds history into a
 keyframe that leaves memory but stays in the store (`fancy_types/at_rest.py`).
 
 `repository()` with no root is memory only. Each composition takes the
-core's stores or any object with `put(digest, kind, body)`, `get(digest)`,
-`has(digest)` and `digests()` (a database, say), and what it gives back is
-checked against the digest asked for. See `docs/design.md`, "Where data
+core's stores or any object with `put(hash, kind, body)`, `get(hash)`,
+`has(hash)` and `hashes()` (a database, say), and what it gives back is
+checked against the hash asked for. See `docs/design.md`, "Where data
 lives".

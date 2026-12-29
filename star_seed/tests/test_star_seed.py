@@ -76,7 +76,7 @@ from star_seed.render import Surfaces, entity_frame, frame_json, refresh_surface
 from star_seed.session import (
     player_names,
     YOU,
-    certified_digest,
+    certified_hash,
     local_fetch,
     start_session,
     step_session,
@@ -449,7 +449,7 @@ def test_a_ledger_reads_what_replaying_the_log_makes(world):
     assert you.ledger.rollbacks or player.ledger.rollbacks  # late arrivals
     assert you.ledger.state == you.ledger.log.value
     assert player.ledger.state == player.ledger.log.value
-    assert you.ledger.digest() == player.ledger.digest()
+    assert you.ledger.hash() == player.ledger.hash()
 
 
 def test_effects_that_no_longer_apply_do_nothing(world):
@@ -485,11 +485,11 @@ def test_peers_agree_at_every_certified_point():
     session = start_session(SMALL)
     for _ in range(120):
         step_session(session)
-    certified = {name: certified_digest(session, name) for name in session.peers}
+    certified = {name: certified_hash(session, name) for name in session.peers}
     point = min(p for p, _ in certified.values())
     assert point > 0
-    digests = {p.ledger.digest_at_clock(point) for p in session.peers.values()}
-    assert len(digests) == 1
+    hashes = {p.ledger.hash_at_clock(point) for p in session.peers.values()}
+    assert len(hashes) == 1
     state = session.peers[YOU].ledger.state
     assert bots_of(state, "player-1") and YOU in state["ships"]
 
@@ -567,7 +567,7 @@ def test_stores_replay_to_one_state_in_any_order(tmp_path, world):
     assert len(read_changes(stores[0])) == you.ledger.change_count()
     _, forward = replay_stores(stores)
     _, backward = replay_stores(stores[::-1])
-    assert forward.digest() == backward.digest() == you.ledger.digest()
+    assert forward.hash() == backward.hash() == you.ledger.hash()
 
 
 def test_a_store_keeps_to_its_peer(tmp_path):

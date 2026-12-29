@@ -34,17 +34,15 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fancy_types.change import Change, Hash
-from fancy_types.versioned import Versioned
+from fancy_types.versioned import Memo, Versioned
 
 from .commands import NothingToCommit, delete_work_file, write_work_file
 from .objects import (
     Id,
-    canonical,
     load_blob,
-    object_id,
     read_kind,
     save_blob,
-    write_object,
+    save_value,
 )
 from .repo import (
     Repo,
@@ -131,8 +129,7 @@ def capture(repo: Repo) -> RepoState:
 
 
 def save_state(repo: Repo, state: RepoState) -> StateId:
-    body = canonical(asdict(state))
-    return write_object(repo.objects, object_id("state", body), "state", body)
+    return save_value(repo.objects, asdict(state), "state")
 
 
 def load_state(repo: Repo, sid: StateId) -> RepoState:
@@ -238,7 +235,7 @@ class Record:
 
 
 def encode_record(record: Record) -> bytes:
-    return canonical(asdict(record))
+    return json.dumps(asdict(record), sort_keys=True, separators=(",", ":")).encode()
 
 
 def decode_record(payload: bytes) -> Record:
@@ -335,6 +332,11 @@ def step(repo: Repo, execute: Executor, sid: StateId, record: Record) -> StateId
     return save_state(repo, capture(repo))
 
 
+def state_key(sid: StateId) -> StateId:
+    """A state id is its own memo key: equal ids, equal states."""
+    return sid
+
+
 def new_log(
     repo: Repo,
     base: StateId,
@@ -348,8 +350,7 @@ def new_log(
         decode=decode_record,
         apply=lambda sid, record: step(repo, execute, sid, record),
         undoes=undo_target,
-        key=lambda sid: sid,
-        results=results,
+        memo=Memo(key=state_key, results=dict(results or {})),
     )
     log.merge(changes)
     return log
@@ -363,8 +364,8 @@ def save_journal(journal: Journal) -> None:
             [c.clock, c.replica, c.payload.decode()] for c in journal.log.changes()
         ],
         "results": sorted(
-            [before, digest, after]
-            for (before, digest), after in journal.log.results.items()
+            [before, hash, after]
+            for (before, hash), after in journal.log.memo.results.items()
         ),
     }
     path = journal.repo.dir / JOURNAL
@@ -388,7 +389,7 @@ def open_journal(repo: Repo, execute: Executor) -> Journal:
         return start_journal(repo, None, execute)
     data = json.loads(path.read_text())
     changes = [Change(c, r, p.encode()) for c, r, p in data["changes"]]
-    results = {(before, digest): after for before, digest, after in data["results"]}
+    results = {(before, hash): after for before, hash, after in data["results"]}
     log = new_log(repo, data["base"], execute, changes, results)
     created = Record(**data["created"]) if data["created"] else None
     return Journal(repo, data["base"], created, log)
@@ -399,13 +400,13 @@ def catch_up(journal: Journal, author: str, time: int) -> RepoState:
     current state."""
     repo = journal.repo
     current = capture(repo)
-    patch = diff_states(load_state(repo, journal.log.value), current)
+    before = journal.log.value
+    patch = diff_states(load_state(repo, before), current)
     if patch:
-        journal.log.write(
-            Record("outside", time, author, patch=patch),
-            replica=replica_of(repo),
-            result=save_state(repo, current),
+        change = journal.log.write(
+            Record("outside", time, author, patch=patch), replica=replica_of(repo)
         )
+        journal.log.memo.remember(before, change, save_state(repo, current))
         save_journal(journal)
     return current
 
@@ -424,11 +425,11 @@ def record_command(
         after = capture(repo)
         remote = effect_of(record) in ("refs", "remote")
         patch = remote_refs_patch(before, after) if remote else {}
-        journal.log.write(
-            replace(record, ok=ok, patch=patch),
-            replica=replica_of(repo),
-            result=save_state(repo, after),
+        was = journal.log.value
+        change = journal.log.write(
+            replace(record, ok=ok, patch=patch), replica=replica_of(repo)
         )
+        journal.log.memo.remember(was, change, save_state(repo, after))
         save_journal(journal)
 
 
@@ -443,13 +444,13 @@ class Entry:
 
     Attributes:
         number: Its number, from 1, in the order records apply.
-        digest: The record's change hash.
+        hash: The record's change hash.
         record: The record.
         undone_by: The number of the undo cancelling it, if any.
     """
 
     number: int
-    digest: Hash
+    hash: Hash
     record: Record
     undone_by: int | None
 
@@ -457,8 +458,8 @@ class Entry:
 def entries(journal: Journal) -> list[Entry]:
     """Every record, numbered, with what undid it."""
     changes = journal.log.changes()
-    numbers = {c.digest(): n for n, c in enumerate(changes, 1)}
-    records = {c.digest(): decode_record(c.payload) for c in changes}
+    numbers = {c.hash(): n for n, c in enumerate(changes, 1)}
+    records = {c.hash(): decode_record(c.payload) for c in changes}
     undone = journal.log.undone()
     undone_by = {
         r.target: numbers[d]
@@ -477,9 +478,9 @@ def last_command(journal: Journal) -> Entry:
     Raises:
         UndoError: If there's none.
     """
-    by_digest = {e.digest: e for e in entries(journal)}
+    by_hash = {e.hash: e for e in entries(journal)}
     for change, before, after in reversed(journal.log.trace()):
-        entry = by_digest[change.digest()]
+        entry = by_hash[change.hash()]
         if entry.record.kind == "command" and before != after:
             return entry
     raise UndoError("nothing to undo")
@@ -553,10 +554,10 @@ def undo(
         execute(repo, record)
 
     trial = new_log(
-        repo, journal.base, counting, journal.log.changes(), journal.log.results
+        repo, journal.base, counting, journal.log.changes(), journal.log.memo.results
     )
     trial.write(
-        Record("undo", time, author, target=target.digest), replica=replica_of(repo)
+        Record("undo", time, author, target=target.hash), replica=replica_of(repo)
     )
     try:
         final = trial.value
@@ -564,6 +565,8 @@ def undo(
         materialize(repo, before)
         raise
     materialize(repo, load_state(repo, final))
-    journal.log = new_log(repo, journal.base, execute, trial.changes(), trial.results)
+    journal.log = new_log(
+        repo, journal.base, execute, trial.changes(), trial.memo.results
+    )
     save_journal(journal)
     return UndoResult(target, rerun)

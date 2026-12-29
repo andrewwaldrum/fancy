@@ -28,7 +28,7 @@ from star_seed.config import (
     install_config,
     load_config,
     merged,
-    shared_digest,
+    shared_hash,
     use_config_file,
 )
 from star_seed.economy import level_cost, level_power
@@ -230,8 +230,8 @@ def test_about_notes_may_be_anywhere(tmp_path):
 # region shared numbers
 
 
-def test_only_shared_sections_change_the_digest(tmp_path):
-    plain = shared_digest()
+def test_only_shared_sections_change_the_hash(tmp_path):
+    plain = shared_hash()
     for section, change in [
         ("bots", {"sight": 3.0}),
         ("paths", {"greed": 2.0}),
@@ -239,7 +239,7 @@ def test_only_shared_sections_change_the_digest(tmp_path):
         ("controls", {"ray_step": 0.2}),
     ]:
         config = load_config(write_config(tmp_path, {section: change}))
-        assert shared_digest(config) == plain, section
+        assert shared_hash(config) == plain, section
     for section, change in [
         ("world", {"worm_steps": 10}),
         ("rules", {"reach": 2.0}),
@@ -248,7 +248,7 @@ def test_only_shared_sections_change_the_digest(tmp_path):
         ("breaking", {"bloom_level": 2}),
     ]:
         config = load_config(write_config(tmp_path, {section: change}))
-        assert shared_digest(config) != plain, section
+        assert shared_hash(config) != plain, section
     assert set(SHARED) == {"world", "breaking", "motion", "economy", "rules"}
 
 
@@ -312,8 +312,8 @@ def test_a_session_has_a_peer_for_you_and_each_player(tmp_path):
     assert list(session.peers) == ["you", "player-1", "player-2", "player-3"]
     for _ in range(5):
         step_session(session)
-    digests = {peer.ledger.digest() for peer in session.peers.values()}
-    assert len(digests) == 1
+    hashes = {peer.ledger.hash() for peer in session.peers.values()}
+    assert len(hashes) == 1
 
 
 def test_play_starts_nothing_when_a_port_is_taken(tmp_path, capsys, monkeypatch):

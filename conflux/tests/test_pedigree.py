@@ -177,7 +177,7 @@ class ObserveTests(Fixture):
         nodes = pedigree.nodes
         self.assertEqual(
             nodes["pkg.core.user"].depends,
-            {"pkg.core.helper": nodes["pkg.core.helper"].digest},
+            {"pkg.core.helper": nodes["pkg.core.helper"].hash},
         )
         self.assertEqual(
             nodes["pkg.core.alone"].depends,
@@ -240,9 +240,7 @@ class ObserveTests(Fixture):
         )
         moved = {m.name: m for m in observe(pedigree, self.scanned())}
         self.assertEqual(moved["pkg.more.user"].was, "pkg.core.user")
-        self.assertEqual(
-            pedigree.nodes["pkg.more.user"].digest, before["pkg.core.user"]
-        )
+        self.assertEqual(pedigree.nodes["pkg.more.user"].hash, before["pkg.core.user"])
         self.assertNotIn("pkg.core.user", moved)  # reported as the move
         self.assertNotIn("pkg.core.far", moved)  # pins it under its new name
         self.assertEqual(
@@ -257,7 +255,7 @@ class ObserveTests(Fixture):
         self.assertEqual(pedigrees(a), pedigrees(b))
         node = b.nodes["pkg.core.user"]
         node.sync(a.nodes["pkg.core.user"])
-        self.assertEqual(node.digest, a.nodes["pkg.core.user"].digest)
+        self.assertEqual(node.hash, a.nodes["pkg.core.user"].hash)
 
 
 class StoreTests(Fixture):
@@ -282,7 +280,7 @@ class StoreTests(Fixture):
         saved = (pp / st.VERSIONS).read_text()
         self.assertIn('"source":"pkg/core.py:', saved)  # relative to .pp's folder
         self.assertEqual(observe(again, self.scanned()), [])
-        self.assertEqual(st.read_digests(pp), pedigrees(pedigree))
+        self.assertEqual(st.read_hashes(pp), pedigrees(pedigree))
         self.assertEqual(st.load(self.root / "none").nodes, {})
 
     def test_events_are_appended_and_tags_are_booleans(self):
@@ -450,11 +448,11 @@ class TreeTests(Fixture):
         observe(now, scan_python_files(read_python_files(self.root / "pkg")))
         self.assertEqual(set(at_commit.nodes), set(now.nodes))
         self.assertNotEqual(
-            at_commit.nodes["pkg.core.helper"].digest,
-            now.nodes["pkg.core.helper"].digest,
+            at_commit.nodes["pkg.core.helper"].hash,
+            now.nodes["pkg.core.helper"].hash,
         )
         self.assertEqual(
-            at_commit.nodes["pkg.base.Base"].digest, now.nodes["pkg.base.Base"].digest
+            at_commit.nodes["pkg.base.Base"].hash, now.nodes["pkg.base.Base"].hash
         )
 
     def test_a_cit_revision_is_read_from_objects(self):
@@ -607,9 +605,9 @@ class PytestPluginTests(Fixture):
         self.assertIn("1 failed, 2 passed", done.stdout)
         self.assertIn("Tested.Unit: set on", done.stdout)
         pp = self.root / ".pp"
-        digests = st.read_digests(pp)
+        hashes = st.read_hashes(pp)
         tagged = {
-            n for n, d in digests.items() if "Tested.Unit" in st.current_tags(pp, d)
+            n for n, d in hashes.items() if "Tested.Unit" in st.current_tags(pp, d)
         }
         self.assertTrue(
             {
@@ -624,12 +622,12 @@ class PytestPluginTests(Fixture):
             tagged,
         )
         self.assertNotIn("pkg.core.alone", tagged)  # its test failed
-        cleared = st.latest_tag_values(st.read_events(pp, digests["pkg.core.alone"]))
+        cleared = st.latest_tag_values(st.read_events(pp, hashes["pkg.core.alone"]))
         self.assertEqual(cleared, {"Tested.Unit": False})
         self.assertNotIn("pkg.core.odd", tagged)  # nothing reaches it
         # Fix it: a -k run tags only what it ran.
         self.edit("tests/test_pkg.py", '== "wrong"', "!= 'wrong'")
         done = self.run_pytest("-k", "alone")
         self.assertIn("1 passed", done.stdout)
-        digests = st.read_digests(pp)
-        self.assertIn("Tested.Unit", st.current_tags(pp, digests["pkg.core.alone"]))
+        hashes = st.read_hashes(pp)
+        self.assertIn("Tested.Unit", st.current_tags(pp, hashes["pkg.core.alone"]))

@@ -232,8 +232,8 @@ def targets(source: Source) -> list[Target]:
 def load_file(path: Path) -> ModuleType:
     """Imports a .py file as a module (once per file)."""
     path = path.resolve()
-    digest = hashlib.sha1(str(path).encode()).hexdigest()[:10]
-    name = f"cit_plugin_{path.stem}_{digest}"
+    hash = hashlib.sha1(str(path).encode()).hexdigest()[:10]
+    name = f"cit_plugin_{path.stem}_{hash}"
     if name in sys.modules:
         return sys.modules[name]
     spec = importlib.util.spec_from_file_location(name, path)

@@ -145,7 +145,7 @@ def lines_given(change: Change) -> set[LineId]:
 
 
 def writers(changes: Mapping[Id, Change]) -> dict[LineId | str, set[Id]]:
-    """Who writes each line: by digest prefix (a line's id starts with the
+    """Who writes each line: by hash prefix (a line's id starts with the
     change that inserted it), and by explicit id."""
     found: dict[str, set[Id]] = {short_of(cid, ID_LENGTH): {cid} for cid in changes}
     for cid, change in changes.items():
@@ -233,7 +233,7 @@ def dumps(series: Series) -> str:
 
 def change_from(cid: Id, data: Mapping[str, Any]) -> Change:
     change = Change(data["clock"], data["replica"], data["payload"].encode())
-    if change.digest() != cid:
+    if change.hash() != cid:
         raise ValueError(f"change {short_of(cid)} doesn't match its id")
     return change
 
@@ -284,8 +284,8 @@ def new_changes(entry: Entry, series: Series, held: set[Id]) -> list[Id]:
 def in_order(
     ids: Iterable[Id], changes: Mapping[Id, Change], order: OrderKey
 ) -> tuple[Id, ...]:
-    """Change ids in apply order (a change's id is its digest)."""
-    return tuple(c.digest() for c in ordered({i: changes[i] for i in ids}, order))
+    """Change ids in apply order (a change's id is its hash)."""
+    return tuple(c.hash() for c in ordered({i: changes[i] for i in ids}, order))
 
 
 def replay_entry(repo: Repo, entry: Entry, series: Series) -> Replayed:

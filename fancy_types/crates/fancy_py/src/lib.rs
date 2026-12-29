@@ -11,7 +11,7 @@ mod log;
 mod store;
 mod value;
 
-use fancy_core::recipe::{self, Digest, Kind, MAX_DEPTH};
+use fancy_core::recipe::{self, Hash, Kind, MAX_DEPTH};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
@@ -96,8 +96,8 @@ pub(crate) fn kind_of(name: &str) -> PyResult<Kind<'_>> {
     Kind::new(name).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
-pub(crate) fn digest_of_text(text: &str) -> PyResult<Digest> {
-    text.parse::<Digest>()
+pub(crate) fn hash_of_text(text: &str) -> PyResult<Hash> {
+    text.parse::<Hash>()
         .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
@@ -123,33 +123,33 @@ fn canonical_of_text<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, Py
     Ok(PyBytes::new(py, &recipe::canonical_json(&value)))
 }
 
-/// The digest of a value of some kind (recipe fj1).
+/// The hash of a value of some kind (recipe fj1).
 #[pyfunction]
 fn hash_value(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<String> {
     let kind = kind_of(kind)?;
     Ok(recipe::hash_value(kind, &json_of(value, 0)?).to_string())
 }
 
-/// The digest of bytes of some kind (recipe fb1).
+/// The hash of bytes of some kind (recipe fb1).
 #[pyfunction]
 fn hash_bytes(kind: &str, data: &[u8]) -> PyResult<String> {
     Ok(recipe::hash_bytes(kind_of(kind)?, data).to_string())
 }
 
-/// The digest that names a change.
+/// The hash that names a change.
 #[pyfunction]
 fn hash_change(clock: u64, replica: &str, covers: Vec<String>, payload: &[u8]) -> PyResult<String> {
     let covers = covers
         .iter()
-        .map(|text| digest_of_text(text))
+        .map(|text| hash_of_text(text))
         .collect::<PyResult<Vec<_>>>()?;
     Ok(recipe::hash_change(clock, replica, &covers, payload).to_string())
 }
 
-/// The name of the recipe a digest was taken under.
+/// The name of the recipe a hash was taken under.
 #[pyfunction]
-fn recipe_of(digest: &str) -> PyResult<&'static str> {
-    Ok(digest_of_text(digest)?.recipe.name())
+fn recipe_of(hash: &str) -> PyResult<&'static str> {
+    Ok(hash_of_text(hash)?.recipe.name())
 }
 
 // endregion
@@ -182,7 +182,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(hash_change, module)?)?;
     module.add_function(wrap_pyfunction!(recipe_of, module)?)?;
     module.add_function(wrap_pyfunction!(log::required_changes, module)?)?;
-    module.add_function(wrap_pyfunction!(dependent::digest_of, module)?)?;
+    module.add_function(wrap_pyfunction!(value::apply_edit, module)?)?;
+    module.add_function(wrap_pyfunction!(dependent::hash_of, module)?)?;
     module.add_function(wrap_pyfunction!(dependent::components, module)?)?;
     module.add_function(wrap_pyfunction!(dependent::component_hash, module)?)?;
     module.add_function(wrap_pyfunction!(dependent::plan, module)?)?;

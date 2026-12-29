@@ -358,17 +358,17 @@ def test_walks_follow_the_motion_config(played, tmp_path):
 
 def test_a_game_plays_out_the_same_natively_and_in_python():
     """The integration test: three peers for 400 ticks, every effect's
-    physics native, then all in Python: the same game, digest for digest."""
+    physics native, then all in Python: the same game, hash for hash."""
 
     def play() -> list:
         native.forget_mirrors()
         session = start_session(SMALL)
-        digests = []
+        hashes = []
         for tick in range(400):
             step_session(session)
             if tick % 50 == 49:
-                digests.append({n: p.ledger.digest() for n, p in session.peers.items()})
-        return digests
+                hashes.append({n: p.ledger.hash() for n, p in session.peers.items()})
+        return hashes
 
     natively = play()
     with python_only():

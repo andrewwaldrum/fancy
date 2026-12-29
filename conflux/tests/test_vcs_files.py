@@ -25,7 +25,7 @@ def edit(tree, files, clock, replica="a"):
 def merged(*changes, base=()):
     """The files that base changes plus concurrent changes build."""
     tree = {}
-    for change in ordered({c.digest(): c for c in [*base, *changes]}):
+    for change in ordered({c.hash(): c for c in [*base, *changes]}):
         tree = apply_change(tree, change)
     return render(tree)
 
@@ -74,7 +74,7 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual(apply_change({}, change), first)
         ids = [line.id for line in first["a.txt"].lines]
         self.assertEqual(len(set(ids)), 2)
-        self.assertTrue(all(i.startswith(short_of(change.digest(), 20)) for i in ids))
+        self.assertTrue(all(i.startswith(short_of(change.hash(), 20)) for i in ids))
 
     def test_touched(self):
         change, _ = edit({}, {"a": b"1\n", "b/c": b"2\n"}, 1)

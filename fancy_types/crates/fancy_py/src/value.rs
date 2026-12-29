@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use fancy_core::change::{Change, ClockOrder};
 use fancy_core::log::{Log, Rules};
-use fancy_core::recipe::{Digest, MAX_DEPTH};
+use fancy_core::recipe::{Hash, MAX_DEPTH};
 use fancy_core::value::{self, EditError, Problem, Value};
 use imbl::{OrdMap, OrdSet, Vector};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyOverflowError, PyTypeError, PyValueError};
@@ -177,6 +177,24 @@ pub(crate) fn py_of_value<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound
 
 // endregion
 
+// region: the edit rules
+
+/// The state after one of `Value`'s edits (`["set_in", path, value]`, …):
+/// the core's rules, the only copy. `state` isn't changed.
+#[pyfunction]
+pub(crate) fn apply_edit<'py>(
+    py: Python<'py>,
+    state: &Bound<'py, PyAny>,
+    edit: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let payload = fancy_core::recipe::canonical_json(&crate::json_of(edit, 0)?);
+    let edit = value::edit_of_payload(&payload).map_err(edit_error)?;
+    let after = value::apply_edit(value_of_py(state, 0)?, &edit).map_err(edit_error)?;
+    py_of_value(py, &after)
+}
+
+// endregion
+
 // region: rules
 
 /// `Value`'s rules: native edits, with an optional Python sort key.
@@ -198,7 +216,7 @@ impl Rules for PyValueRules {
         }
     }
 
-    fn undoes(&self, _change: &Change) -> PyResult<Option<Digest>> {
+    fn undoes(&self, _change: &Change) -> PyResult<Option<Hash>> {
         Ok(None)
     }
 

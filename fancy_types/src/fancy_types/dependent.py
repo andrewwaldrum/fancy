@@ -5,29 +5,29 @@ hash of its own content and, for each name it uses, the hash of the
 version it was made against:
 
     >>> g = Dependent(replica="a")
-    >>> g.set_content(content_hash("def g(x): return x + 1"))
+    >>> g.set_content(object_id("blob", "def g(x): return x + 1"))
     >>> f = Dependent(replica="a")
-    >>> f.set_content(content_hash("def f(x): return g(x) * 2"))
-    >>> f.depend("g", g.digest)
+    >>> f.set_content(object_id("blob", "def f(x): return g(x) * 2"))
+    >>> f.depend("g", g.hash)
     >>> f.depend("numpy", "1.26.4")          # a library: any version id
     >>> sorted(f.depends)
     ['g', 'numpy']
 
-Its `digest` is the hash of its content and every pinned version (not the
+Its `hash` is the hash of its content and every pinned version (not the
 names: those are only for finding what to re-pin), so it changes when
 the thing changes or when it is re-pinned to a new version of something
 it uses. That is what makes it reactive: change `g`, and `f`'s pin on it
-is stale; re-pin it, and `f` has a new digest, so whatever uses `f` is
+is stale; re-pin it, and `f` has a new hash, so whatever uses `f` is
 stale in turn. `propagate` does that through a whole set at once.
 
-The graph work (digests, components, the plan) is the Rust core's
+The graph work (hashes, components, the plan) is the Rust core's
 (`fancy_core::dependent`), the reference.
 
-A digest is a pedigree: it names the thing and, through its pins, every
+A hash is a pedigree: it names the thing and, through its pins, every
 version of everything it was made from, however indirectly.
 
 Things that use each other in a cycle (mutual recursion; a method that
-names its own class) can't pin each other's digests, since each would
+names its own class) can't pin each other's hashes, since each would
 contain the other. Inside a cycle they pin a component hash instead: one
 hash of every member's content and outside pins, so a change to any
 member, or to anything any member uses, reaches them all.
@@ -46,7 +46,7 @@ from typing import Any, Protocol
 
 from fancy_types.change import OrderKey, clock_order
 from fancy_types import _core
-from fancy_types.hashing import Hash, content_hash
+from fancy_types.hashing import Hash, object_id
 from fancy_types.lists import as_list
 from fancy_types.value import Value
 
@@ -65,14 +65,14 @@ def source_hash(obj: Any) -> Hash:
     Raises:
         OSError, TypeError: If its source can't be found.
     """
-    return content_hash(inspect.getsource(obj))
+    return object_id("blob", inspect.getsource(obj))
 
 
-def digest_of(content: Hash | None, depends: Pins) -> Hash:
-    """A dependent's pedigree: the digest of `{"content": content,
+def hash_of(content: Hash | None, depends: Pins) -> Hash:
+    """A dependent's pedigree: the hash of `{"content": content,
     "depends": its pinned versions, sorted}` as a value. The names aren't
     in it (they only find what to re-pin); a pin that's None is gone."""
-    return _core.digest_of(content, list(depends.values()))
+    return _core.hash_of(content, list(depends.values()))
 
 
 class Node(Protocol):
@@ -93,8 +93,8 @@ class Spec:
     depends: Mapping[Name, Hash] = field(default_factory=dict)
 
     @property
-    def digest(self) -> Hash:
-        return digest_of(self.content, self.depends)
+    def hash(self) -> Hash:
+        return hash_of(self.content, self.depends)
 
 
 @dataclass(frozen=True)
@@ -147,21 +147,21 @@ class Dependent(Value):
     @property
     def content(self) -> Hash | None:
         """The hash of the thing itself."""
-        return self._current()["content"]
+        return self.log.current()["content"]
 
     @property
     def depends(self) -> dict[Name, Hash]:
         """Each name it uses, and the version it's pinned to."""
-        return dict(self._current()["depends"])
+        return dict(self.log.current()["depends"])
 
     @property
-    def digest(self) -> Hash:
+    def hash(self) -> Hash:
         """Its pedigree: the hash of its content and all its pins."""
-        state = self._current()
-        return digest_of(state["content"], state["depends"])
+        state = self.log.current()
+        return hash_of(state["content"], state["depends"])
 
     def spec(self) -> Spec:
-        state = self._current()
+        state = self.log.current()
         # Copied: the log steps its state in place, so a kept dict would change.
         return Spec(state["content"], dict(state["depends"]))
 
@@ -171,18 +171,18 @@ class Dependent(Value):
 
     # --- writing ---
 
-    def set_content(self, digest: Hash | None) -> None:
-        if digest != self.content:
-            self.set_in(["content"], digest)
+    def set_content(self, hash: Hash | None) -> None:
+        if hash != self.content:
+            self.set_in(["content"], hash)
 
-    def depend(self, name: Name, digest: Hash) -> None:
+    def depend(self, name: Name, hash: Hash) -> None:
         """Pins `name` to a version (an edit only if it changes it)."""
-        if self.depends.get(name) != digest:
-            self.set_in(["depends", name], digest)
+        if self.depends.get(name) != hash:
+            self.set_in(["depends", name], hash)
 
     def depend_all(self, pins: Pins) -> None:
-        for name, digest in pins.items():
-            self.depend(name, digest)
+        for name, hash in pins.items():
+            self.depend(name, hash)
 
     def forget(self, names: Name | Iterable[Name]) -> None:
         """Stops depending on one name or several."""
@@ -254,7 +254,7 @@ def component_hash(
 
 def plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, Spec]:
     """What every node should be. Its content stays; each pin on another
-    node is set to that node's planned digest (or, inside a cycle, the
+    node is set to that node's planned hash (or, inside a cycle, the
     cycle's component hash); each pin on an `external` name is set to that
     version, or dropped if it's None. Pins on names in neither are kept as
     they are. Nothing is written."""
@@ -262,8 +262,8 @@ def plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, Spec]:
     return {name: Spec(content, depends) for name, (content, depends) in planned}
 
 
-def digests(nodes: Mapping[Name, Node]) -> dict[Name, Hash]:
-    return {name: digest_of(n.content, n.depends) for name, n in nodes.items()}
+def hashes(nodes: Mapping[Name, Node]) -> dict[Name, Hash]:
+    return {name: hash_of(n.content, n.depends) for name, n in nodes.items()}
 
 
 def stale(

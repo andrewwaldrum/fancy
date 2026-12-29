@@ -22,7 +22,7 @@ from star_seed.net import (
 )
 from star_seed.session import (
     YOU,
-    certified_digest,
+    certified_hash,
     local_fetch,
     start_session,
     step_session,
@@ -57,7 +57,7 @@ def run_session(ticks, isolate_at=None):
     everything: dict[str, Change] = {}
 
     def collect(change):
-        everything[change.digest()] = change
+        everything[change.hash()] = change
 
     for peer in session.peers.values():
         for change in peer.ledger.arrivals:
@@ -104,8 +104,8 @@ def played_ledger():
 def test_a_mark_is_the_state_there():
     ledger = played_ledger()
     clock = 200
-    digest = ledger.mark_keyframe(clock)
-    assert digest == ledger.digest_at_clock(clock)
+    hash = ledger.mark_keyframe(clock)
+    assert hash == ledger.hash_at_clock(clock)
     assert ledger.keyframe_at(clock).state == ledger.state_at_clock(clock)
 
 
@@ -120,10 +120,10 @@ def test_only_the_latest_marks_are_kept():
 
 def test_rebasing_to_a_mark_keeps_the_state_and_forgets_before_it():
     ledger = played_ledger()
-    before, count, clock = ledger.digest(), ledger.arrival_count(), 400
+    before, count, clock = ledger.hash(), ledger.arrival_count(), 400
     ledger.mark_keyframe(clock)
     ledger.rebase_to_mark(clock)
-    assert ledger.digest() == before
+    assert ledger.hash() == before
     assert ledger.state == ledger.log.value
     assert ledger.arrival_count() == count  # cursors still count from the start
     assert ledger.arrivals_start > 0
@@ -133,9 +133,9 @@ def test_rebasing_to_a_mark_keeps_the_state_and_forgets_before_it():
 def test_rebasing_onto_a_keyframe_from_elsewhere_replays_onto_it():
     source = played_ledger()
     ledger = played_ledger()
-    before = ledger.digest()
+    before = ledger.hash()
     ledger.rebase(Keyframe(400, source.state_at_clock(400)))
-    assert ledger.digest() == before
+    assert ledger.hash() == before
     assert ledger.state == ledger.log.value
 
 
@@ -143,10 +143,10 @@ def test_changes_before_the_base_are_ignored():
     ledger = played_ledger()
     ledger.mark_keyframe(400)
     ledger.rebase_to_mark(400)
-    before = ledger.digest()
+    before = ledger.hash()
     late = Change(5, "stranger", b'{"kind":"found","owner":"x","cube":[0,0,0]}')
     assert ledger.merge([late]) == 0
-    assert ledger.digest() == before
+    assert ledger.hash() == before
 
 
 def test_the_state_before_the_base_is_gone():
@@ -189,7 +189,7 @@ def test_a_new_peer_starts_from_the_base():
     remote = Remote("source", local_fetch_of(source))
     pull_from(fresh, remote)
     assert fresh.base_clock == 400
-    assert fresh.digest() == source.digest()
+    assert fresh.hash() == source.hash()
     assert remote.marks == source.marks
 
 
@@ -229,7 +229,7 @@ def test_every_peer_forgets_and_still_agrees(played):
     ledgers = [p.ledger for p in session.peers.values()]
     assert all(ledger.base_clock >= RUNTIME.keyframe_every for ledger in ledgers)
     assert len({ledger.base_clock for ledger in ledgers}) == 1
-    assert len({ledger.digest() for ledger in ledgers}) == 1
+    assert len({ledger.hash() for ledger in ledgers}) == 1
     assert all(ledger.state == ledger.log.value for ledger in ledgers)
 
 
@@ -237,7 +237,7 @@ def test_forgetting_doesnt_change_the_game(played):
     session, everything = played
     reference = make_ledger(session.world, "reference")
     reference.merge(everything.values())
-    assert reference.digest() == session.peers[YOU].ledger.digest()
+    assert reference.hash() == session.peers[YOU].ledger.hash()
 
 
 def test_forgetting_keeps_the_ledgers_small(played):
@@ -246,10 +246,10 @@ def test_forgetting_keeps_the_ledgers_small(played):
     assert held < len(everything) / 2
 
 
-def test_certified_digests_agree_after_forgetting(played):
+def test_certified_hashes_agree_after_forgetting(played):
     session, _ = played
-    digests = {certified_digest(session, name) for name in session.peers}
-    assert len(digests) == 1
+    hashes = {certified_hash(session, name) for name in session.peers}
+    assert len(hashes) == 1
 
 
 def test_a_peer_cut_off_holds_everyone_back():
@@ -262,7 +262,7 @@ def test_a_peer_cut_off_holds_everyone_back():
     settle(session)
     ledgers = [p.ledger for p in session.peers.values()]
     assert min(ledger.base_clock for ledger in ledgers) > max(bases)
-    assert len({ledger.digest() for ledger in ledgers}) == 1
+    assert len({ledger.hash() for ledger in ledgers}) == 1
 
 
 # --- the store ---
@@ -278,7 +278,7 @@ def test_a_compacted_store_loads_the_same_game(played, tmp_path):
     assert len(read_changes(tmp_path)) == len(after)
     fresh = make_ledger(session.world, "player-2")
     load_store(tmp_path, fresh)
-    assert fresh.digest() == ledger.digest()
+    assert fresh.hash() == ledger.hash()
 
 
 def test_replay_starts_from_the_newest_keyframe(played, tmp_path):
@@ -291,7 +291,7 @@ def test_replay_starts_from_the_newest_keyframe(played, tmp_path):
         stores.append(store)
     world, ledger = replay_stores(stores)
     assert ledger.base_clock == session.peers[YOU].ledger.base_clock
-    assert ledger.digest() == session.peers[YOU].ledger.digest()
+    assert ledger.hash() == session.peers[YOU].ledger.hash()
 
 
 def test_the_journal_puts_each_change_before_and_after_a_compaction(played, tmp_path):
@@ -305,8 +305,8 @@ def test_the_journal_puts_each_change_before_and_after_a_compaction(played, tmp_
     compact_store(tmp_path, ledger)
     journal(after)
     journal(after)  # twice is once
-    kept = [change.digest() for change in read_changes(tmp_path)]
-    assert kept[-2:] == [before.digest(), after.digest()]
+    kept = [change.hash() for change in read_changes(tmp_path)]
+    assert kept[-2:] == [before.hash(), after.hash()]
     assert len(kept) == len(set(kept))
 
 
@@ -323,13 +323,13 @@ def test_a_compaction_drops_what_the_keyframe_folds_in(played, tmp_path):
     before = home_of(tmp_path).refs.read(KEYFRAME_REF)
     compact_store(tmp_path, ledger)
     store = home_of(tmp_path).store
-    assert old.digest() not in store
+    assert old.hash() not in store
     assert before not in store, "the keyframe before it"
     assert home_of(tmp_path).refs.read(RECIPE_REF) in store
-    after = {c.digest() for c in ledger.arrivals if c.clock > ledger.base_clock}
-    changes = {d for d in store.digests() if store.get(d)[0] == "change"}
+    after = {c.hash() for c in ledger.arrivals if c.clock > ledger.base_clock}
+    changes = {d for d in store.hashes() if store.get(d)[0] == "change"}
     assert changes == after
-    assert len(store.digests()) == len(after) + 2  # the recipe and the keyframe
+    assert len(store.hashes()) == len(after) + 2  # the recipe and the keyframe
     packs = list((tmp_path / "packs").glob("*.pack"))
     assert len(packs) == 1, "one file, whatever the game's length"
 
@@ -344,7 +344,7 @@ def test_a_resumed_peer_reads_only_the_live_window(played, tmp_path):
     compact_store(tmp_path, ledger)
     fresh = make_ledger(session.world, YOU)
     load_store(tmp_path, fresh)
-    assert fresh.digest() == ledger.digest()
+    assert fresh.hash() == ledger.hash()
     live = [c for c in ledger.arrivals if c.clock > ledger.base_clock]
     assert len(read_changes(tmp_path)) == len(live)
 
@@ -355,7 +355,7 @@ def test_a_damaged_store_says_where(tmp_path):
     pack.write_bytes(pack.read_bytes()[:-2] + b"!}")  # the recipe's last bytes
     with pytest.raises(StoreError, match="recipe"):
         read_recipe(tmp_path)
-    (tmp_path / "refs" / RECIPE_REF).write_text("not a digest")
+    (tmp_path / "refs" / RECIPE_REF).write_text("not a hash")
     with pytest.raises(StoreError, match="recipe"):
         read_recipe(tmp_path)
 
@@ -386,7 +386,7 @@ def test_peers_that_agree_never_send_each_other_a_keyframe(monkeypatch):
     """Agreement means every peer already holds what the others forget, so
     no batch has to carry a base. Forgetting at a peer's own horizon would
     also stay correct (a peer behind takes the base), but costs whole
-    states sent over the wire, and gives up checking digests first."""
+    states sent over the wire, and gives up checking hashes first."""
     taken = []
     rebase = Ledger.rebase
     monkeypatch.setattr(

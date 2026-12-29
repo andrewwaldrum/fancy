@@ -7,7 +7,7 @@ fancy_types repository (`fancy_types.store`), git-like:
 
     <runs>/<recipe id>/packs/<n>.pack    the recipe, the keyframe and the
                                          changes after it, appended to one
-                                         file, by digest
+                                         file, by hash
     <runs>/<recipe id>/refs/recipe       the Recipe the id is the hash of
     <runs>/<recipe id>/refs/keyframe     the state at the latest clock every
                                          peer agreed on: {"clock", "state"}
@@ -48,7 +48,7 @@ from fancy_types.store import Repository, repository
 from .effects import RULES_VERSION, apply_effect, empty_state
 from .ledger import Journal, Ledger
 from .world import World, WorldSpec, generate_world
-from .config import PLANS, shared_digest
+from .config import PLANS, shared_hash
 
 RECIPE_REF = "recipe"
 KEYFRAME_REF = "keyframe"
@@ -80,8 +80,8 @@ class Recipe:
     rules: int = RULES_VERSION
     strategy: str = field(default_factory=lambda: PLANS.default_strategy)
     """Its colony's strategy (plans.py): a name, or steps."""
-    numbers: str = field(default_factory=shared_digest)
-    """The digest of the config's shared numbers (config.shared_digest):
+    numbers: str = field(default_factory=shared_hash)
+    """The hash of the config's shared numbers (config.shared_hash):
     a log made under others replays to another game, as for `rules`."""
 
 
@@ -128,24 +128,24 @@ def read_value(store: Path, ref: str) -> object | None:
     """
     home = home_of(store)
     try:
-        digest = home.refs.read(ref)
-        if digest is None:
+        hash = home.refs.read(ref)
+        if hash is None:
             return None
-        value = home.store.get_value(digest)
+        value = home.store.get_value(hash)
     except (OSError, ValueError) as error:
         raise StoreError(f"{store}: {ref}: {error}") from None
     if value is None:
-        raise StoreError(f"{store}: {ref} names {digest}, which isn't there")
+        raise StoreError(f"{store}: {ref} names {hash}, which isn't there")
     return value
 
 
 def point(store: Path, ref: str, value: object, kind: str) -> None:
     """Puts a value and points a ref at it."""
     home = home_of(store)
-    digest = home.store.put_value(value, kind)
+    hash = home.store.put_value(value, kind)
     while True:
         current = home.refs.read(ref)
-        if home.refs.swap(ref, current, digest):
+        if home.refs.swap(ref, current, hash):
             return  # else it moved between the read and the swap: go again
 
 
@@ -206,15 +206,15 @@ def read_changes(store: Path) -> list[Change]:
     objects = home_of(store).store
     changes = []
     try:
-        for digest in objects.digests():
-            kind, body = objects.get(digest)
+        for hash in objects.hashes():
+            kind, body = objects.get(hash)
             if kind == "change":
                 change = Change.of_body(body)
                 if change.clock > after:
                     changes.append(change)
     except (OSError, ValueError) as error:
         raise StoreError(f"{store}: {error}") from None
-    return sorted(changes, key=lambda c: (c.clock, c.replica, c.digest()))
+    return sorted(changes, key=lambda c: (c.clock, c.replica, c.hash()))
 
 
 def journal_to(store: Path) -> Journal:
@@ -252,8 +252,7 @@ def compact_store(store: Path, ledger: Ledger) -> None:
     named = {home.refs.read(ref) for ref in home.refs.names()}
     base = ledger.base.clock
     home.store.retain(
-        lambda meta: meta.digest in named
-        or (meta.kind == "change" and meta.clock > base)
+        lambda meta: meta.hash in named or (meta.kind == "change" and meta.clock > base)
     )
 
 
@@ -305,7 +304,7 @@ def replay_stores(stores: list[Path]) -> tuple[World, Ledger]:
     groups = stores_by_world(stores)
     if len(groups) != 1:
         raise StoreError(f"not stores of one world: {[str(s) for s in stores]}")
-    numbers = shared_digest()
+    numbers = shared_hash()
     for store in stores:
         made_under = read_recipe(store).numbers
         if made_under and made_under != numbers:

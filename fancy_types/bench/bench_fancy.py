@@ -163,9 +163,9 @@ def bench_keyframe_rebase(size: int):
     return run
 
 
-def bench_digest_changes(size: int):
+def bench_hash_changes(size: int):
     changes = written_log(size).changes()
-    return lambda: [change.digest() for change in changes]
+    return lambda: [change.hash() for change in changes]
 
 
 def bench_hash_python(size: int):
@@ -237,7 +237,7 @@ OPERATIONS: dict[str, Setup] = {
     "merge into a new replica": bench_merge,
     "sync two replicas (n/2 each)": bench_sync,
     "Versioned.sync (n/2 each)": bench_versioned_sync,
-    "digest every change": bench_digest_changes,
+    "hash every change": bench_hash_changes,
     "squash, drop_redundant": bench_squash_drop_redundant,
     "squash, combine_with": bench_squash_combine,
     "keyframe + rebase": bench_keyframe_rebase,

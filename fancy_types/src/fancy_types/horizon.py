@@ -10,8 +10,8 @@ or before: history up to it is final. That is our horizon.
 Final isn't yet forgettable. Another replica may not hold everything before
 our horizon yet, and may still need it from us. So each replica advertises
 the keyframes it has made below its own horizon, as marks: the keyframe's
-clock and a digest of its state. The latest clock that every replica has
-marked, all with the same digest, is agreed:
+clock and a hash of its state. The latest clock that every replica has
+marked, all with the same hash, is agreed:
 
     - every replica holds the whole history up to it (it is below each
       one's horizon), so nobody needs those changes from anyone again;
@@ -22,7 +22,7 @@ There is no extra round of messages and no coordinator: the marks ride on
 the sync replicas already do. A replica that is down or cut off stops
 every horizon that includes it, so nothing is forgotten without it.
 
-Digests that differ at one clock mean the replicas diverged (different
+Hashes that differ at one clock mean the replicas diverged (different
 rules, or a bug). That clock is never agreed; `diverged_clocks` names it.
 
 The functions are the Rust core's (`fancy_core::horizon`), the reference.
@@ -36,7 +36,7 @@ from fancy_types import _core
 from fancy_types.hashing import Hash
 
 Marks = Mapping[int, Hash]
-"""A replica's keyframes: clock -> digest of the state there."""
+"""A replica's keyframes: clock -> hash of the state there."""
 
 
 def horizon_of(latest: int, heard: Iterable[int | None]) -> int:
@@ -65,7 +65,7 @@ def snap_to(clock: int, every: int) -> int:
 
 
 def agreed_clock(own: Marks, others: Iterable[Marks]) -> int | None:
-    """The latest clock every replica marked with the same digest.
+    """The latest clock every replica marked with the same hash.
 
     Args:
         own: This replica's marks.
@@ -78,5 +78,5 @@ def agreed_clock(own: Marks, others: Iterable[Marks]) -> int | None:
 
 
 def diverged_clocks(own: Marks, others: Iterable[Marks]) -> list[int]:
-    """The clocks where some replica's digest differs from ours, in order."""
+    """The clocks where some replica's hash differs from ours, in order."""
     return _core.diverged_clocks(dict(own), [dict(marks) for marks in others])

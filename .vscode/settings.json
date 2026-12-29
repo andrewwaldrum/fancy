@@ -7,7 +7,10 @@
       "env": { "ZDOTDIR": "${workspaceFolder}/.vscode" }
     }
   },
-  "python.analysis.extraPaths": ["${workspaceFolder}/fancy_types/src", "${workspaceFolder}/fancy_types"],
+  "python.analysis.extraPaths": [ 
+      "${workspaceFolder}/fancy_types/src", 
+      "${workspaceFolder}/fancy_types",
+     "${workspaceFolder}/star_seed/src"],
   "python.analysis.useLibraryCodeForTypes": true,
   "terminal.integrated.defaultProfile.osx": "Fancy",  
   "editor.formatOnSave": true, 

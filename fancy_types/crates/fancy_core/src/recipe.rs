@@ -1,11 +1,11 @@
 //! Recipes: how content is turned into bytes, and the hash taken of them.
 //!
-//! A digest names its recipe, and the recipe and kind are hashed with the
+//! A hash names its recipe, and the recipe and kind are hashed with the
 //! body, so equal content under different recipes or kinds never shares a
 //! hash:
 //!
 //! ```text
-//! digest  = BLAKE3( recipe ‖ 0x00 ‖ kind ‖ 0x00 ‖ body )
+//! hash  = BLAKE3( recipe ‖ 0x00 ‖ kind ‖ 0x00 ‖ body )
 //! written   <recipe>:<64 lower-case hex digits>
 //! ```
 //!
@@ -57,7 +57,7 @@ impl FromStr for Recipe {
 }
 
 /// What a body is (`value`, `blob`, `change`, ...). Hashed with the body,
-/// so the same bytes as two kinds give two digests.
+/// so the same bytes as two kinds give two hashes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Kind<'a>(&'a str);
 
@@ -80,7 +80,7 @@ pub const BLOB: Kind<'static> = Kind("blob");
 pub const CHANGE: Kind<'static> = Kind("change");
 /// A state a log starts from: its initial state or keyframe.
 pub const LOG_STATE: Kind<'static> = Kind("log-state");
-/// A log at rest: its clock, base, state, changes and retired digests.
+/// A log at rest: its clock, base, state, changes and retired hashes.
 pub const HEAD: Kind<'static> = Kind("head");
 
 // endregion
@@ -91,7 +91,7 @@ pub const HEAD: Kind<'static> = Kind("head");
 pub enum RecipeError {
     UnknownRecipe(String),
     BadKind(String),
-    BadDigest(String),
+    BadHash(String),
     /// JSON text that isn't one canonical value (bad syntax, NaN, a number
     /// out of range, a lone surrogate, nesting past `MAX_DEPTH`).
     BadJson(String),
@@ -104,7 +104,7 @@ impl fmt::Display for RecipeError {
             RecipeError::BadKind(name) => {
                 write!(f, "a kind is non-empty, with no NUL: {name:?}")
             }
-            RecipeError::BadDigest(text) => write!(f, "not a digest: {text:?}"),
+            RecipeError::BadHash(text) => write!(f, "not a hash: {text:?}"),
             RecipeError::BadJson(why) => write!(f, "not canonical JSON: {why}"),
         }
     }
@@ -114,31 +114,31 @@ impl std::error::Error for RecipeError {}
 
 // endregion
 
-// region: digests
+// region: hashes
 
 /// A hash and the recipe it was taken under.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Digest {
+pub struct Hash {
     pub recipe: Recipe,
     pub bytes: [u8; 32],
 }
 
-impl std::hash::Hash for Digest {
-    /// A digest's bytes are already uniform: eight of them hash it (see
-    /// `DigestHasher`). Equal digests write equal words.
+impl std::hash::Hash for Hash {
+    /// A hash's bytes are already uniform: eight of them hash it (see
+    /// `IdHasher`). Equal hashes write equal words.
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         let word = u64::from_le_bytes(self.bytes[..8].try_into().expect("8 bytes"));
         state.write_u64(word ^ self.recipe as u64);
     }
 }
 
-/// A hasher for digests: the word a digest writes is its hash. BLAKE3's
-/// output is uniform, and two digests colliding in 64 bits on purpose
-/// would take about 2^64 work, so tables keyed by digest stay balanced.
+/// A hasher for hashes: the word a hash writes is its hash. BLAKE3's
+/// output is uniform, and two hashes colliding in 64 bits on purpose
+/// would take about 2^64 work, so tables keyed by hash stay balanced.
 #[derive(Default, Clone, Copy)]
-pub struct DigestHasher(u64);
+pub struct IdHasher(u64);
 
-impl std::hash::Hasher for DigestHasher {
+impl std::hash::Hasher for IdHasher {
     fn finish(&self) -> u64 {
         self.0
     }
@@ -148,7 +148,7 @@ impl std::hash::Hasher for DigestHasher {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        // Not used by Digest; correct, if slower, for anything else.
+        // Not used by Hash; correct, if slower, for anything else.
         for chunk in bytes.chunks(8) {
             let mut word = [0u8; 8];
             word[..chunk.len()].copy_from_slice(chunk);
@@ -157,15 +157,15 @@ impl std::hash::Hasher for DigestHasher {
     }
 }
 
-pub type BuildDigestHasher = std::hash::BuildHasherDefault<DigestHasher>;
+pub type BuildIdHasher = std::hash::BuildHasherDefault<IdHasher>;
 
-/// A map keyed by digest, hashed by `DigestHasher`.
-pub type DigestMap<V> = std::collections::HashMap<Digest, V, BuildDigestHasher>;
+/// A map keyed by hash, hashed by `IdHasher`.
+pub type ByHash<V> = std::collections::HashMap<Hash, V, BuildIdHasher>;
 
-/// A set of digests, hashed by `DigestHasher`.
-pub type DigestSet = std::collections::HashSet<Digest, BuildDigestHasher>;
+/// A set of hashes, hashed by `IdHasher`.
+pub type Hashes = std::collections::HashSet<Hash, BuildIdHasher>;
 
-impl fmt::Display for Digest {
+impl fmt::Display for Hash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.recipe.name())?;
         f.write_str(":")?;
@@ -176,18 +176,18 @@ impl fmt::Display for Digest {
     }
 }
 
-impl fmt::Debug for Digest {
+impl fmt::Debug for Hash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
 }
 
-impl FromStr for Digest {
+impl FromStr for Hash {
     type Err = RecipeError;
 
     /// Reads `<recipe>:<64 lower-case hex>`, and nothing else.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let bad = || RecipeError::BadDigest(text.to_string());
+        let bad = || RecipeError::BadHash(text.to_string());
         let (name, hex) = text.split_once(':').ok_or_else(bad)?;
         let recipe = name.parse::<Recipe>()?;
         if hex.len() != 64 {
@@ -198,7 +198,7 @@ impl FromStr for Digest {
             *slot =
                 (nibble_of(pair[0]).ok_or_else(bad)? << 4) | nibble_of(pair[1]).ok_or_else(bad)?;
         }
-        Ok(Digest { recipe, bytes })
+        Ok(Hash { recipe, bytes })
     }
 }
 
@@ -210,15 +210,15 @@ fn nibble_of(byte: u8) -> Option<u8> {
     }
 }
 
-/// The digest of a body of some kind under a recipe.
-pub fn digest_of(recipe: Recipe, kind: Kind, body: &[u8]) -> Digest {
+/// The hash of a body of some kind under a recipe.
+pub fn hash_of(recipe: Recipe, kind: Kind, body: &[u8]) -> Hash {
     let mut hasher = blake3::Hasher::new();
     hasher.update(recipe.name().as_bytes());
     hasher.update(&[0]);
     hasher.update(kind.name().as_bytes());
     hasher.update(&[0]);
     hasher.update(body);
-    Digest {
+    Hash {
         recipe,
         bytes: *hasher.finalize().as_bytes(),
     }
@@ -244,14 +244,14 @@ pub fn value_of_json(text: &str) -> Result<Value, RecipeError> {
     serde_json::from_str(text).map_err(|error| RecipeError::BadJson(error.to_string()))
 }
 
-/// The digest of a value of some kind.
-pub fn hash_value(kind: Kind, value: &Value) -> Digest {
-    digest_of(Recipe::Fj1, kind, &canonical_json(value))
+/// The hash of a value of some kind.
+pub fn hash_value(kind: Kind, value: &Value) -> Hash {
+    hash_of(Recipe::Fj1, kind, &canonical_json(value))
 }
 
-/// The digest of bytes of some kind.
-pub fn hash_bytes(kind: Kind, bytes: &[u8]) -> Digest {
-    digest_of(Recipe::Fb1, kind, bytes)
+/// The hash of bytes of some kind.
+pub fn hash_bytes(kind: Kind, bytes: &[u8]) -> Hash {
+    hash_of(Recipe::Fb1, kind, bytes)
 }
 
 // endregion
@@ -261,10 +261,10 @@ pub fn hash_bytes(kind: Kind, bytes: &[u8]) -> Digest {
 /// The body a change is hashed by: the canonical JSON of
 /// `[clock, replica, covers]`, a newline, then the payload. Canonical JSON
 /// holds no raw newline, so the split is unambiguous.
-pub fn change_body(clock: u64, replica: &str, covers: &[Digest], payload: &[u8]) -> Vec<u8> {
+pub fn change_body(clock: u64, replica: &str, covers: &[Hash], payload: &[u8]) -> Vec<u8> {
     let covers: Vec<Value> = covers
         .iter()
-        .map(|digest| Value::String(digest.to_string()))
+        .map(|hash| Value::String(hash.to_string()))
         .collect();
     let header = Value::Array(vec![clock.into(), replica.into(), Value::Array(covers)]);
     let mut body = canonical_json(&header);
@@ -273,9 +273,9 @@ pub fn change_body(clock: u64, replica: &str, covers: &[Digest], payload: &[u8])
     body
 }
 
-/// The digest that names a change.
-pub fn hash_change(clock: u64, replica: &str, covers: &[Digest], payload: &[u8]) -> Digest {
-    digest_of(
+/// The hash that names a change.
+pub fn hash_change(clock: u64, replica: &str, covers: &[Hash], payload: &[u8]) -> Hash {
+    hash_of(
         Recipe::Fb1,
         CHANGE,
         &change_body(clock, replica, covers, payload),
@@ -300,16 +300,16 @@ mod tests {
     }
 
     #[test]
-    fn digests_round_trip_as_text() {
-        let digest = hash_value(VALUE, &json!({"a": [1, 2.5, null]}));
-        let text = digest.to_string();
+    fn hashes_round_trip_as_text() {
+        let hash = hash_value(VALUE, &json!({"a": [1, 2.5, null]}));
+        let text = hash.to_string();
         assert!(text.starts_with("fj1:"));
         assert_eq!(text.len(), 4 + 64);
-        assert_eq!(text.parse::<Digest>().unwrap(), digest);
+        assert_eq!(text.parse::<Hash>().unwrap(), hash);
     }
 
     #[test]
-    fn digest_text_is_strict() {
+    fn hash_text_is_strict() {
         let good = hash_bytes(BLOB, b"x").to_string();
         for bad in [
             "".to_string(),
@@ -321,16 +321,16 @@ mod tests {
             format!("{good}0"),
             good.replacen(':', "", 1),
         ] {
-            assert!(bad.parse::<Digest>().is_err(), "{bad:?} parsed");
+            assert!(bad.parse::<Hash>().is_err(), "{bad:?} parsed");
         }
     }
 
     #[test]
     fn recipe_and_kind_separate_equal_bodies() {
         let body = br#"{"a":1}"#;
-        let as_value = digest_of(Recipe::Fj1, VALUE, body);
-        assert_ne!(as_value, digest_of(Recipe::Fb1, VALUE, body));
-        assert_ne!(as_value, digest_of(Recipe::Fj1, BLOB, body));
+        let as_value = hash_of(Recipe::Fj1, VALUE, body);
+        assert_ne!(as_value, hash_of(Recipe::Fb1, VALUE, body));
+        assert_ne!(as_value, hash_of(Recipe::Fj1, BLOB, body));
         assert_eq!(as_value, hash_value(VALUE, &json!({"a": 1})));
     }
 

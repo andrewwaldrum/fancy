@@ -23,7 +23,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fancy_types.hashing import Hash, is_digest
+from fancy_types.hashing import Hash, is_hash
 
 from . import store as st
 from .store import Tag
@@ -119,9 +119,9 @@ def read(text: str) -> list[Row]:
     tags = [st.check_tag(c.strip()) for c in header if c not in FIXED and c.strip()]
     rows = []
     for number, record in enumerate(reader, 2):
-        digest = (record.get("pedigree") or "").strip()
-        if not is_digest(digest):
-            raise st.StoreError(f"line {number}: {digest!r} isn't a pedigree")
+        hash = (record.get("pedigree") or "").strip()
+        if not is_hash(hash):
+            raise st.StoreError(f"line {number}: {hash!r} isn't a pedigree")
         get = lambda c: (record.get(c) or "").strip()  # noqa: E731
         rows.append(
             Row(
@@ -141,16 +141,16 @@ def read(text: str) -> list[Row]:
 # ===================================================================
 
 
-def current(pp: Path, digest: Hash) -> dict[Tag, bool]:
-    return st.latest_tag_values(st.read_events(pp, digest))
+def current(pp: Path, hash: Hash) -> dict[Tag, bool]:
+    return st.latest_tag_values(st.read_events(pp, hash))
 
 
 def rows_of(
-    pp: Path, names: Iterable[str], digests: Mapping[str, Hash], kinds, wheres
+    pp: Path, names: Iterable[str], hashes: Mapping[str, Hash], kinds, wheres
 ) -> list[Row]:
     """A row for each name: its pedigree and its tags in the store."""
     return [
-        Row(n, kinds.get(n, ""), wheres.get(n, ""), digests[n], current(pp, digests[n]))
+        Row(n, kinds.get(n, ""), wheres.get(n, ""), hashes[n], current(pp, hashes[n]))
         for n in sorted(names)
     ]
 
@@ -175,8 +175,8 @@ def apply(pp: Path, found: Iterable[Edit], *, author: str, time: int) -> int:
     return count
 
 
-def stale(rows: Iterable[Row], digests: Mapping[str, Hash]) -> list[Row]:
+def stale(rows: Iterable[Row], hashes: Mapping[str, Hash]) -> list[Row]:
     """Rows whose pedigree isn't the name's recorded one any more: the code
     changed since the workbook was written (their events still apply, to
     the code as it was)."""
-    return [r for r in rows if digests.get(r.name) != r.pedigree]
+    return [r for r in rows if hashes.get(r.name) != r.pedigree]

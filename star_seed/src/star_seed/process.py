@@ -95,7 +95,7 @@ class PeerGame:
         self.new_frame = threading.Condition(self.lock)
         self.surfaces = Surfaces(peer.world)
         base = peer.ledger.base_clock
-        self.certified: tuple[int, str] = (base, peer.ledger.digest_at_clock(base))
+        self.certified: tuple[int, str] = (base, peer.ledger.hash_at_clock(base))
         self.diverged: list[int] = []
         self.stored_base = base
         """The base the store holds: compacted again when the ledger's moves."""
@@ -138,12 +138,12 @@ class PeerGame:
                 self.keep_keyframes()
 
     def certify(self) -> None:
-        """The digest at the latest certified point, if it moved."""
+        """The hash at the latest certified point, if it moved."""
         ledger = self.peer.ledger
         clock = certified_clock(ledger, self.remotes)
         point = max(certified_point(clock), ledger.base_clock)
         if point != self.certified[0]:
-            self.certified = (point, ledger.digest_at_clock(point))
+            self.certified = (point, ledger.hash_at_clock(point))
 
     def keep_keyframes(self) -> None:
         """Marks keyframes, and forgets history the peers agree on (here,

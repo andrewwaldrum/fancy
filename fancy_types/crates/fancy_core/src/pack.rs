@@ -3,14 +3,14 @@
 //! `<root>/packs/<n>.pack` is a header, then records one after another:
 //!
 //! ```text
-//! u32 LE size ‖ recipe (1 byte) ‖ digest (32 bytes) ‖ kind ‖ 0 ‖ body
+//! u32 LE size ‖ recipe (1 byte) ‖ hash (32 bytes) ‖ kind ‖ 0 ‖ body
 //! ```
 //!
 //! where `size` counts everything after it. Records are only ever appended,
 //! so a put is one write to an open file, not a file of its own. Where each
 //! object is (the index) lives in memory: it's built by reading the packs
 //! the first time it's needed, and brought up to date by reading what's
-//! been appended since, whenever a digest isn't found.
+//! been appended since, whenever a hash isn't found.
 //!
 //! Appends take `<root>/packs/lock`, so processes can share a store. A
 //! record a crash cut short ends its pack: reading stops there, and the
@@ -27,7 +27,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::recipe::{Digest, DigestMap, Recipe};
+use crate::recipe::{ByHash, Hash, Recipe};
 use crate::store::{
     KeepIf, Meta, Object, Store, StoreError, checked, io_error, lock, visible_names,
 };
@@ -38,7 +38,7 @@ pub const HEADER: &[u8; 8] = b"fpack 1\n";
 /// A pack this many bytes long takes no more.
 pub const PACK_LIMIT: u64 = 1 << 26;
 
-/// Size, recipe and digest: what's in front of an object in a record.
+/// Size, recipe and hash: what's in front of an object in a record.
 const RECORD_HEAD: usize = 4 + 1 + 32;
 
 // region: records
@@ -49,18 +49,18 @@ fn recipe_byte(recipe: Recipe) -> u8 {
 }
 
 /// An object as a record, or an error if it's too big for one.
-fn record_of(digest: &Digest, object: &Object) -> Result<Vec<u8>, StoreError> {
+fn record_of(hash: &Hash, object: &Object) -> Result<Vec<u8>, StoreError> {
     let size = 1 + 32 + object.size();
     let size_field = u32::try_from(size).map_err(|_| {
         StoreError::User(format!(
-            "{digest} is {} bytes: too big for a pack",
+            "{hash} is {} bytes: too big for a pack",
             object.size()
         ))
     })?;
     let mut record = Vec::with_capacity(4 + size);
     record.extend_from_slice(&size_field.to_le_bytes());
-    record.push(recipe_byte(digest.recipe));
-    record.extend_from_slice(&digest.bytes);
+    record.push(recipe_byte(hash.recipe));
+    record.extend_from_slice(&hash.bytes);
     record.extend_from_slice(object.kind.as_bytes());
     record.push(0);
     record.extend_from_slice(&object.body);
@@ -111,7 +111,7 @@ struct Place {
 #[derive(Default)]
 struct Packs {
     packs: BTreeMap<u64, Pack>,
-    index: DigestMap<Place>,
+    index: ByHash<Place>,
     /// The pack this store appends to, and its handle for appending.
     append: Option<(u64, File)>,
     /// `packs/lock`, once opened.
@@ -131,7 +131,7 @@ impl Drop for Held {
 fn scan(
     number: u64,
     pack: &mut Pack,
-    index: &mut DigestMap<Place>,
+    index: &mut ByHash<Place>,
     path: &Path,
 ) -> Result<(), StoreError> {
     let len = pack.file.metadata().map_err(io_error(path))?.len();
@@ -164,11 +164,11 @@ fn scan(
                 "a damaged record at byte {offset}"
             ))));
         };
-        let digest = Digest {
+        let hash = Hash {
             recipe,
             bytes: head[5..].try_into().expect("32 bytes"),
         };
-        index.entry(digest).or_insert(Place {
+        index.entry(hash).or_insert(Place {
             pack: number,
             offset: start + (at + RECORD_HEAD) as u64,
             len: size - 33,
@@ -318,11 +318,11 @@ impl PackStore {
         Ok(number)
     }
 
-    fn read_place(&self, file: &File, digest: &Digest, place: Place) -> Result<Object, StoreError> {
+    fn read_place(&self, file: &File, hash: &Hash, place: Place) -> Result<Object, StoreError> {
         let mut bytes = vec![0; place.len];
         read_at(file, place.offset, &mut bytes).map_err(io_error(&self.path_of(place.pack)))?;
-        let object = Object::of_bytes(&bytes).ok_or(StoreError::Corrupt(*digest))?;
-        checked(digest, object)
+        let object = Object::of_bytes(&bytes).ok_or(StoreError::Corrupt(*hash))?;
+        checked(hash, object)
     }
 
     /// How many packs there are now.
@@ -332,15 +332,15 @@ impl PackStore {
 }
 
 impl Store for PackStore {
-    fn put(&self, digest: Digest, object: &Object) -> Result<(), StoreError> {
+    fn put(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
         let mut held = lock(&self.held);
-        if held.index.contains_key(&digest) {
+        if held.index.contains_key(&hash) {
             return Ok(());
         }
-        let record = record_of(&digest, object)?;
+        let record = record_of(&hash, object)?;
         let _lock = self.take_lock(&mut held)?;
         let number = self.appending_to(&mut held)?;
-        if held.index.contains_key(&digest) {
+        if held.index.contains_key(&hash) {
             return Ok(()); // another process put it
         }
         let path = self.path_of(number);
@@ -354,7 +354,7 @@ impl Store for PackStore {
         file.write_all(&record).map_err(io_error(&path))?;
         let pack = packs.get_mut(&number).expect("open");
         index.insert(
-            digest,
+            hash,
             Place {
                 pack: number,
                 offset: pack.scanned_to + RECORD_HEAD as u64,
@@ -365,29 +365,29 @@ impl Store for PackStore {
         Ok(())
     }
 
-    fn get(&self, digest: &Digest) -> Result<Option<Object>, StoreError> {
+    fn get(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
         let (file, place) = {
             let mut held = lock(&self.held);
-            if !held.index.contains_key(digest) {
+            if !held.index.contains_key(hash) {
                 self.refresh(&mut held)?;
             }
-            let Some(&place) = held.index.get(digest) else {
+            let Some(&place) = held.index.get(hash) else {
                 return Ok(None);
             };
             (held.packs[&place.pack].file.clone(), place)
         };
-        self.read_place(&file, digest, place).map(Some)
+        self.read_place(&file, hash, place).map(Some)
     }
 
-    fn has(&self, digest: &Digest) -> Result<bool, StoreError> {
+    fn has(&self, hash: &Hash) -> Result<bool, StoreError> {
         let mut held = lock(&self.held);
-        if !held.index.contains_key(digest) {
+        if !held.index.contains_key(hash) {
             self.refresh(&mut held)?;
         }
-        Ok(held.index.contains_key(digest))
+        Ok(held.index.contains_key(hash))
     }
 
-    fn digests(&self) -> Result<Vec<Digest>, StoreError> {
+    fn hashes(&self) -> Result<Vec<Hash>, StoreError> {
         let mut held = lock(&self.held);
         self.refresh(&mut held)?;
         Ok(held.index.keys().copied().collect())
@@ -400,13 +400,13 @@ impl Store for PackStore {
         let mut held = lock(&self.held);
         let _lock = self.take_lock(&mut held)?;
         self.refresh(&mut held)?;
-        let mut places: Vec<(Digest, Place)> = held.index.iter().map(|(d, p)| (*d, *p)).collect();
+        let mut places: Vec<(Hash, Place)> = held.index.iter().map(|(d, p)| (*d, *p)).collect();
         places.sort_by_key(|(_, place)| (place.pack, place.offset));
         let mut kept = Vec::new();
-        for (digest, place) in places.iter() {
-            let object = self.read_place(&held.packs[&place.pack].file, digest, *place)?;
-            if keep(&Meta::of(*digest, &object))? {
-                kept.push((*digest, object));
+        for (hash, place) in places.iter() {
+            let object = self.read_place(&held.packs[&place.pack].file, hash, *place)?;
+            if keep(&Meta::of(*hash, &object))? {
+                kept.push((*hash, object));
             }
         }
         let dropped = places.len() - kept.len();
@@ -421,8 +421,8 @@ impl Store for PackStore {
             let file = File::create(&temporary)?;
             let mut out = BufWriter::new(&file);
             out.write_all(HEADER)?;
-            for (digest, object) in &kept {
-                out.write_all(&record_of(digest, object).map_err(io::Error::other)?)?;
+            for (hash, object) in &kept {
+                out.write_all(&record_of(hash, object).map_err(io::Error::other)?)?;
             }
             out.flush()?;
             drop(out);
@@ -464,7 +464,7 @@ mod tests {
         dir
     }
 
-    fn blob(store: &dyn Store, bytes: &[u8]) -> Digest {
+    fn blob(store: &dyn Store, bytes: &[u8]) -> Hash {
         put_object(store, Recipe::Fb1, BLOB, bytes).unwrap()
     }
 
@@ -473,7 +473,7 @@ mod tests {
         let root = scratch("keeps");
         crate::store::tests::every_store_keeps_what_its_given(&PackStore::new(&root));
         let again = PackStore::new(&root);
-        assert_eq!(again.digests().unwrap().len(), 4, "it's all at rest");
+        assert_eq!(again.hashes().unwrap().len(), 4, "it's all at rest");
         assert_eq!(again.pack_count().unwrap(), 1, "in one file");
         let other = scratch("drops");
         crate::store::tests::every_store_drops_what_it_isnt_to_keep(&PackStore::new(&other));
@@ -485,12 +485,12 @@ mod tests {
     fn a_pack_is_a_header_then_records() {
         let root = scratch("layout");
         let store = PackStore::new(&root);
-        let digest = blob(&store, b"x");
+        let hash = blob(&store, b"x");
         let bytes = fs::read(root.join("packs/1.pack")).unwrap();
         let mut want = HEADER.to_vec();
         want.extend_from_slice(&(33u32 + 6).to_le_bytes());
         want.push(1); // fb1
-        want.extend_from_slice(&digest.bytes);
+        want.extend_from_slice(&hash.bytes);
         want.extend_from_slice(b"blob\0x");
         assert_eq!(bytes, want);
         fs::remove_dir_all(root).unwrap();
@@ -505,7 +505,7 @@ mod tests {
         let from_b = blob(&b, b"from b");
         assert_eq!(a.get(&from_b).unwrap().unwrap().body.as_ref(), b"from b");
         blob(&a, b"from b"); // already there: not written again
-        assert_eq!(a.digests().unwrap().len(), 2);
+        assert_eq!(a.hashes().unwrap().len(), 2);
         assert_eq!(a.pack_count().unwrap(), 1, "both append to one pack");
         let len = fs::metadata(root.join("packs/1.pack")).unwrap().len();
         assert_eq!(len, (HEADER.len() + 2 * (37 + 5 + 6)) as u64);
@@ -523,14 +523,14 @@ mod tests {
         file.write_all(&100u32.to_le_bytes()).unwrap();
         file.write_all(&[1; 40]).unwrap(); // 44 of 104 bytes: a crash
         let store = PackStore::new(&root);
-        assert_eq!(store.digests().unwrap(), vec![whole]);
+        assert_eq!(store.hashes().unwrap(), vec![whole]);
         let after = blob(&store, b"after the crash");
         assert_eq!(store.pack_count().unwrap(), 2, "a new pack, after the cut");
         let again = PackStore::new(&root);
         assert!(again.has(&whole).unwrap() && again.has(&after).unwrap());
         assert_eq!(again.retain(&|_| Ok(true)).unwrap(), 0);
         assert_eq!(again.pack_count().unwrap(), 1, "retain packs them together");
-        assert_eq!(again.digests().unwrap().len(), 2);
+        assert_eq!(again.hashes().unwrap().len(), 2);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -538,31 +538,31 @@ mod tests {
     fn damage_is_found() {
         let root = scratch("damage");
         let store = PackStore::new(&root);
-        let digest = blob(&store, b"good");
+        let hash = blob(&store, b"good");
         let pack = root.join("packs/1.pack");
         let mut bytes = fs::read(&pack).unwrap();
         let last = bytes.len() - 1;
         bytes[last] = b'X'; // the body
         fs::write(&pack, &bytes).unwrap();
-        assert_eq!(store.get(&digest), Err(StoreError::Corrupt(digest)));
+        assert_eq!(store.get(&hash), Err(StoreError::Corrupt(hash)));
         assert_eq!(
             store.retain(&|_| Ok(true)),
-            Err(StoreError::Corrupt(digest)),
+            Err(StoreError::Corrupt(hash)),
             "retain won't carry damage forward"
         );
         bytes[HEADER.len() + 4] = 9; // no such recipe
         fs::write(&pack, &bytes).unwrap();
         assert!(matches!(
-            PackStore::new(&root).digests(),
+            PackStore::new(&root).hashes(),
             Err(StoreError::Io { why, .. }) if why.contains("damaged record")
         ));
         fs::write(&pack, b"not a pack at all").unwrap();
         assert!(matches!(
-            PackStore::new(&root).digests(),
+            PackStore::new(&root).hashes(),
             Err(StoreError::Io { why, .. }) if why == "not a pack"
         ));
         fs::write(&pack, b"fpa").unwrap(); // a header being written
-        assert!(PackStore::new(&root).digests().unwrap().is_empty());
+        assert!(PackStore::new(&root).hashes().unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -574,12 +574,12 @@ mod tests {
         for name in ["notes.txt", "x.pack", ".2.pack.tmp", "-1.pack"] {
             fs::write(root.join("packs").join(name), b"junk").unwrap();
         }
-        assert!(store.digests().unwrap().is_empty());
-        let digest = blob(&store, b"x");
-        assert_eq!(store.digests().unwrap(), vec![digest]);
+        assert!(store.hashes().unwrap().is_empty());
+        let hash = blob(&store, b"x");
+        assert_eq!(store.hashes().unwrap(), vec![hash]);
         assert!(
             PackStore::new(root.join("never"))
-                .digests()
+                .hashes()
                 .unwrap()
                 .is_empty()
         );
@@ -602,20 +602,20 @@ mod tests {
         assert_eq!(store.pack_count().unwrap(), 1);
         assert!(root.join("packs/2.pack").exists(), "a new pack");
         assert!(store.has(&other).unwrap());
-        assert_eq!(get_change(&store, &changes[3].digest()).unwrap(), None);
+        assert_eq!(get_change(&store, &changes[3].hash()).unwrap(), None);
         assert_eq!(
-            get_change(&store, &changes[7].digest()).unwrap().as_ref(),
+            get_change(&store, &changes[7].hash()).unwrap().as_ref(),
             Some(&changes[7])
         );
         assert_eq!(store.retain(&late).unwrap(), 0, "nothing more to drop");
         assert!(root.join("packs/2.pack").exists(), "and nothing rewritten");
         put_change(&store, &changes[3]).unwrap();
-        assert!(store.has(&changes[3].digest()).unwrap(), "it can come back");
+        assert!(store.has(&changes[3].hash()).unwrap(), "it can come back");
         let refused = store.retain(&|_| Err(StoreError::User("no".into())));
         assert_eq!(refused, Err(StoreError::User("no".into())));
-        assert_eq!(store.digests().unwrap().len(), 6, "a refusal drops nothing");
+        assert_eq!(store.hashes().unwrap().len(), 6, "a refusal drops nothing");
         assert_eq!(store.retain(&|_| Ok(false)).unwrap(), 6);
-        assert!(store.digests().unwrap().is_empty());
+        assert!(store.hashes().unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -626,11 +626,11 @@ mod tests {
         let gone = blob(&a, b"gone");
         let stays = blob(&a, b"stays");
         assert!(b.has(&gone).unwrap());
-        b.retain(&|meta| Ok(meta.digest == stays)).unwrap();
+        b.retain(&|meta| Ok(meta.hash == stays)).unwrap();
         let next = blob(&a, b"next"); // a's pack is gone: it finds b's
         assert_eq!(a.pack_count().unwrap(), 1);
         assert!(b.has(&next).unwrap() && a.has(&stays).unwrap());
-        let mut held = a.digests().unwrap();
+        let mut held = a.hashes().unwrap();
         held.sort();
         let mut want = vec![stays, next];
         want.sort();
@@ -647,8 +647,8 @@ mod tests {
         let two = blob(&store, &big[1..]);
         let three = blob(&store, b"after");
         assert_eq!(store.pack_count().unwrap(), 2);
-        for digest in [one, two, three] {
-            assert!(PackStore::new(&root).get(&digest).unwrap().is_some());
+        for hash in [one, two, three] {
+            assert!(PackStore::new(&root).get(&hash).unwrap().is_some());
         }
         fs::remove_dir_all(root).unwrap();
     }
@@ -673,9 +673,9 @@ mod tests {
             }
         });
         let fresh = PackStore::new(&root);
-        assert_eq!(fresh.digests().unwrap().len(), 8 * 100 + 200);
-        for digest in fresh.digests().unwrap() {
-            assert!(fresh.get(&digest).unwrap().is_some());
+        assert_eq!(fresh.hashes().unwrap().len(), 8 * 100 + 200);
+        for hash in fresh.hashes().unwrap() {
+            assert!(fresh.get(&hash).unwrap().is_some());
         }
         fs::remove_dir_all(root).unwrap();
     }
@@ -685,23 +685,21 @@ mod tests {
         let root = scratch("many");
         let store = PackStore::new(&root);
         let start = std::time::Instant::now();
-        let digests: Vec<Digest> = (0..10_000u32)
+        let hashes: Vec<Hash> = (0..10_000u32)
             .map(|i| blob(&store, &i.to_le_bytes()))
             .collect();
         let put = start.elapsed();
         let start = std::time::Instant::now();
         let fresh = PackStore::new(&root);
-        assert_eq!(fresh.digests().unwrap().len(), 10_000);
+        assert_eq!(fresh.hashes().unwrap().len(), 10_000);
         let opened = start.elapsed();
         let start = std::time::Instant::now();
-        for digest in &digests {
-            assert!(fresh.get(digest).unwrap().is_some());
+        for hash in &hashes {
+            assert!(fresh.get(hash).unwrap().is_some());
         }
         let got = start.elapsed();
         let start = std::time::Instant::now();
-        fresh
-            .retain(&|meta| Ok(meta.digest.bytes[0] < 128))
-            .unwrap();
+        fresh.retain(&|meta| Ok(meta.hash.bytes[0] < 128)).unwrap();
         let retained = start.elapsed();
         eprintln!(
             "pack store, 10k objects: put {put:?}, open {opened:?}, get {got:?}, \

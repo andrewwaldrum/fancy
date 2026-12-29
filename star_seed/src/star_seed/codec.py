@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from fancy_types.change import Change, change_from_json
+from fancy_types.change import Change
 
 from .motion import QUANTUM
 
@@ -185,15 +185,10 @@ def change_line(change: Change) -> str:
 
 
 def change_of_line(line: str) -> Change:
-    """A change from its line (an older store's JSON object too).
+    """A change from its line.
 
     Raises:
         ValueError: If the line is malformed.
     """
-    if line.startswith("{"):
-        try:
-            return change_from_json(json.loads(line))
-        except (KeyError, TypeError, AttributeError) as error:
-            raise ValueError(f"malformed change: {error}") from None
     clock, replica, payload = line.split(" ", 2)
     return Change(int(clock), replica, payload.encode())

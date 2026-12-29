@@ -1533,8 +1533,8 @@ def test_colonies_grow_build_and_keep_their_power_in_bounds():
     assert all(count >= 2 for count in most.values()), most  # each built a bot
     assert all(pulses_of(state, name) > 0 for name in player_names())
     assert any(state["buildings"].values())  # someone got as far as building
-    digests = {p.ledger.digest() for p in session.peers.values()}
-    assert len(digests) <= 2  # the newest changes may still be in flight
+    hashes = {p.ledger.hash() for p in session.peers.values()}
+    assert len(hashes) <= 2  # the newest changes may still be in flight
     gathered = state["gathered"]
     assert all(gathered[name]["bloom"] > 0 for name in player_names())
 

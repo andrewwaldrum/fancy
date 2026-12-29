@@ -2,42 +2,70 @@
 encoding, application, and ordering of edits. Replicas exchange the changes
 the other is missing, and converge once they hold the same ones.
 
-The log itself is the Rust core's (`_core.Log`): it keeps the changes in
-apply order and the current state cached with checkpoints, so a write that
-sorts last costs one `apply`, and a change that arrives late replays only
-from the checkpoint before it.
+The log itself is the Rust core's, and public as `log` (`_core.Log`, or
+`_core.ValueLog` for a Value): it keeps the changes in apply order and the
+current state cached with checkpoints, so a write that sorts last costs
+one `apply`, and a change that arrives late replays only from the
+checkpoint before it. at_rest.py saves and loads it.
 
 History can be made smaller (see squash.py): `squash` replaces the changes
 up to a clock with fewer that reach the same state, and `rebase` starts
 again from a keyframe, forgetting everything before it. Hashes a replica
-dropped on purpose are retired: sync never asks for them again."""
+dropped on purpose are retired: sync never asks for them again.
+
+A step that is costly or has effects (running a command) can be
+remembered: pass a `Memo`, and each (state, change) is stepped once."""
 
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable, Hashable, Iterable, Mapping
-from typing import Any, Generic, Literal, get_args
+from collections.abc import Callable, Hashable, Iterable
+from dataclasses import dataclass, field
+from typing import Any, Generic
 
 from fancy_types import _core
-from fancy_types.change import (
-    Change,
-    Edit,
-    Hash,
-    OrderKey,
-    State,
-    Step,
-    clock_order,
-    memoized,
-)
+from fancy_types.change import Change, Edit, Hash, OrderKey, State, Step, clock_order
 from fancy_types.squash import Keyframe, Run, SquashMethod, drop_redundant
 
-SyncMode = Literal["all", "required"]
-"""Which changes a sync exchanges: every one, or only those the state needs."""
-
-SYNC_MODES: tuple[str, ...] = get_args(SyncMode)
+# region: remembering steps
 
 
-_UNSET: Any = object()
+@dataclass
+class Memo(Generic[State]):
+    """Step results, remembered by (key of the state before, change hash).
+
+    Attributes:
+        key: Maps a state to a hashable key. States with equal keys must be
+            equal.
+        results: (state key, change hash) -> the state after. Save it, and
+            pass it back to start where you left off.
+    """
+
+    key: Callable[[State], Hashable]
+    results: dict[tuple[Hashable, Hash], State] = field(default_factory=dict)
+
+    def remember(self, before: State, change: Hash, after: State) -> None:
+        """Records the state a change leaves when it was already carried
+        out (a command that ran), so replay won't carry it out again."""
+        self.results[(self.key(before), change)] = copy.deepcopy(after)
+
+
+def memoized(step: Step, memo: Memo) -> Step:
+    """A step that runs once per (state key, change), and reuses the
+    result after."""
+
+    def remembered(state: State, change: Change) -> State:
+        slot = (memo.key(state), change.hash())
+        if slot not in memo.results:
+            memo.results[slot] = step(state, change)
+        return copy.deepcopy(memo.results[slot])
+
+    return remembered
+
+
+# endregion
+
+# region: Versioned
 
 
 class Versioned(Generic[State, Edit]):
@@ -57,12 +85,12 @@ class Versioned(Generic[State, Edit]):
             to `clock_order`. Ties are broken by hash. Keep the clock first
             if later writes should win over the changes their replica saw.
         undoes: Names the change an edit undoes, or None for an ordinary
-            edit. With it, the value skips undone changes (see `active`).
-            Defaults to no undo.
-        key: Maps a state to a hashable key. With it, each step's result is
-            remembered by (state key, change hash) and reused, so `apply`
-            runs once per distinct state and change. Defaults to no memo.
-        results: Remembered results to start from, as `results` returns.
+            edit. With it, the value skips undone changes and undos.
+        memo: Where step results are remembered, if anywhere.
+
+    Attributes:
+        log: The core log: the changes and the cached state.
+        memo: The memo it was given.
 
     Example:
         >>> notes = Versioned(
@@ -85,23 +113,18 @@ class Versioned(Generic[State, Edit]):
         apply: Callable[[State, Edit], State],
         order: OrderKey = clock_order,
         undoes: Callable[[Edit], Hash | None] | None = None,
-        key: Callable[[State], Hashable] | None = None,
-        results: Mapping[tuple[Hashable, Hash], State] | None = None,
+        memo: Memo | None = None,
     ):
         self._encode = encode
         self._decode = decode
         self._apply = apply
         self._order = order
         self._undoes = undoes
-        self._key = key
-        self._results: dict[tuple[Hashable, Hash], State] = dict(results or {})
+        self.memo = memo
         self._step: Step = (
-            self._apply_change
-            if key is None
-            else memoized(self._apply_change, key, self._results)
+            self._apply_change if memo is None else memoized(self._apply_change, memo)
         )
-        self._base: Keyframe[State] | None = None
-        self._log = self._make_log(initial)
+        self.log = self._make_log(initial)
 
     def _make_log(self, initial: State) -> Any:
         """The core log that holds the changes and the current state. A
@@ -114,102 +137,50 @@ class Versioned(Generic[State, Edit]):
             undoes=None if self._undoes is None else self._undo_target,
         )
 
-    # --- writing ---
-
-    def write(self, edit: Edit, *, replica: str, result: Any = _UNSET) -> Hash:
-        """Records an edit as a new change.
-
-        Args:
-            edit: The edit to record.
-            replica: The name of the replica writing it.
-            result: The state after the edit, when it was already carried
-                out (a command that ran). It is remembered as the step's
-                result from the current value, so replay won't redo it.
-                Needs `key`.
-
-        Returns:
-            The new change's hash.
-
-        Raises:
-            ValueError: If `result` is given without `key`.
-        """
-        payload = self._encode(edit)
-        if result is not _UNSET:
-            if self._key is None:
-                raise ValueError("result needs a key to remember it by")
-            before = self._key(self._log.current())
-            change = self._log.write(replica, payload)
-            self._results[(before, change.digest())] = copy.deepcopy(result)
-            return change.digest()
-        return self._log.write(replica, payload).digest()
-
-    def merge(self, changes: Iterable[Change]) -> None:
-        """Adds changes from another replica. Changes already held are no-ops.
-
-        Args:
-            changes: The changes to add.
-        """
-        self._log.merge(changes)
-
-    def _retire(self, digest: Hash, clock: int) -> None:
-        """Drops a change on purpose, and never takes it again. `clock` is
-        at or after the change's own (a covered change's isn't known)."""
-        self._log.retire(digest, clock)
-
-    def _see(self, changes: Iterable[Change]) -> None:
-        """Moves the clock past `changes`, whether or not they are kept.
-
-        A later write here must come after everything this replica has seen.
-        Otherwise a skipped change could arrive later and undo it.
-        """
-        self._log.see_changes(changes)
-
-    # --- reading ---
-
     def _undo_target(self, change: Change) -> Hash | None:
-        if self._undoes is None:
-            return None
         return self._undoes(self._decode(change.payload))
 
     def _apply_change(self, state: State, change: Change) -> State:
-        if self._undo_target(change) is not None:
+        if self._undoes is not None and self._undo_target(change) is not None:
             return state  # undos act by cancelling, never by applying
         return self._apply(state, self._decode(change.payload))
 
-    @property
-    def _initial(self) -> State:
-        """The state before every change held. Shared: don't change it."""
-        return self._log.initial
+    # region: writing
 
-    def _current(self) -> State:
-        """The current state, shared with the log: read it, don't change it."""
-        return self._log.current()
+    def write(self, edit: Edit, *, replica: str) -> Hash:
+        """Records an edit as a new change, and returns its hash."""
+        return self.log.write(replica, self._encode(edit)).hash()
 
-    def changes(self) -> list[Change]:
-        """Returns every change held, in apply order, undone or not."""
-        return self._log.changes()
+    def merge(self, changes: Iterable[Change]) -> None:
+        """Adds changes from another replica. Changes already held are no-ops."""
+        self.log.merge(changes)
 
-    def applied(self) -> list[Change]:
-        """Returns the changes the value applies: all but undos and the
-        changes they undo, in apply order."""
-        return self._log.active()
+    # endregion
 
-    def undone(self) -> set[Hash]:
-        """Returns the hashes of changes an undo cancels, undos among them."""
-        return self._log.undone()
+    # region: reading
 
     @property
     def value(self) -> State:
         """The current state: the initial state with every applied change.
+        A fresh copy, so changing it can't change this replica."""
+        return copy.deepcopy(self.log.current())
 
-        Each read returns a fresh copy, so changing it can't change this
-        replica.
-        """
-        return copy.deepcopy(self._log.current())
+    def changes(self) -> list[Change]:
+        """Every change held, in apply order, undone or not."""
+        return self.log.changes()
+
+    def applied(self) -> list[Change]:
+        """The changes the value applies: all but undos and the changes
+        they undo, in apply order."""
+        return self.log.active()
+
+    def undone(self) -> set[Hash]:
+        """The hashes of changes an undo cancels, undos among them."""
+        return self.log.undone()
 
     def trace(self) -> list[tuple[Change, State, State]]:
-        """Returns each applied change with the states before and after it."""
-        state, steps = copy.deepcopy(self._initial), []
+        """Each applied change with the states before and after it."""
+        state, steps = copy.deepcopy(self.log.initial), []
         for change in self.applied():
             # A step may change the state it's given: keep `state` as it was.
             after = self._step(copy.deepcopy(state), change)
@@ -217,61 +188,59 @@ class Versioned(Generic[State, Edit]):
             state = after
         return steps
 
-    @property
-    def results(self) -> dict[tuple[Hashable, Hash], State]:
-        """The remembered step results, to save and pass back as `results`."""
-        return dict(self._results)
-
     def hashes(self) -> set[Hash]:
-        """Returns the hashes of every change this replica holds."""
-        return self._log.hashes()
+        """The hashes of every change this replica holds."""
+        return self.log.hashes()
 
     def missing_hashes(self, offered: Iterable[Hash]) -> set[Hash]:
-        """Returns the offered hashes this replica doesn't hold.
-
-        Args:
-            offered: Hashes another replica holds.
-        """
-        return self._log.missing(offered)
+        """The offered hashes this replica doesn't hold (nor retired)."""
+        return self.log.missing(offered)
 
     def get_changes(self, hashes: Iterable[Hash]) -> list[Change]:
-        """Returns the changes for the given hashes.
-
-        Args:
-            hashes: Hashes of changes this replica holds.
+        """The changes for the given hashes.
 
         Raises:
             KeyError: If a hash is unknown.
         """
-        return self._log.get(hashes)
+        return self.log.get(hashes)
 
-    # --- minimal changes ---
+    @property
+    def clock(self) -> int:
+        """The latest clock this replica has seen: its next write is past
+        it, and so is every change it writes from now on."""
+        return self.log.clock
+
+    @property
+    def base(self) -> Keyframe[State] | None:
+        """The keyframe this replica starts from, or None for the initial
+        state it was made with."""
+        clock = self.log.base
+        return None if clock is None else Keyframe(clock, self.log.initial)
+
+    def retired(self) -> set[Hash]:
+        """The hashes this replica dropped on purpose (squashed or
+        covered) and still remembers. Sync never takes them again, nor any
+        change at or before the base."""
+        return self.log.retired()
+
+    # endregion
+
+    # region: minimal changes
 
     def required_changes(self, offered: Iterable[Change]) -> list[Change]:
-        """Finds the offered changes this replica needs.
-
-        These are the changes needed to reach the state this replica would
-        have with all of `offered`. See `required`.
-
-        Args:
-            offered: Changes from another replica. Ones already held are
-                ignored.
-
-        Returns:
-            The changes to take, in apply order.
-        """
-        return self._log.required(list(offered))
+        """The offered changes this replica needs to reach the state it
+        would have with all of them, in apply order (see `required`).
+        Ones already held are ignored."""
+        return self.log.required(list(offered))
 
     def minimal_changes(self) -> list[Change]:
-        """Finds an irredundant subset of this replica's changes.
+        """An irredundant subset of this replica's changes, in apply order,
+        that replays from the initial state to the current one."""
+        return self.log.required(self.log.changes(), held=[])
 
-        Returns:
-            Changes, in apply order, that replay from the initial state to
-            the current one.
-        """
-        return self._log.required(self._log.changes(), held=[])
+    # endregion
 
-    # --- making history smaller ---
+    # region: making history smaller
 
     def squash(
         self, through: int | None = None, method: SquashMethod = drop_redundant
@@ -291,31 +260,25 @@ class Versioned(Generic[State, Edit]):
         Returns:
             The hashes of the changes that replace the run.
         """
-        changes = self._log.changes_through(through)
+        changes = self.log.changes_through(through)
         run = Run(
-            self._initial,
+            self.log.initial,
             changes,
-            self._log.active_through(through),
+            self.log.active_through(through),
             self._step,
             self._order,
             self._encode,
-            lambda offered: self._log.required(offered, held=[]),
-            lambda: self._log.state_through(through),
+            lambda offered: self.log.required(offered, held=[]),
+            lambda: self.log.state_through(through),
         )
         replacements = method(run)
-        self._log.replace(changes, replacements)
-        return [c.digest() for c in replacements]
+        self.log.replace(changes, replacements)
+        return [c.hash() for c in replacements]
 
     def keyframe(self, through: int | None = None) -> Keyframe[State]:
-        """The state made by the changes up to a clock.
-
-        Args:
-            through: The keyframe's clock; this replica's latest if None.
-
-        Returns:
-            The keyframe, to `rebase` onto here or on another replica.
-        """
-        state = self._log.state_through(through)
+        """The state made by the changes up to a clock (this replica's
+        latest if None), to `rebase` onto here or on another replica."""
+        state = self.log.state_through(through)
         return Keyframe(self.clock if through is None else through, state)
 
     def rebase(self, keyframe: Keyframe[State]) -> None:
@@ -325,82 +288,48 @@ class Versioned(Generic[State, Edit]):
         The value doesn't change if the keyframe was made from the changes
         this replica holds (on any replica that held the same ones).
 
-        Args:
-            keyframe: The new start. It is copied.
-
         Raises:
             ValueError: If it is older than the current base.
         """
-        self._log.rebase(keyframe.clock, keyframe.state)
-        self._base = Keyframe(keyframe.clock, self._log.initial)
+        self.log.rebase(keyframe.clock, keyframe.state)
 
-    @property
-    def clock(self) -> int:
-        """The latest clock this replica has seen: its next write is past
-        it, and so is every change it writes from now on."""
-        return self._log.clock
+    # endregion
 
-    @property
-    def base(self) -> Keyframe[State] | None:
-        """The keyframe this replica starts from, or None for the initial
-        state it was made with. Shared: read it, don't change it."""
-        return self._base
+    # region: syncing
 
-    def retired(self) -> set[Hash]:
-        """Returns the hashes this replica dropped on purpose (squashed or
-        covered) and still remembers. Sync never takes them again, nor any
-        change at or before the base."""
-        return self._log.retired()
+    def _offered_by(self, other: Versioned[State, Edit]) -> list[Change]:
+        """What another replica holds that this one lacks, with the clock
+        moved past it: a later write here must come after everything this
+        replica has seen, kept or not."""
+        offered = self.log.lacking_from(other.log)
+        self.log.see_changes(offered)
+        return offered
 
-    # --- syncing ---
+    def pull(self, other: Versioned[State, Edit]) -> None:
+        """Takes every change this replica is missing from another."""
+        self.merge(self._offered_by(other))
 
-    def pull(self, other: Versioned[State, Edit], mode: SyncMode = "all") -> None:
-        """Merges the changes this replica is missing from another.
+    def pull_required(self, other: Versioned[State, Edit]) -> None:
+        """Takes only the missing changes that change the final state."""
+        self.merge(self.required_changes(self._offered_by(other)))
 
-        Args:
-            other: The replica to pull from.
-            mode: "all" takes every missing change. "required" takes only
-                those that change the final state.
+    def sync(self, other: Versioned[State, Edit]) -> None:
+        """Leaves this replica and another holding every change either
+        holds."""
+        self.pull(other)
+        other.pull(self)
 
-        Raises:
-            ValueError: If `mode` is unknown.
-        """
-        if mode not in SYNC_MODES:
-            raise ValueError(f"mode must be one of {SYNC_MODES}, got {mode!r}")
-        offered = self._log.lacking_from(other._log)
-        self._see(offered)
-        self.merge(offered if mode == "all" else self.required_changes(offered))
+    def sync_required(self, other: Versioned[State, Edit]) -> None:
+        """Leaves this replica and another in the same state, taking only
+        the changes each needs: their hashes may differ. Each pull leaves
+        the puller missing nothing it needs, so this stops after at most
+        one round each way."""
+        self.pull_required(other)
+        lacking = other.log.lacking_from(self.log)
+        if lacking and other.log.current() != self.log.current():
+            other.sync_required(self)
 
-    def needs_sync(self, other: Versioned[State, Edit], mode: SyncMode) -> bool:
-        """Checks whether pulling from another replica would change anything.
+    # endregion
 
-        Args:
-            other: The replica to compare with.
-            mode: The sync mode. For "required", the states must also
-                differ.
 
-        Returns:
-            True if `other` holds hashes this replica lacks and, for
-            "required", has a different state.
-        """
-        lacking = self._log.lacking_from(other._log)
-        return bool(lacking) and (mode == "all" or self._current() != other._current())
-
-    def sync(self, other: Versioned[State, Edit], mode: SyncMode = "all") -> None:
-        """Brings this replica and another up to date with each other.
-
-        This replica pulls from `other`, then `other` syncs back if it still
-        needs to. Each pull leaves the puller missing nothing it needs, so
-        this stops after at most one round each way.
-
-        Args:
-            other: The replica to sync with.
-            mode: "all" leaves both holding every hash. "required" leaves
-                both in the same state, possibly with different hashes.
-
-        Raises:
-            ValueError: If `mode` is unknown.
-        """
-        self.pull(other, mode)
-        if other.needs_sync(self, mode):
-            other.sync(self, mode)
+# endregion

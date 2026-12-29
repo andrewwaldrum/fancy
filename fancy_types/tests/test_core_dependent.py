@@ -15,7 +15,7 @@ from fancy_types.hashing import Hash, json_hash
 # region: the Python it replaced
 
 
-def digest_of(content, depends):
+def hash_of(content, depends):
     pins = sorted(pin for pin in depends.values() if pin is not None)
     return json_hash({"content": content, "depends": pins})
 
@@ -89,13 +89,13 @@ def ref_component_hash(
         return {n: current.get(n, pin) for n, pin in pinned if n not in inside}
 
     return json_hash(
-        sorted(digest_of(nodes[name].content, outside(name)) for name in members)
+        sorted(hash_of(nodes[name].content, outside(name)) for name in members)
     )
 
 
 def ref_plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, Spec]:
     """What every node should be. Its content stays; each pin on another
-    node is set to that node's planned digest (or, inside a cycle, the
+    node is set to that node's planned hash (or, inside a cycle, the
     cycle's component hash); each pin on an `external` name is set to that
     version, or dropped if it's None. Pins on names in neither are kept as
     they are. Nothing is written."""
@@ -111,7 +111,7 @@ def ref_plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, Spec
             }
             kept = {n: pin for n, pin in pins.items() if pin is not None}
             planned[name] = Spec(nodes[name].content, kept)
-        current.update({name: planned[name].digest for name in members})
+        current.update({name: planned[name].hash for name in members})
     return planned
 
 
@@ -149,12 +149,12 @@ class GraphParityTests(unittest.TestCase):
                     ref_component_hash(graph, members, external),
                 )
             for name, spec in graph.items():
-                self.assertEqual(spec.digest, digest_of(spec.content, spec.depends))
+                self.assertEqual(spec.hash, hash_of(spec.content, spec.depends))
 
-    def test_digest_of_skips_gone_pins(self):
+    def test_hash_of_skips_gone_pins(self):
         self.assertEqual(
-            dependent.digest_of("c", {"a": "1", "b": None}),
-            digest_of("c", {"a": "1"}),
+            dependent.hash_of("c", {"a": "1", "b": None}),
+            hash_of("c", {"a": "1"}),
         )
 
     def test_empty(self):

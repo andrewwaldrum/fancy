@@ -9,7 +9,8 @@ applied in one deterministic order, so replicas holding the same changes
 hold the same value, whatever order the changes arrived in.
 
 Modules, from the bottom up:
-    hashing     canonical JSON and the hashes taken of content.
+    hashing     the hashes of content (object_id) and of JSON values
+                (json_hash).
     change      Change: one edit, named by its hash; ordering and replay.
     versioned   Versioned: a replica's log of changes over any state.
     squash      Squash methods and Keyframe: making a history smaller.
@@ -21,7 +22,7 @@ Modules, from the bottom up:
     lists       as_list: one value or many, as a list.
     at_rest     a Versioned at rest: its changes in a store, a ref to its
                 head; save, load, settle, history.
-    store       Store and Refs: content by digest and the names pointing
+    store       Store and Refs: content by hash and the names pointing
                 at it; in a directory like git's, in memory, or composed.
     _core       the Rust core's binding, the reference under all of them:
                 recipes (docs/recipes.md), the logs (Log, ValueLog),
@@ -47,4 +48,4 @@ from fancy_types.domains import Domain, Domains
 from fancy_types.squash import Keyframe, combine_with, drop_redundant
 from fancy_types.store import Repository, repository
 from fancy_types.value import Value
-from fancy_types.versioned import Versioned
+from fancy_types.versioned import Memo, Versioned

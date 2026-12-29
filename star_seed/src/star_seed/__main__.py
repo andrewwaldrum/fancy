@@ -23,7 +23,7 @@ from pathlib import Path
 from .effects import bots_of
 from .session import (
     YOU,
-    certified_digest,
+    certified_hash,
     peer_names,
     player_names,
     start_session,
@@ -108,10 +108,10 @@ def report_line(session) -> str:
     if state["winner"]:
         colonies += f"  WINNER {state['winner']}"
     ledgers = [p.ledger for p in session.peers.values()]
-    point = min(certified_digest(session, n)[0] for n in session.peers)
+    point = min(certified_hash(session, n)[0] for n in session.peers)
     point = max([point, *(ledger.base_clock for ledger in ledgers)])
-    digests = {ledger.digest_at_clock(point) for ledger in ledgers}
-    agreed = f"agreed @{point}" if len(digests) == 1 else f"apart @{point}"
+    hashes = {ledger.hash_at_clock(point) for ledger in ledgers}
+    agreed = f"agreed @{point}" if len(hashes) == 1 else f"apart @{point}"
     bases = sorted({ledger.base_clock for ledger in ledgers})
     held = max(ledger.change_count() for ledger in ledgers)
     return (
@@ -149,7 +149,7 @@ def print_replay(world, ledger) -> None:
     )
     print(f"pieces marked: {len(state['cells'])}  bots: {len(state['bots'])}")
     print(f"gathered: {state['gathered']}")
-    print(f"final state: {ledger.digest()}")
+    print(f"final state: {ledger.hash()}")
 
 
 def build_parser() -> argparse.ArgumentParser:

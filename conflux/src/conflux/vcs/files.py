@@ -2,7 +2,7 @@
 
 A tree maps paths to file states. A text file is a sequence of lines, each
 with a stable id; deleted lines stay as tombstones so later edits can still
-anchor to them. Ids come from the change that inserted the line (its digest
+anchor to them. Ids come from the change that inserted the line (its hash
 plus a counter), so they are the same on every replica and need nothing in
 the payload.
 
@@ -53,7 +53,7 @@ Op = list  # [name, *args], JSON
 FileOps = list[Op]
 Edit = dict[str, Any]  # {"files": {path: FileOps}}
 
-ID_LENGTH = 20  # hex digits of the change digest in a line id
+ID_LENGTH = 20  # hex digits of the change hash in a line id
 
 
 class UnknownLine(LookupError):
@@ -144,7 +144,7 @@ def decode_edit(payload: bytes) -> Edit:
 
 
 def line_change(line_id: LineId) -> str:
-    """The digest prefix of the change that first wrote a line."""
+    """The hash prefix of the change that first wrote a line."""
     return line_id.split(".", 1)[0]
 
 
@@ -215,7 +215,7 @@ def apply_op(state: FileState, op: Op, new_ids: Iterator[LineId]) -> FileState:
 
 def apply_change(tree: Tree, change: Change) -> Tree:
     """Returns a tree after one change: the replay step for histories."""
-    prefix = short_of(change.digest(), ID_LENGTH)
+    prefix = short_of(change.hash(), ID_LENGTH)
     new_ids = (f"{prefix}.{n}" for n in count())
     files = decode_edit(change.payload)["files"]
     edited = {}

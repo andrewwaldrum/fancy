@@ -109,8 +109,8 @@ def reached(run: Run, names: Iterable[str]) -> set[str]:
     return closure(run.pedigree, names)
 
 
-def digests_of(run: Run, names: Iterable[str]) -> set[str]:
-    return {run.pedigree.nodes[n].digest for n in names}
+def hashes_of(run: Run, names: Iterable[str]) -> set[str]:
+    return {run.pedigree.nodes[n].hash for n in names}
 
 
 def pytest_sessionfinish(session) -> None:
@@ -122,10 +122,10 @@ def pytest_sessionfinish(session) -> None:
     stamp = st.stamp_now()
     note = f"pytest: {len(run.passed)} passed, {len(run.failed)} failed"
     on = st.add_event(
-        run.pp, digests_of(run, passing), st.Event(run.tag, True, note=note, **stamp)
+        run.pp, hashes_of(run, passing), st.Event(run.tag, True, note=note, **stamp)
     )
     off = st.add_event(
-        run.pp, digests_of(run, failing), st.Event(run.tag, False, note=note, **stamp)
+        run.pp, hashes_of(run, failing), st.Event(run.tag, False, note=note, **stamp)
     )
     commit_store(run.pp, f"pytest: {run.tag} on {on}, off {off}", **stamp)
     run.summary = [

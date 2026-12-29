@@ -8,7 +8,7 @@ Two values, each a conflux Value, so they're versioned and sync:
               ("numpy" = "1.26.4", "python" = "3.12.4").
     nodes     A Dependent for each definition: its content hash, and a pin
               on everything it depends on, at that thing's pedigree (for a
-              package, its release). Its digest is its pedigree.
+              package, its release). Its hash is its pedigree.
 
 `observe` takes a fresh scan, records the new versions, re-pins every
 dependent (so a change reaches everything that depends on it, however
@@ -134,7 +134,7 @@ def observe(pedigree: Pedigree, scans: Iterable[ModuleScan]) -> list[Moved]:
     versions = {name: pinned_version(d) for name, d in packages.items()}
     planned = plan(wanted(idx, definitions, held), versions)
 
-    gone = {held[n].digest: n for n in sorted(set(held) - set(planned))}
+    gone = {held[n].hash: n for n in sorted(set(held) - set(planned))}
     moved = []
     for name, spec in sorted(planned.items()):
         before = held.get(name)
@@ -143,21 +143,21 @@ def observe(pedigree: Pedigree, scans: Iterable[ModuleScan]) -> list[Moved]:
         node = pedigree.nodes.setdefault(name, Dependent(replica=pedigree.replica))
         pins = without_renames(node.become(spec))
         if before is None:
-            was = gone.pop(spec.digest, None)
-            moved.append(Moved(name, None, spec.digest, True, pins, was))
-        elif before.digest != spec.digest:
+            was = gone.pop(spec.hash, None)
+            moved.append(Moved(name, None, spec.hash, True, pins, was))
+        elif before.hash != spec.hash:
             content = before.content != spec.content
-            moved.append(Moved(name, before.digest, spec.digest, content, pins))
+            moved.append(Moved(name, before.hash, spec.hash, content, pins))
     kept = set(gone.values())
     for name in sorted(set(held) - set(planned)):
         del pedigree.nodes[name]
         if name in kept:
-            moved.append(Moved(name, held[name].digest, None, True, {}))
+            moved.append(Moved(name, held[name].hash, None, True, {}))
     return moved
 
 
 def pedigrees(pedigree: Pedigree) -> dict[Qualname, Hash]:
-    return {name: node.digest for name, node in sorted(pedigree.nodes.items())}
+    return {name: node.hash for name, node in sorted(pedigree.nodes.items())}
 
 
 def closure(pedigree: Pedigree, names: Iterable[Qualname]) -> set[Qualname]:

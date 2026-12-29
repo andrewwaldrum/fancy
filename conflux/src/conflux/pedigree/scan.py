@@ -2,7 +2,7 @@
 the dotted names it uses.
 
 Every module, class, function, method, and module-level value is a
-definition, named by its dotted path ("fancy_types.change.Change.digest").
+definition, named by its dotted path ("fancy_types.change.Change.hash").
 A container (module, class, function) holds its members: its content is
 its own code with each member replaced by a marker, and it uses each
 member, so a change to a method moves its class's pedigree too.
@@ -27,12 +27,12 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
-from fancy_types.hashing import Hash, content_hash
+from fancy_types.hashing import Hash, object_id
 
 from .python_files import PythonFiles, read_python_files
 
 Qualname = str
-"""A definition's dotted name: "fancy_types.change.Change.digest"."""
+"""A definition's dotted name: "fancy_types.change.Change.hash"."""
 
 Kind = str
 """module, class, function, method, or value."""
@@ -341,7 +341,7 @@ def define(
     yield Definition(
         name,
         kind,
-        content_hash(own_code(node, members)),
+        object_id("blob", own_code(node, members)),
         frozenset(refs),
         tuple(qualnames.values()),
         source.path,
@@ -368,7 +368,7 @@ def define_member(
         yield Definition(
             name,
             kind,
-            content_hash(code),
+            object_id("blob", code),
             frozenset(refs),
             (),
             source.path,
@@ -385,7 +385,7 @@ def define_member(
     yield Definition(
         name,
         kind,
-        content_hash("\n".join(h.content for h in heads)),
+        object_id("blob", "\n".join(h.content for h in heads)),
         frozenset().union(*(h.refs for h in heads)),
         tuple(dict.fromkeys(m for h in heads for m in h.members)),
         source.path,

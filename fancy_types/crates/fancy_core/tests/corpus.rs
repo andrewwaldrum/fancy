@@ -17,7 +17,7 @@ fn corpus_cases_make_what_they_say() {
 
 #[test]
 fn fill_refuses_to_change_what_a_case_says() {
-    let case = r#"{"name":"x","kind":"value","json":"1","canonical":"1.0","digest":"fj1:00"}"#;
+    let case = r#"{"name":"x","kind":"value","json":"1","canonical":"1.0","hash":"fj1:00"}"#;
     let case = corpus::cases_of(case).unwrap().remove(0);
     assert!(corpus::fill_case(case).is_err());
 }

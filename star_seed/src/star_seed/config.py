@@ -12,7 +12,7 @@ imported first. It changes those objects in place.
 
 Some sections are shared: they change the game itself, the world made
 from a seed and the rules every peer replays (`SHARED`). Every peer must
-use the same, so their digest (`shared_digest`) is part of each peer's
+use the same, so their hash (`shared_hash`) is part of each peer's
 recipe, and a game under other shared numbers keeps its own store. The
 others are each peer's own: its bots' brains, its controls, its
 timings.
@@ -525,8 +525,8 @@ def section_data(section: Any) -> Any:
     return section
 
 
-def shared_digest(config: GameConfig | None = None) -> str:
-    """The digest of the shared sections (of the config in use, unless
+def shared_hash(config: GameConfig | None = None) -> str:
+    """The hash of the shared sections (of the config in use, unless
     given): part of each peer's recipe."""
     config = config or IN_USE
     data = {name: section_data(getattr(config, name)) for name in SHARED}

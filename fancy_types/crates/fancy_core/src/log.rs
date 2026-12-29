@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use crate::change::Change;
-use crate::recipe::{Digest, DigestMap, DigestSet};
+use crate::recipe::{ByHash, Hash, Hashes};
 
 /// The fewest applied changes between two checkpoints.
 pub const CHECKPOINT_EVERY: usize = 64;
@@ -35,14 +35,14 @@ pub const CHECKPOINT_EVERY: usize = 64;
 pub trait Rules {
     /// Cloning shares; `snapshot` copies.
     type State: Clone;
-    /// Where a change sorts. Ties are broken by digest.
+    /// Where a change sorts. Ties are broken by hash.
     type Key: Ord + Clone;
     type Error;
 
     fn key(&self, change: &Change) -> Result<Self::Key, Self::Error>;
     /// The change an undo cancels; None for an ordinary change. Undos never
     /// step the state.
-    fn undoes(&self, change: &Change) -> Result<Option<Digest>, Self::Error>;
+    fn undoes(&self, change: &Change) -> Result<Option<Hash>, Self::Error>;
     /// The state after one change. It may change `state`, which the log
     /// owns and won't use again.
     fn step(&self, state: Self::State, change: &Change) -> Result<Self::State, Self::Error>;
@@ -73,18 +73,18 @@ impl<E> From<E> for LogError<E> {
 struct Entry<K> {
     change: Change,
     key: K,
-    undoes: Option<Digest>,
+    undoes: Option<Hash>,
 }
 
 /// The cached state. Invariant: `current`, when present, is the state
 /// after exactly `applied`; each checkpoint `(n, state)` is the state after
 /// `applied[..n]`.
 struct Cache<S> {
-    applied: Vec<Digest>,
+    applied: Vec<Hash>,
     checkpoints: Vec<(usize, S)>,
     current: Option<S>,
     /// Changes sorting after `applied`, to apply on the next read.
-    pending: Vec<Digest>,
+    pending: Vec<Hash>,
     /// The changes held differ from `applied` + `pending` in some other way.
     stale: bool,
     /// Time spent stepping since the last checkpoint.
@@ -120,9 +120,9 @@ pub struct Log<R: Rules> {
     initial: R::State,
     base: Option<u64>,
     clock: u64,
-    entries: DigestMap<Entry<R::Key>>,
-    order: BTreeSet<(R::Key, Digest)>,
-    retired: DigestMap<u64>,
+    entries: ByHash<Entry<R::Key>>,
+    order: BTreeSet<(R::Key, Hash)>,
+    retired: ByHash<u64>,
     undos: usize,
     cache: Cache<R::State>,
 }
@@ -136,9 +136,9 @@ impl<R: Rules> Log<R> {
             initial,
             base: None,
             clock: 0,
-            entries: DigestMap::default(),
+            entries: ByHash::default(),
             order: BTreeSet::new(),
-            retired: DigestMap::default(),
+            retired: ByHash::default(),
             undos: 0,
             cache: Cache::empty(),
         }
@@ -172,14 +172,14 @@ impl<R: Rules> Log<R> {
     }
 
     fn store(&mut self, change: Change) -> Outcome<(), R> {
-        let digest = change.digest();
+        let hash = change.hash();
         self.see(change.clock());
-        if self.entries.contains_key(&digest) {
+        if self.entries.contains_key(&hash) {
             return Ok(());
         }
         let before_base = self.base.is_some_and(|base| change.clock() <= base);
-        if before_base || self.retired.contains_key(&digest) {
-            self.retired.entry(digest).or_insert(change.clock());
+        if before_base || self.retired.contains_key(&hash) {
+            self.retired.entry(hash).or_insert(change.clock());
             return Ok(());
         }
         let key = self.rules.key(&change)?;
@@ -190,17 +190,17 @@ impl<R: Rules> Log<R> {
         let sorts_last = self
             .order
             .last()
-            .is_none_or(|(last, last_digest)| (&key, &digest) > (last, last_digest));
+            .is_none_or(|(last, last_hash)| (&key, &hash) > (last, last_hash));
         let simple = sorts_last && undoes.is_none() && change.covers().is_empty();
         if simple && !self.cache.stale {
-            self.cache.pending.push(digest);
+            self.cache.pending.push(hash);
         } else {
             self.cache.stale = true;
         }
         self.undos += usize::from(undoes.is_some());
-        self.order.insert((key.clone(), digest));
+        self.order.insert((key.clone(), hash));
         self.entries.insert(
-            digest,
+            hash,
             Entry {
                 change,
                 key,
@@ -212,10 +212,10 @@ impl<R: Rules> Log<R> {
 
     /// Drops a change on purpose, and never takes it again. `clock` is at
     /// or after the change's own.
-    pub fn retire(&mut self, digest: Digest, clock: u64) {
-        self.retired.insert(digest, clock);
-        if let Some(entry) = self.entries.remove(&digest) {
-            self.order.remove(&(entry.key, digest));
+    pub fn retire(&mut self, hash: Hash, clock: u64) {
+        self.retired.insert(hash, clock);
+        if let Some(entry) = self.entries.remove(&hash) {
+            self.order.remove(&(entry.key, hash));
             self.undos -= usize::from(entry.undoes.is_some());
             self.cache.stale = true;
         }
@@ -225,11 +225,11 @@ impl<R: Rules> Log<R> {
     /// squash): retires each change of `run` that isn't a replacement, at
     /// its own clock, then merges the replacements.
     pub fn replace(&mut self, run: &[Change], replacements: Vec<Change>) -> Outcome<(), R> {
-        let kept: DigestSet = replacements.iter().map(Change::digest).collect();
+        let kept: Hashes = replacements.iter().map(Change::hash).collect();
         for change in run {
-            let digest = change.digest();
-            if !kept.contains(&digest) {
-                self.retire(digest, change.clock());
+            let hash = change.hash();
+            if !kept.contains(&hash) {
+                self.retire(hash, change.clock());
             }
         }
         self.merge(replacements)
@@ -245,16 +245,16 @@ impl<R: Rules> Log<R> {
             });
         }
         let initial = self.rules.snapshot(state)?;
-        let gone: Vec<Digest> = self
+        let gone: Vec<Hash> = self
             .entries
             .values()
             .filter(|e| e.change.clock() <= clock)
-            .map(|e| e.change.digest())
+            .map(|e| e.change.hash())
             .collect();
-        for digest in gone {
-            self.retire(digest, clock);
+        for hash in gone {
+            self.retire(hash, clock);
         }
-        // The base rules these out by clock now: no need to keep their digests.
+        // The base rules these out by clock now: no need to keep their hashes.
         self.retired.retain(|_, retired_at| *retired_at > clock);
         self.initial = initial;
         self.base = Some(clock);
@@ -288,36 +288,36 @@ impl<R: Rules> Log<R> {
         self.entries.is_empty()
     }
 
-    pub fn get(&self, digest: &Digest) -> Option<&Change> {
-        self.entries.get(digest).map(|entry| &entry.change)
+    pub fn get(&self, hash: &Hash) -> Option<&Change> {
+        self.entries.get(hash).map(|entry| &entry.change)
     }
 
-    pub fn holds(&self, digest: &Digest) -> bool {
-        self.entries.contains_key(digest)
+    pub fn holds(&self, hash: &Hash) -> bool {
+        self.entries.contains_key(hash)
     }
 
-    pub fn is_retired(&self, digest: &Digest) -> bool {
-        self.retired.contains_key(digest)
+    pub fn is_retired(&self, hash: &Hash) -> bool {
+        self.retired.contains_key(hash)
     }
 
-    pub fn digests(&self) -> impl Iterator<Item = &Digest> {
+    pub fn hashes(&self) -> impl Iterator<Item = &Hash> {
         self.entries.keys()
     }
 
-    pub fn retired(&self) -> impl Iterator<Item = &Digest> {
+    pub fn retired(&self) -> impl Iterator<Item = &Hash> {
         self.retired.keys()
     }
 
-    /// The retired digests, each with the clock it was retired at.
-    pub fn retired_at(&self) -> impl Iterator<Item = (&Digest, u64)> {
-        self.retired.iter().map(|(digest, clock)| (digest, *clock))
+    /// The retired hashes, each with the clock it was retired at.
+    pub fn retired_at(&self) -> impl Iterator<Item = (&Hash, u64)> {
+        self.retired.iter().map(|(hash, clock)| (hash, *clock))
     }
 
     /// Every change held, in apply order.
     pub fn changes(&self) -> impl Iterator<Item = &Change> {
         self.order
             .iter()
-            .map(|(_, digest)| &self.entries[digest].change)
+            .map(|(_, hash)| &self.entries[hash].change)
     }
 
     /// The changes up to a clock, in apply order (all of them if None).
@@ -328,30 +328,30 @@ impl<R: Rules> Log<R> {
             .collect()
     }
 
-    /// The digests undos cancel, undos among them. An undo cancels an
+    /// The hashes undos cancel, undos among them. An undo cancels an
     /// earlier change unless a later undo cancels it, so undoing an undo
     /// redoes the change.
-    pub fn undone(&self) -> DigestSet {
+    pub fn undone(&self) -> Hashes {
         self.cancelled_among(
             self.order
                 .iter()
-                .map(|(_, digest)| *digest)
+                .map(|(_, hash)| *hash)
                 .collect::<Vec<_>>()
                 .as_slice(),
         )
     }
 
-    fn cancelled_among(&self, ordered: &[Digest]) -> DigestSet {
-        let mut found = DigestSet::default();
+    fn cancelled_among(&self, ordered: &[Hash]) -> Hashes {
+        let mut found = Hashes::default();
         if self.undos == 0 {
             return found;
         }
-        let mut seen = DigestSet::default();
-        for digest in ordered.iter().rev() {
-            seen.insert(*digest);
-            let target = self.entries[digest].undoes;
+        let mut seen = Hashes::default();
+        for hash in ordered.iter().rev() {
+            seen.insert(*hash);
+            let target = self.entries[hash].undoes;
             if let Some(target) = target
-                && !found.contains(digest)
+                && !found.contains(hash)
                 && !seen.contains(&target)
             {
                 found.insert(target);
@@ -362,7 +362,7 @@ impl<R: Rules> Log<R> {
 
     /// Of some changes in apply order, the ones that step the state: no
     /// undos, and nothing an undo cancels.
-    fn active_among(&self, ordered: Vec<Digest>) -> Vec<Digest> {
+    fn active_among(&self, ordered: Vec<Hash>) -> Vec<Hash> {
         if self.undos == 0 {
             return ordered;
         }
@@ -375,7 +375,7 @@ impl<R: Rules> Log<R> {
 
     /// The changes that step the state, in apply order.
     pub fn active(&self) -> Vec<Change> {
-        let ordered = self.order.iter().map(|(_, digest)| *digest).collect();
+        let ordered = self.order.iter().map(|(_, hash)| *hash).collect();
         self.active_among(ordered)
             .iter()
             .map(|d| self.entries[d].change.clone())
@@ -389,7 +389,7 @@ impl<R: Rules> Log<R> {
         let ordered = self
             .order
             .iter()
-            .map(|(_, digest)| *digest)
+            .map(|(_, hash)| *hash)
             .filter(|d| through.is_none_or(|t| self.entries[d].change.clock() <= t))
             .collect();
         self.active_among(ordered)
@@ -435,22 +435,22 @@ impl<R: Rules> Log<R> {
         }
         let (start, state) = self.start_at(shared);
         let mut state = self.rules.snapshot(&state)?;
-        for digest in &wanted[start..] {
-            state = self.rules.step(state, &self.entries[digest].change)?;
+        for hash in &wanted[start..] {
+            state = self.rules.step(state, &self.entries[hash].change)?;
         }
         Ok(state)
     }
 
     fn apply_pending(&mut self) -> Outcome<(), R> {
         let pending = std::mem::take(&mut self.cache.pending);
-        for digest in pending {
-            self.step_applied(digest)?;
+        for hash in pending {
+            self.step_applied(hash)?;
         }
         Ok(())
     }
 
     fn rebuild(&mut self) -> Outcome<(), R> {
-        let ordered = self.order.iter().map(|(_, digest)| *digest).collect();
+        let ordered = self.order.iter().map(|(_, hash)| *hash).collect();
         let wanted = self.active_among(ordered);
         let shared = common_prefix(&self.cache.applied, &wanted);
         self.cache.checkpoints.retain(|(n, _)| *n <= shared);
@@ -461,8 +461,8 @@ impl<R: Rules> Log<R> {
         self.cache.current = Some(state);
         self.cache.borrowed = true;
         self.cache.stepped = Duration::ZERO;
-        for digest in &wanted[start..] {
-            self.step_applied(*digest)?;
+        for hash in &wanted[start..] {
+            self.step_applied(*hash)?;
         }
         self.cache.stale = false;
         Ok(())
@@ -479,7 +479,7 @@ impl<R: Rules> Log<R> {
 
     /// Steps the current state by one change, and checkpoints when due.
     /// On failure the cache is stale (the current state is gone).
-    fn step_applied(&mut self, digest: Digest) -> Outcome<(), R> {
+    fn step_applied(&mut self, hash: Hash) -> Outcome<(), R> {
         let mut state = self.cache.current.take().expect("current while stepping");
         if self.cache.borrowed {
             state = match self.rules.snapshot(&state) {
@@ -492,7 +492,7 @@ impl<R: Rules> Log<R> {
             self.cache.borrowed = false;
         }
         let started = Instant::now();
-        let stepped = self.rules.step(state, &self.entries[&digest].change);
+        let stepped = self.rules.step(state, &self.entries[&hash].change);
         self.cache.stepped += started.elapsed();
         let state = match stepped {
             Ok(state) => state,
@@ -501,7 +501,7 @@ impl<R: Rules> Log<R> {
                 return Err(error.into());
             }
         };
-        self.cache.applied.push(digest);
+        self.cache.applied.push(hash);
         let due = self.cache.since_checkpoint() >= CHECKPOINT_EVERY
             && self.cache.stepped >= self.cache.copy_cost;
         if due {
@@ -526,7 +526,7 @@ impl<R: Rules> Log<R> {
     // endregion
 }
 
-fn common_prefix(a: &[Digest], b: &[Digest]) -> usize {
+fn common_prefix(a: &[Hash], b: &[Hash]) -> usize {
     a.iter().zip(b).take_while(|(x, y)| x == y).count()
 }
 
@@ -537,7 +537,7 @@ mod tests {
     use crate::recipe::{self, BLOB};
     use std::cell::Cell;
 
-    /// A counter: payloads are numbers to add, or "undo <digest>".
+    /// A counter: payloads are numbers to add, or "undo <hash>".
     #[derive(Default)]
     struct Counter {
         steps: Cell<usize>,
@@ -553,11 +553,9 @@ mod tests {
             Ok(ClockOrder::of(change))
         }
 
-        fn undoes(&self, change: &Change) -> Result<Option<Digest>, String> {
+        fn undoes(&self, change: &Change) -> Result<Option<Hash>, String> {
             let text = std::str::from_utf8(change.payload()).map_err(|e| e.to_string())?;
-            Ok(text
-                .strip_prefix("undo ")
-                .map(|d| d.parse().expect("digest")))
+            Ok(text.strip_prefix("undo ").map(|d| d.parse().expect("hash")))
         }
 
         fn step(&self, state: i64, change: &Change) -> Result<i64, String> {
@@ -590,7 +588,7 @@ mod tests {
         let mut log = counter();
         let a = log.write("r", b"1").unwrap();
         let b = log.write("r", b"2").unwrap();
-        log.write("r", format!("undo {}", b.digest()).as_bytes())
+        log.write("r", format!("undo {}", b.hash()).as_bytes())
             .unwrap();
         log.write("r", b"4").unwrap();
         let through = log.active_through(Some(3));
@@ -605,20 +603,17 @@ mod tests {
         let run: Vec<Change> = (0..10).map(|_| log.write("r", b"1").unwrap()).collect();
         let later = log.write("r", b"5").unwrap();
         // It covers the run but run[3], which is kept beside it.
-        let others = run
-            .iter()
-            .map(Change::digest)
-            .filter(|d| *d != run[3].digest());
+        let others = run.iter().map(Change::hash).filter(|d| *d != run[3].hash());
         let combined = Change::new(10, "squash", b"9", others.collect());
         log.replace(&run, vec![combined.clone(), run[3].clone()])
             .unwrap();
         assert_eq!(value(&mut log), 15);
         assert_eq!(log.len(), 3);
-        assert!(log.holds(&run[3].digest()) && log.holds(&later.digest()));
+        assert!(log.holds(&run[3].hash()) && log.holds(&later.hash()));
         assert!(
             run.iter()
                 .enumerate()
-                .all(|(i, c)| i == 3 || log.is_retired(&c.digest()))
+                .all(|(i, c)| i == 3 || log.is_retired(&c.hash()))
         );
         log.merge(run.clone()).unwrap();
         assert_eq!(log.len(), 3, "retired changes never come back");
@@ -672,8 +667,8 @@ mod tests {
             value(&mut backward);
         }
         assert_eq!(value(&mut forward), value(&mut backward));
-        let a: Vec<Digest> = forward.changes().map(Change::digest).collect();
-        let b: Vec<Digest> = backward.changes().map(Change::digest).collect();
+        let a: Vec<Hash> = forward.changes().map(Change::hash).collect();
+        let b: Vec<Hash> = backward.changes().map(Change::hash).collect();
         assert_eq!(a, b);
     }
 
@@ -684,14 +679,14 @@ mod tests {
         log.write("a", b"1").unwrap();
         assert_eq!(value(&mut log), 6);
         let undo = log
-            .write("a", format!("undo {}", five.digest()).as_bytes())
+            .write("a", format!("undo {}", five.hash()).as_bytes())
             .unwrap();
         assert_eq!(value(&mut log), 1);
-        assert_eq!(log.undone(), DigestSet::from_iter([five.digest()]));
-        log.write("a", format!("undo {}", undo.digest()).as_bytes())
+        assert_eq!(log.undone(), Hashes::from_iter([five.hash()]));
+        log.write("a", format!("undo {}", undo.hash()).as_bytes())
             .unwrap();
         assert_eq!(value(&mut log), 6);
-        assert_eq!(log.undone(), DigestSet::from_iter([undo.digest()]));
+        assert_eq!(log.undone(), Hashes::from_iter([undo.hash()]));
     }
 
     #[test]
@@ -699,12 +694,7 @@ mod tests {
         let mut log = counter();
         let later = Change::new(9, "a", b"5", vec![]);
         log.merge([
-            Change::new(
-                1,
-                "a",
-                format!("undo {}", later.digest()).as_bytes(),
-                vec![],
-            ),
+            Change::new(1, "a", format!("undo {}", later.hash()).as_bytes(), vec![]),
             later,
         ])
         .unwrap();
@@ -717,10 +707,10 @@ mod tests {
         let one = log.write("a", b"1").unwrap();
         log.merge([one.clone(), one.clone()]).unwrap();
         assert_eq!(log.len(), 1);
-        log.retire(one.digest(), one.clock());
+        log.retire(one.hash(), one.clock());
         log.merge([one.clone()]).unwrap();
         assert_eq!((log.len(), value(&mut log)), (0, 0));
-        assert!(log.is_retired(&one.digest()));
+        assert!(log.is_retired(&one.hash()));
     }
 
     #[test]
@@ -728,7 +718,7 @@ mod tests {
         let mut log = counter();
         let a = log.write("a", b"1").unwrap();
         let b = log.write("a", b"2").unwrap();
-        log.merge([Change::new(2, "squash", b"3", vec![a.digest(), b.digest()])])
+        log.merge([Change::new(2, "squash", b"3", vec![a.hash(), b.hash()])])
             .unwrap();
         assert_eq!((log.len(), value(&mut log)), (1, 3));
         log.merge([a]).unwrap();
@@ -745,7 +735,7 @@ mod tests {
             fn key(&self, change: &Change) -> Result<ClockOrder, String> {
                 Ok(ClockOrder::of(change))
             }
-            fn undoes(&self, _: &Change) -> Result<Option<Digest>, String> {
+            fn undoes(&self, _: &Change) -> Result<Option<Hash>, String> {
                 Ok(None)
             }
             fn step(&self, state: i64, _: &Change) -> Result<i64, String> {
@@ -815,12 +805,12 @@ mod tests {
         let bad = log.write("a", b"13").unwrap();
         assert!(log.value().is_err());
         assert!(log.value().is_err());
-        log.retire(bad.digest(), bad.clock());
+        log.retire(bad.hash(), bad.clock());
         assert_eq!(value(&mut log), 100);
     }
 
     #[test]
-    fn digests_of_other_kinds_are_not_changes() {
+    fn hashes_of_other_kinds_are_not_changes() {
         let mut log = counter();
         assert!(log.get(&recipe::hash_bytes(BLOB, b"")).is_none());
         log.see(41);

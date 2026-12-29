@@ -20,7 +20,7 @@ growing once one run passes 3 s.
 | read value (replay) | 0.4 ms | 4.6 ms | 45.3 ms | 503.1 ms |
 | merge into a new replica | 0.2 ms | 2.1 ms | 21.7 ms | 227.9 ms |
 | sync two replicas (n/2 each) | 0.3 ms | 2.5 ms | 23.7 ms | 286.0 ms |
-| digest every change | 0.2 ms | 1.9 ms | 18.7 ms | 189.6 ms |
+| hash every change | 0.2 ms | 1.9 ms | 18.7 ms | 189.6 ms |
 | squash, drop_redundant | 5.3 ms | 493.8 ms | 54,161.7 ms | — |
 | squash, combine_with | 1.2 ms | 11.1 ms | 117.1 ms | 1,287.4 ms |
 | keyframe + rebase | 0.7 ms | 7.0 ms | 66.6 ms | 744.1 ms |
@@ -51,7 +51,7 @@ The same state shape, with no Python in the way.
   - A compiled core that kept these algorithms would still be slow. The
     fixes are a cached current state (a write applies one edit to it), and
     persistent values so caching and rollback cost nothing.
-- **Change digests are recomputed on every pass** (merge, squash, retire):
+- **Change hashes are recomputed on every pass** (merge, squash, retire):
   1.9 µs each in Python, against 0.2 µs in Rust. The core computes each
   once, when the change is made.
 - **Hashing a state through the binding is mostly crossing.** For 100k
@@ -78,7 +78,7 @@ faster than the baseline.
 | read value (replay) | 0.3 ms (15×) | 3.1 ms (15×) | 50.9 ms (10×) |
 | merge into a new replica | 0.4 ms (6×) | 2.6 ms (8×) | 31.3 ms (7×) |
 | sync two replicas (n/2 each) | 2.1 ms (was 2.5) | 28.0 ms (was 23.7) | 267.3 ms (was 286.0) |
-| digest every change | 0.6 ms (3×) | 6.5 ms (3×) | 65.8 ms (3×) |
+| hash every change | 0.6 ms (3×) | 6.5 ms (3×) | 65.8 ms (3×) |
 | squash, drop_redundant | 581.2 ms (was 493.8) | 60,496.8 ms (was 54,161.7) | — |
 | squash, combine_with | 5.6 ms (2×) | 56.8 ms (2×) | 633.9 ms (2×) |
 | keyframe + rebase | 0.6 ms (12×) | 7.0 ms (9×) | 112.7 ms (7×) |
@@ -92,7 +92,7 @@ faster than the baseline.
 - `drop_redundant` is still quadratic, and about 10% slower: one replay
   per change, through Python's `required`. It is squash's work in phase 2.
 - Syncing is about where it was: the time is in making `Change` objects
-  and digest strings for Python, and in Python's set operations. Phase 2
+  and hash strings for Python, and in Python's set operations. Phase 2
   keeps sync on the Rust side.
 - star_seed: 3.4 ms a tick, as before (its ledger keeps its own state);
   fancy_types' Python is 0.1% of a tick, from 4%.
@@ -115,7 +115,7 @@ the phase 1 commit (`bench/phase1_python_extra.json`).
 | merge into a new replica | 0.3 ms (8×; phase 1: 0.4) | 2.0 ms (11×; phase 1: 2.6) | 22.7 ms (10×; phase 1: 31.3) |
 | sync two replicas (n/2 each) | 1.8 ms (was 2.5; phase 1: 2.1) | 27.2 ms (was 23.7; phase 1: 28.0) | 269.1 ms (was 286.0; phase 1: 267.3) |
 | Versioned.sync (n/2 each) | 0.2 ms (phase 1: 15×) | 3.3 ms (phase 1: 13×) | 75.6 ms (phase 1: 7×) |
-| digest every change | 0.7 ms (3×; phase 1: 0.6) | 6.7 ms (3×; phase 1: 6.5) | 66.2 ms (3×; phase 1: 65.8) |
+| hash every change | 0.7 ms (3×; phase 1: 0.6) | 6.7 ms (3×; phase 1: 6.5) | 66.2 ms (3×; phase 1: 65.8) |
 | squash, drop_redundant | 209.8 ms (2×; phase 1: 3×) | 21,348.1 ms (3×; phase 1: 3×) | — |
 | squash, combine_with | 5.9 ms (was 11.1; phase 1: 5.6) | 56.6 ms (2×; phase 1: 56.8) | 600.3 ms (2×; phase 1: 633.9) |
 | keyframe + rebase | 0.5 ms (15×; phase 1: 0.6) | 5.6 ms (12×; phase 1: 7.0) | 103.1 ms (7×; phase 1: 112.7) |
@@ -141,14 +141,14 @@ the phase 1 commit (`bench/phase1_python_extra.json`).
   state that is overwritten converges early: 2,000 writes over 20 keys
   squash in about 0.2 s.
 - **`Versioned.sync` compares the two logs natively** (`lacking_from`), so
-  no digest strings are made: 75.6 ms at 100,000 changes, 7× faster than
+  no hash strings are made: 75.6 ms at 100,000 changes, 7× faster than
   phase 1 and 3.8× faster than the baseline's hash-exchange sync. The
-  "sync two replicas" row exchanges digest strings, as over a network,
+  "sync two replicas" row exchanges hash strings, as over a network,
   and is where it was: the time is in making 100,000 Python strings and
   sets.
-- Digests now hash by eight of their own bytes (`DigestHasher`), not
+- Hashes now hash by eight of their own bytes (`HashHasher`), not
   SipHash; that halved the cost of comparing logs.
-- star_seed: 3.4 ms a tick, unchanged, with the same final digest.
+- star_seed: 3.4 ms a tick, unchanged, with the same final hash.
 
 ### Squash, moved on
 

@@ -5,7 +5,7 @@ import random
 import unittest
 
 from fancy_types import Value
-from fancy_types.value import apply_edit, apply_edit_in_place
+from fancy_types.value import apply_edit
 from helpers import pull, replicas, sync, sync_all
 
 
@@ -39,9 +39,9 @@ class ApplyEditTests(unittest.TestCase):
             apply_edit({}, ["explode"])
 
 
-class InPlaceEditTests(unittest.TestCase):
-    """apply_edit_in_place makes what apply_edit makes, and fails where it
-    does, on random edits to random nested states."""
+class RandomEditTests(unittest.TestCase):
+    """apply_edit never changes what it's given, and a Value written the
+    same edits holds what apply_edit makes: the core's rules, one copy."""
 
     def random_path(self, rng, state):
         path, here = [], state
@@ -70,26 +70,28 @@ class InPlaceEditTests(unittest.TestCase):
             return ["set_item", path[0], rng.randint(0, 9)]
         return ["append", rng.randint(0, 9)]
 
-    def test_random_edits_match(self):
+    def test_random_edits_match_a_value(self):
         import copy
 
         rng = random.Random(7)
-        for _ in range(300):
-            pure = {"a": {"b": [1, {"c": 2}]}, "x": [0, 1, 2], "s": "text"}
-            mutable = copy.deepcopy(pure)
+        refused = 0
+        for _ in range(200):
+            state = {"a": {"b": [1, {"c": 2}]}, "x": [0, 1, 2], "s": "text"}
+            value = Value(state, replica="a")
             for _ in range(20):
-                edit = self.random_edit(rng, pure)
+                edit = self.random_edit(rng, state)
+                before = copy.deepcopy(state)
                 try:
-                    expected = apply_edit(pure, edit)
-                except Exception:
-                    # Both refuse it; the error's type may differ (setting a
-                    # path in a str: AttributeError there, TypeError here).
-                    with self.assertRaises(Exception, msg=edit):
-                        apply_edit_in_place(copy.deepcopy(mutable), edit)
+                    after = apply_edit(state, edit)
+                except (ValueError, TypeError, KeyError, IndexError):
+                    refused += 1
                     continue
-                mutable = apply_edit_in_place(mutable, edit)
-                self.assertEqual(mutable, expected, edit)
-                pure = expected
+                finally:
+                    self.assertEqual(state, before, edit)
+                value.write(edit, replica="a")
+                state = after
+            self.assertEqual(value.value, state)
+        self.assertGreater(refused, 0, "some random edits don't fit")
 
 
 class ReadTests(unittest.TestCase):

@@ -27,7 +27,7 @@ fancy_types Versioned log of effects.
     bots       what a colony's bots do: jobs (build, wire, carry power,
                fit), gathering, charging
     peer       one headless game instance: a replica, its bots, inputs
-    net        cursor sync between replicas, certified digests, and the
+    net        cursor sync between replicas, certified hashes, and the
                keyframes every peer agrees to forget history at
     session    the peers in one process (headless runs, tests)
     process    one peer as a process: its loops and its HTTP server

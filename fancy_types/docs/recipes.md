@@ -5,16 +5,16 @@ What every fancy_types hash is taken of. The Rust core
 pins it case by case. A recipe never changes once released: to hash
 differently, add a recipe.
 
-## Digests
+## Hashes
 
 ```
-digest = BLAKE3( recipe ‖ 0x00 ‖ kind ‖ 0x00 ‖ body )
+hash = BLAKE3( recipe ‖ 0x00 ‖ kind ‖ 0x00 ‖ body )
 written  <recipe>:<64 lower-case hex digits>
 ```
 
 - `recipe` is the recipe's name in ASCII (`fj1`, `fb1`).
 - `kind` is any non-empty UTF-8 text without NUL. It says what the body is,
-  so equal bytes of two kinds have two digests.
+  so equal bytes of two kinds have two hashes.
 - The written form is the only accepted form: no upper case, no other
   length, no unknown recipe.
 
@@ -83,7 +83,7 @@ The body is the bytes as given.
 
 | kind | recipe | body | used by |
 |------|--------|------|---------|
-| `value` | `fj1` | any value (`json_hash`); a dependent's digest is the value `{"content": content, "depends": its pinned versions, sorted}`, a cycle's component hash the value of its members' digests, sorted | dependents, star_seed states and recipes |
+| `value` | `fj1` | any value (`json_hash`); a dependent's hash is the value `{"content": content, "depends": its pinned versions, sorted}`, a cycle's component hash the value of its members' hashes, sorted | dependents, star_seed states and recipes |
 | `configuration` | `fb1` | the canonical JSON of a configuration as `{domain: value}`, a conflict as its list of candidates (`configuration_id`) | domains |
 | `blob` | `fb1` | file content (`content_hash`, conflux blobs) | conflux, pedigree |
 | `change` | `fb1` | see below | every log |
@@ -92,7 +92,7 @@ The body is the bytes as given.
 | `state` | `fb1` | a conflux journal state, as canonical JSON | conflux |
 | `log-state` | `fj1` | the state a log starts from (its initial state or keyframe), as the JSON its codec makes | logs at rest (`at_rest.py`) |
 | `head` | `fj1` | a log at rest: `{"base", "changes", "clock", "previous", "retired", "state"}` (see `fancy_core/src/rest.rs`) | logs at rest |
-| `undo-target` | `fb1` | the text of an undo target that isn't a digest | the log (cancels nothing) |
+| `undo-target` | `fb1` | the text of an undo target that isn't a hash | the log (cancels nothing) |
 
 New kinds need no change to a recipe; listing them here keeps them known.
 
@@ -102,12 +102,12 @@ New kinds need no change to a recipe; listing them here keeps them known.
 body = canonical JSON of [clock, replica, covers]  ‖  "\n"  ‖  payload
 ```
 
-- `clock` is a `u64`; `replica` any string; `covers` the written digests
+- `clock` is a `u64`; `replica` any string; `covers` the written hashes
   of the changes it replaces, sorted, `[]` for an ordinary change.
 - Canonical JSON holds no raw newline, so the first newline ends the
   header.
 
-## Where digests are kept
+## Where hashes are kept
 
 - conflux objects: `objects/<recipe>/<2 hex>/<62 hex>`.
 - pedigree events: `.pp/events/<recipe>/<2 hex>/<64 hex>.jsonl`.

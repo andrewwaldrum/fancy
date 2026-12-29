@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from fancy_types.change import Change, change_to_json
+from fancy_types.change import Change
 from star_seed.codec import (
     OPCODES,
     UNREADABLE,
@@ -70,7 +70,7 @@ def played_changes() -> tuple[Change, ...]:
     seen = {}
     for peer in session.peers.values():
         for change in peer.ledger.arrivals:
-            seen[change.digest()] = change
+            seen[change.hash()] = change
     return tuple(seen.values())
 
 
@@ -144,11 +144,6 @@ def test_a_change_is_one_line_and_back():
     change = Change(8401, "player-1", b"m player-1.5 2488 517 2538 h")
     assert change_line(change) == "8401 player-1 m player-1.5 2488 517 2538 h"
     assert change_of_line(change_line(change)) == change
-
-
-def test_older_json_lines_are_still_read():
-    change = Change(3, "you", b'["deposit","you"]')
-    assert change_of_line(json.dumps(change_to_json(change))) == change
 
 
 @pytest.mark.parametrize("line", ["", "12", "x you d you", "{}", '{"clock": 1}'])

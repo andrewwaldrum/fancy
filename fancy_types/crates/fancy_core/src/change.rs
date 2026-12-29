@@ -1,10 +1,10 @@
 //! Change: one encoded edit, stamped with a Lamport clock and the replica
-//! that wrote it, and named by its digest (computed once, when made).
+//! that wrote it, and named by its hash (computed once, when made).
 
 use std::fmt;
 use std::sync::Arc;
 
-use crate::recipe::{self, Digest};
+use crate::recipe::{self, Hash};
 
 /// One edit, as written by one replica. Cheap to clone (shared).
 #[derive(Clone)]
@@ -14,24 +14,24 @@ struct Parts {
     clock: u64,
     replica: Box<str>,
     payload: Box<[u8]>,
-    covers: Box<[Digest]>,
-    digest: Digest,
+    covers: Box<[Hash]>,
+    hash: Hash,
 }
 
 impl Change {
     /// A change. `covers` names the changes it replaces (a squash); they
-    /// are kept sorted and once each, so the digest doesn't depend on the
+    /// are kept sorted and once each, so the hash doesn't depend on the
     /// order they were given in.
-    pub fn new(clock: u64, replica: &str, payload: &[u8], mut covers: Vec<Digest>) -> Change {
+    pub fn new(clock: u64, replica: &str, payload: &[u8], mut covers: Vec<Hash>) -> Change {
         covers.sort();
         covers.dedup();
-        let digest = recipe::hash_change(clock, replica, &covers, payload);
+        let hash = recipe::hash_change(clock, replica, &covers, payload);
         Change(Arc::new(Parts {
             clock,
             replica: replica.into(),
             payload: payload.into(),
             covers: covers.into(),
-            digest,
+            hash,
         }))
     }
 
@@ -43,7 +43,7 @@ impl Change {
         let clock = run.iter().map(Change::clock).max()?;
         let covers = run
             .iter()
-            .flat_map(|c| std::iter::once(c.digest()).chain(c.covers().iter().copied()))
+            .flat_map(|c| std::iter::once(c.hash()).chain(c.covers().iter().copied()))
             .collect();
         Some(Change::new(clock, replica, payload, covers))
     }
@@ -64,7 +64,7 @@ impl Change {
             .as_array()?
             .iter()
             .map(|d| d.as_str()?.parse().ok())
-            .collect::<Option<Vec<Digest>>>()?;
+            .collect::<Option<Vec<Hash>>>()?;
         let change = Change::new(
             clock.as_u64()?,
             replica.as_str()?,
@@ -87,18 +87,18 @@ impl Change {
         &self.0.payload
     }
 
-    pub fn covers(&self) -> &[Digest] {
+    pub fn covers(&self) -> &[Hash] {
         &self.0.covers
     }
 
-    pub fn digest(&self) -> Digest {
-        self.0.digest
+    pub fn hash(&self) -> Hash {
+        self.0.hash
     }
 }
 
 impl PartialEq for Change {
     fn eq(&self, other: &Self) -> bool {
-        self.0.digest == other.0.digest
+        self.0.hash == other.0.hash
     }
 }
 
@@ -106,7 +106,7 @@ impl Eq for Change {}
 
 impl std::hash::Hash for Change {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.digest.hash(state);
+        self.0.hash.hash(state);
     }
 }
 
@@ -119,13 +119,13 @@ impl fmt::Debug for Change {
             self.replica(),
             self.payload().len(),
             self.covers().len(),
-            self.digest()
+            self.hash()
         )
     }
 }
 
 /// The default order: by clock, then replica name. Ties beyond that are
-/// broken by digest wherever changes are sorted.
+/// broken by hash wherever changes are sorted.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ClockOrder {
     pub clock: u64,
@@ -147,9 +147,9 @@ mod tests {
     use crate::recipe::{BLOB, hash_bytes};
 
     #[test]
-    fn digest_is_the_change_recipe() {
+    fn hash_is_the_change_recipe() {
         let change = Change::new(3, "alice", b"x", vec![]);
-        assert_eq!(change.digest(), recipe::hash_change(3, "alice", &[], b"x"));
+        assert_eq!(change.hash(), recipe::hash_change(3, "alice", &[], b"x"));
     }
 
     #[test]
@@ -161,8 +161,8 @@ mod tests {
         let again = Change::combining("squash", b"2", &[late.clone(), squash.clone()]).unwrap();
         assert_eq!(again.clock(), 7);
         assert_eq!(again.covers().len(), 3);
-        for digest in [old.digest(), squash.digest(), late.digest()] {
-            assert!(again.covers().contains(&digest));
+        for hash in [old.hash(), squash.hash(), late.hash()] {
+            assert!(again.covers().contains(&hash));
         }
         let reversed = Change::combining("squash", b"2", &[squash, late]).unwrap();
         assert_eq!(again, reversed, "the run's order doesn't matter");
@@ -177,8 +177,8 @@ mod tests {
         ] {
             assert_eq!(Change::of_body(&change.body()), Some(change.clone()));
             assert_eq!(
-                recipe::digest_of(recipe::Recipe::Fb1, recipe::CHANGE, &change.body()),
-                change.digest()
+                recipe::hash_of(recipe::Recipe::Fb1, recipe::CHANGE, &change.body()),
+                change.hash()
             );
         }
         for bad in [
@@ -210,9 +210,9 @@ mod tests {
     }
 
     #[test]
-    fn every_field_moves_the_digest() {
+    fn every_field_moves_the_hash() {
         let cover = hash_bytes(BLOB, b"");
-        let digests: std::collections::HashSet<Digest> = [
+        let hashes: std::collections::HashSet<Hash> = [
             Change::new(1, "a", b"x", vec![]),
             Change::new(2, "a", b"x", vec![]),
             Change::new(1, "b", b"x", vec![]),
@@ -220,8 +220,8 @@ mod tests {
             Change::new(1, "a", b"x", vec![cover]),
         ]
         .iter()
-        .map(Change::digest)
+        .map(Change::hash)
         .collect();
-        assert_eq!(digests.len(), 5);
+        assert_eq!(hashes.len(), 5);
     }
 }

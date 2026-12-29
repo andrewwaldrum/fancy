@@ -7,7 +7,7 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
-use crate::recipe::{self, Digest, Kind};
+use crate::recipe::{self, Hash, Kind};
 
 // region: declarations
 
@@ -283,7 +283,7 @@ pub fn as_dict(configuration: &[Equation]) -> Map<String, Value> {
 }
 
 /// The configuration's content id: equal equations, equal ids.
-pub fn configuration_id(configuration: &[Equation]) -> Digest {
+pub fn configuration_id(configuration: &[Equation]) -> Hash {
     let body = recipe::canonical_json(&Value::Object(as_dict(configuration)));
     recipe::hash_bytes(Kind::new("configuration").expect("a kind"), &body)
 }

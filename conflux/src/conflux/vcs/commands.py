@@ -708,7 +708,7 @@ def changes_of(
         if minimal
         else hist.history(repo.objects, oid, order)
     )
-    return [(c.digest(), c) for c in changes]
+    return [(c.hash(), c) for c in changes]
 
 
 # ===================================================================

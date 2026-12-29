@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use crate::change::Change;
 use crate::log::Rules;
-use crate::recipe::DigestSet;
+use crate::recipe::Hashes;
 use crate::value::{self, Edit, Value};
 
 // region: the run
@@ -40,20 +40,20 @@ struct Run {
 }
 
 fn run_of<R: Rules>(rules: &R, held: &[Change], offered: &[Change]) -> Result<Run, R::Error> {
-    let held_digests: DigestSet = held.iter().map(Change::digest).collect();
-    let mut seen = DigestSet::default();
+    let held_hashes: Hashes = held.iter().map(Change::hash).collect();
+    let mut seen = Hashes::default();
     let mut keyed = Vec::new();
     for (change, is_offered) in held
         .iter()
         .map(|change| (change, false))
         .chain(offered.iter().map(|change| (change, true)))
     {
-        let digest = change.digest();
+        let hash = change.hash();
         // An offered change already held is held: it's never needed.
-        if !seen.insert(digest) || (is_offered && held_digests.contains(&digest)) {
+        if !seen.insert(hash) || (is_offered && held_hashes.contains(&hash)) {
             continue;
         }
-        keyed.push((rules.key(change)?, digest, change.clone(), is_offered));
+        keyed.push((rules.key(change)?, hash, change.clone(), is_offered));
     }
     keyed.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     let (changes, offered) = keyed
@@ -386,7 +386,7 @@ fn reached_without_in_region<R: Rules<State = Value>>(
 mod tests {
     use super::*;
     use crate::change::ClockOrder;
-    use crate::recipe::Digest;
+    use crate::recipe::Hash;
     use crate::value::{ValueRules, value_of_json};
 
     /// The greedy rule as written: a full replay per offered change.
@@ -431,7 +431,7 @@ mod tests {
             Ok(ClockOrder::of(change))
         }
 
-        fn undoes(&self, _change: &Change) -> Result<Option<Digest>, String> {
+        fn undoes(&self, _change: &Change) -> Result<Option<Hash>, String> {
             Ok(None)
         }
 

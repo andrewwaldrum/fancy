@@ -104,9 +104,9 @@ def step_session(session: Session) -> None:
         sync_session(session)
 
 
-def certified_digest(session: Session, name: PeerName) -> tuple[int, str]:
-    """A peer's certified point and its state's digest there."""
+def certified_hash(session: Session, name: PeerName) -> tuple[int, str]:
+    """A peer's certified point and its state's hash there."""
     ledger = session.peers[name].ledger
     point = certified_point(certified_clock(ledger, session.remotes[name]))
     point = max(point, ledger.base_clock)
-    return point, ledger.digest_at_clock(point)
+    return point, ledger.hash_at_clock(point)

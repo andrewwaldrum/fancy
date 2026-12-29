@@ -319,9 +319,9 @@ def new_id(kind: str, seed: str, taken: Iterable[ItemId]) -> ItemId:
     don't collide."""
     taken = set(taken)
     for n in range(1000):
-        digest = hashlib.sha1(f"{seed}\0{n}".encode()).hexdigest()[:6]
-        if f"{kind[:1] or 'i'}-{digest}" not in taken:
-            return f"{kind[:1] or 'i'}-{digest}"
+        hash = hashlib.sha1(f"{seed}\0{n}".encode()).hexdigest()[:6]
+        if f"{kind[:1] or 'i'}-{hash}" not in taken:
+            return f"{kind[:1] or 'i'}-{hash}"
     raise TrackerError("no free id")  # pragma: no cover
 
 

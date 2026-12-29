@@ -46,7 +46,7 @@ print("all:", len(alice.hashes()), "of", len(bob.hashes()), "changes")
 # on the hashes they hold.
 alice = Value({"title": "", "body": ""}, replica="alice")
 bob = edited_draft("bob")
-alice.sync(bob, mode="required")
+alice.sync_required(bob)
 assert alice == bob == {"title": "Final", "body": "Hello"}
 assert alice.hashes() < bob.hashes()
 print("required:", len(alice.hashes()), "of", len(bob.hashes()), "changes")
@@ -54,7 +54,7 @@ print("required:", len(alice.hashes()), "of", len(bob.hashes()), "changes")
 # Edits on both sides: each replica takes what it needs from the other.
 alice["body"] = "Hello, world"
 bob["title"] = "Final (v2)"
-alice.sync(bob, mode="required")
+alice.sync_required(bob)
 assert alice == bob == {"title": "Final (v2)", "body": "Hello, world"}
 
 # minimal_changes is what "required" would send from scratch: the fewest of

@@ -36,7 +36,7 @@ from pathlib import Path
 
 from fancy_types import domains as dom
 from fancy_types.dependent import Dependent, Spec
-from fancy_types.hashing import Hash, hex_of, recipe_of
+from fancy_types.hashing import Hash, is_hash
 from fancy_types.lists import as_list
 from conflux.source_control import SourceControlError, find_source_control
 
@@ -98,7 +98,7 @@ def node_line(name: str, node: Dependent) -> str:
     spec = node.spec()
     fields = {
         "name": name,
-        "digest": spec.digest,
+        "hash": spec.hash,
         "content": spec.content,
         "depends": dict(sorted(spec.depends.items())),
     }
@@ -174,9 +174,9 @@ def read_lines(path: Path) -> list[str]:
     return [line for line in path.read_text().splitlines() if line.strip()]
 
 
-def read_digests(pp: Path) -> dict[str, Hash]:
+def read_hashes(pp: Path) -> dict[str, Hash]:
     """Each saved definition's pedigree, read straight from the snapshot."""
-    return {f["name"]: f["digest"] for f in map(json.loads, read_lines(pp / STATE))}
+    return {f["name"]: f["hash"] for f in map(json.loads, read_lines(pp / STATE))}
 
 
 # ===================================================================
@@ -215,18 +215,25 @@ def check_tag(tag: Tag) -> Tag:
     return tag
 
 
-def event_path(pp: Path, digest: Hash) -> Path:
-    digits = hex_of(digest)
-    return pp / EVENTS / recipe_of(digest) / digits[:2] / f"{digits}.jsonl"
+def event_path(pp: Path, hash: Hash) -> Path:
+    """Where a pedigree's events are kept: `events/<recipe>/<2 hex>/<hex>.jsonl`.
+
+    Raises:
+        ValueError: If it isn't a hash.
+    """
+    if not is_hash(hash):
+        raise ValueError(f"not a hash: {hash!r}")
+    recipe, _, digits = hash.partition(":")
+    return pp / EVENTS / recipe / digits[:2] / f"{digits}.jsonl"
 
 
-def add_event(pp: Path, digests: Hash | Iterable[Hash], event: Event) -> int:
+def add_event(pp: Path, hashes: Hash | Iterable[Hash], event: Event) -> int:
     """Appends an event for one pedigree or several. Returns how many."""
     check_tag(event.tag)
     line = json.dumps(asdict(event), sort_keys=True, separators=(",", ":"))
     count = 0
-    for digest in sorted(set(as_list(digests))):
-        path = event_path(pp, digest)
+    for hash in sorted(set(as_list(hashes))):
+        path = event_path(pp, hash)
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as out:
             out.write(f"{line}\n")
@@ -234,18 +241,16 @@ def add_event(pp: Path, digests: Hash | Iterable[Hash], event: Event) -> int:
     return count
 
 
-def read_events(pp: Path, digest: Hash) -> list[Event]:
+def read_events(pp: Path, hash: Hash) -> list[Event]:
     """A pedigree's events, oldest first (by time; ties in file order).
 
     Raises:
         StoreError: If one is malformed.
     """
     try:
-        found = [
-            Event(**json.loads(line)) for line in read_lines(event_path(pp, digest))
-        ]
+        found = [Event(**json.loads(line)) for line in read_lines(event_path(pp, hash))]
     except (ValueError, TypeError) as error:
-        raise StoreError(f"{event_path(pp, digest)}: {error}") from None
+        raise StoreError(f"{event_path(pp, hash)}: {error}") from None
     return sorted(found, key=lambda e: e.time)
 
 
@@ -254,15 +259,13 @@ def latest_tag_values(found: Iterable[Event]) -> dict[Tag, bool]:
     return {e.tag: e.value for e in found}
 
 
-def current_tags(pp: Path, digest: Hash) -> set[Tag]:
+def current_tags(pp: Path, hash: Hash) -> set[Tag]:
     """The tags a pedigree has now."""
-    return {tag for tag, on in latest_tag_values(read_events(pp, digest)).items() if on}
+    return {tag for tag, on in latest_tag_values(read_events(pp, hash)).items() if on}
 
 
 def names_with_tag(pp: Path, names: Mapping[str, Hash], tag: Tag) -> list[str]:
     """The names whose pedigree has a tag."""
     return [
-        name
-        for name, digest in sorted(names.items())
-        if tag in current_tags(pp, digest)
+        name for name, hash in sorted(names.items()) if tag in current_tags(pp, hash)
     ]

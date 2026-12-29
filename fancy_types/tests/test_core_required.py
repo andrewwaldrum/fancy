@@ -31,7 +31,7 @@ def required_by_replay(initial, held, offered, step, order=clock_order, view=Non
     target = view(replay({**held, **offered}))
     kept = dict(offered)
     for change in ordered(offered, order):
-        trial = {d: c for d, c in kept.items() if d != change.digest()}
+        trial = {d: c for d, c in kept.items() if d != change.hash()}
         try:
             reached = view(replay({**held, **trial})) == target
         except Exception:
@@ -41,8 +41,8 @@ def required_by_replay(initial, held, offered, step, order=clock_order, view=Non
     return ordered(kept, order)
 
 
-def by_digest(changes):
-    return {change.digest(): change for change in changes}
+def by_hash(changes):
+    return {change.hash(): change for change in changes}
 
 
 def sum_step(state, change):
@@ -107,7 +107,7 @@ class RequiredTests(unittest.TestCase):
         for _ in range(400):
             changes = random_sums(rng, rng.randint(0, 12))
             split = rng.randint(0, len(changes))
-            held, offered = by_digest(changes[:split]), by_digest(changes[split:])
+            held, offered = by_hash(changes[:split]), by_hash(changes[split:])
             try:
                 expected = required_by_replay(3, held, offered, sum_step)
             except ValueError:
@@ -121,7 +121,7 @@ class RequiredTests(unittest.TestCase):
         backwards = lambda change: (-change.clock, change.replica)
         parity = lambda state: state % 2
         for _ in range(300):
-            offered = by_digest(random_sums(rng, rng.randint(0, 10)))
+            offered = by_hash(random_sums(rng, rng.randint(0, 10)))
             try:
                 expected = required_by_replay(
                     5, {}, offered, sum_step, backwards, parity
@@ -132,7 +132,7 @@ class RequiredTests(unittest.TestCase):
             self.assertEqual(got, expected)
 
     def test_a_failing_full_replay_raises(self):
-        offered = by_digest([Change(1, "a", b"-9")])
+        offered = by_hash([Change(1, "a", b"-9")])
         with self.assertRaises(ValueError):
             required(0, {}, offered, sum_step)
 
@@ -142,7 +142,7 @@ class RequiredTests(unittest.TestCase):
                 raise RuntimeError("no")
             return state
 
-        offered = by_digest([Change(1, "a", b"=1"), Change(2, "a", b"=2")])
+        offered = by_hash([Change(1, "a", b"=1"), Change(2, "a", b"=2")])
         self.assertEqual(len(required(0, {}, offered, sum_step, view=picky)), 1)
 
     def test_the_initial_state_is_not_changed(self):
@@ -152,7 +152,7 @@ class RequiredTests(unittest.TestCase):
             state["n"].append(1)
             return state
 
-        required(initial, {}, by_digest([Change(1, "a", b"x")]), append)
+        required(initial, {}, by_hash([Change(1, "a", b"x")]), append)
         self.assertEqual(initial, {"n": [1]})
 
     def test_empty(self):
@@ -175,7 +175,7 @@ class ValueRequiredTests(unittest.TestCase):
             log = _core.ValueLog(initial)
             got = log.required(offered, held=held)
             expected = required_by_replay(
-                initial, by_digest(held), by_digest(offered), value_step
+                initial, by_hash(held), by_hash(offered), value_step
             )
             self.assertEqual(got, expected, [c.payload for c in changes])
 
@@ -198,7 +198,7 @@ class ValueRequiredTests(unittest.TestCase):
         self.assertEqual(
             [json.loads(c.payload) for c in needed][-1], ["set_in", ["y"], 3]
         )
-        alice.pull(bob, mode="required")
+        alice.pull_required(bob)
         self.assertEqual(alice.value, {"x": 2, "y": 3})
 
 

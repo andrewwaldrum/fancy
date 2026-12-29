@@ -17,7 +17,7 @@ a cursor, and so gets what it wrote and what it heard from others.
 
 History is forgotten at keyframes (see net.py for when). A Ledger marks a
 keyframe at a clock it knows is final: it keeps the state there and its
-digest. Rebased onto one, it drops every change at or before that clock,
+hash. Rebased onto one, it drops every change at or before that clock,
 the start of `arrivals` with them (cursors still count from the first
 arrival ever), and ignores such changes if they arrive later.
 """
@@ -98,11 +98,11 @@ class Ledger:
         """Every change held, in the order it came to this ledger, from
         position `arrivals_start` on (the ones before were forgotten)."""
         self.arrivals_start = 0
-        self._base_digest: Hash | None = None
+        self._base_hash: Hash | None = None
         self.base: Keyframe | None = None
         """The keyframe this ledger starts from; None for the initial state."""
         self.marks: dict[int, Hash] = {}
-        """Keyframes made here: clock -> digest of the state there."""
+        """Keyframes made here: clock -> hash of the state there."""
         self._frames: dict[int, State] = {}
         self.rollbacks = 0
         """How many times a late change made it replay (for the HUD)."""
@@ -121,15 +121,15 @@ class Ledger:
     def write(self, effect: Effect) -> Hash:
         """Records an effect. It sorts after every change held (its clock
         is past theirs), so it's simply added at the end."""
-        digest = self.log.write(effect, replica=self.replica)
-        [change] = self.log.get_changes([digest])
-        self._sorted.append((change.clock, change.replica, digest, change))
-        self._note_arrival(digest, change)
-        return digest
+        hash = self.log.write(effect, replica=self.replica)
+        [change] = self.log.get_changes([hash])
+        self._sorted.append((change.clock, change.replica, hash, change))
+        self._note_arrival(hash, change)
+        return hash
 
     def merge(self, changes: Iterable[Change]) -> int:
         """Adds changes from elsewhere; returns how many were new."""
-        new = {c.digest(): c for c in changes if c.clock > self.base_clock}
+        new = {c.hash(): c for c in changes if c.clock > self.base_clock}
         new = {d: c for d, c in new.items() if d not in self._seen}
         if not new:
             return 0
@@ -137,8 +137,8 @@ class Ledger:
         entries = sorted((c.clock, c.replica, d, c) for d, c in new.items())
         for entry in entries:
             bisect.insort(self._sorted, entry)
-        for digest, change in new.items():
-            self._note_arrival(digest, change)
+        for hash, change in new.items():
+            self._note_arrival(hash, change)
         earliest = bisect.bisect_left(self._sorted, entries[0])
         if earliest < self._applied:
             self._roll_back_to(earliest)
@@ -149,8 +149,8 @@ class Ledger:
         self.merge(other.arrivals)
         other.merge(self.arrivals)
 
-    def _note_arrival(self, digest: Hash, change: Change) -> None:
-        self._seen.add(digest)
+    def _note_arrival(self, hash: Hash, change: Change) -> None:
+        self._seen.add(hash)
         self.arrivals.append(change)
         if self.journal is not None:
             self.journal(change)
@@ -175,13 +175,13 @@ class Ledger:
         """The highest clock held: this replica's next write is past it."""
         return self._sorted[-1][0] if self._sorted else self.base_clock
 
-    def base_digest(self) -> Hash:
-        """The digest of the state it started from ("" with no base)."""
+    def base_hash(self) -> Hash:
+        """The hash of the state it started from ("" with no base)."""
         if self.base is None:
             return ""
-        if self._base_digest is None:
-            self._base_digest = json_hash(self.base.state)
-        return self._base_digest
+        if self._base_hash is None:
+            self._base_hash = json_hash(self.base.state)
+        return self._base_hash
 
     @property
     def base_clock(self) -> int:
@@ -193,7 +193,7 @@ class Ledger:
         self._apply_pending()
         return self._state
 
-    def digest(self) -> Hash:
+    def hash(self) -> Hash:
         """The state's hash: equal on peers that hold the same changes."""
         return json_hash(self.state)
 
@@ -214,13 +214,13 @@ class Ledger:
             state = self._apply(state, decode_effect(entry[3].payload))
         return state
 
-    def digest_at_clock(self, clock: int) -> Hash:
+    def hash_at_clock(self, clock: int) -> Hash:
         return json_hash(self.state_at_clock(clock))
 
     # --- keyframes ---
 
     def mark_keyframe(self, clock: int) -> Hash:
-        """Keeps the state at `clock` as a keyframe, and returns its digest.
+        """Keeps the state at `clock` as a keyframe, and returns its hash.
         Call it only at a clock that is final (see net.py).
 
         Raises:
@@ -279,7 +279,7 @@ class Ledger:
             )
         self.log.rebase(keyframe)
         self.base = Keyframe(keyframe.clock, copy_json(keyframe.state))
-        self._base_digest: Hash | None = None
+        self._base_hash: Hash | None = None
         removed = bisect.bisect_right(self._sorted, (keyframe.clock, "\U0010ffff"))
         self._sorted = self._sorted[removed:]
         first_kept = next(

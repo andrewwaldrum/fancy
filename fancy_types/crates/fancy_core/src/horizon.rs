@@ -1,8 +1,8 @@
 //! Horizon: the clock history is final at, and the keyframe every replica
 //! agrees to start again from. The reasoning is in fancy_types/horizon.py.
 //!
-//! A replica's marks are its keyframes below its horizon: clock -> digest
-//! of the state there. Digests are compared as given, so any `Eq` will do.
+//! A replica's marks are its keyframes below its horizon: clock -> hash
+//! of the state there. Hashes are compared as given, so any `Eq` will do.
 
 use std::collections::BTreeMap;
 
@@ -24,21 +24,21 @@ pub fn snap_to(clock: u64, every: u64) -> Option<u64> {
     (every > 0).then(|| clock - clock % every)
 }
 
-/// The latest clock every replica marked, all with the same digest.
+/// The latest clock every replica marked, all with the same hash.
 pub fn agreed_clock<D: Eq>(own: &Marks<D>, others: &[&Marks<D>]) -> Option<u64> {
     own.iter()
         .rev()
-        .find(|(clock, digest)| others.iter().all(|marks| marks.get(clock) == Some(digest)))
+        .find(|(clock, hash)| others.iter().all(|marks| marks.get(clock) == Some(hash)))
         .map(|(clock, _)| *clock)
 }
 
-/// The clocks where some replica's digest differs from ours, in order.
+/// The clocks where some replica's hash differs from ours, in order.
 pub fn diverged_clocks<D: Eq>(own: &Marks<D>, others: &[&Marks<D>]) -> Vec<u64> {
     own.iter()
-        .filter(|(clock, digest)| {
+        .filter(|(clock, hash)| {
             others
                 .iter()
-                .any(|marks| marks.get(clock).is_some_and(|theirs| theirs != *digest))
+                .any(|marks| marks.get(clock).is_some_and(|theirs| theirs != *hash))
         })
         .map(|(clock, _)| *clock)
         .collect()

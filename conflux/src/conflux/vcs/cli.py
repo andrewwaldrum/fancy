@@ -111,7 +111,7 @@ def journal_line(entry: jr.Entry, numbers: dict[str, int]) -> str:
 def run_journal(ctx: Context) -> None:
     journal = jr.open_journal(ctx.repo, execute)
     listed = jr.entries(journal)
-    numbers = {e.digest: e.number for e in listed}
+    numbers = {e.hash: e.number for e in listed}
     if journal.created is not None:
         print(journal_line(jr.Entry(0, "", journal.created, None), numbers))
     count = ctx.args.max_count
@@ -124,7 +124,7 @@ def run_undo(ctx: Context) -> None:
     result = jr.undo(
         journal, ctx.args.number, author=ctx.author, time=ctx.time, execute=execute
     )
-    numbers = {e.digest: e.number for e in jr.entries(journal)}
+    numbers = {e.hash: e.number for e in jr.entries(journal)}
     entry = result.undone
     if entry.record.kind == "undo":
         target = numbers[entry.record.target]

@@ -9,7 +9,7 @@ Two kinds of data, at two rates:
                through the land. Sent when a chunk changes; the page
                keeps them.
     entities   every tick: bots, ships, towers, blasts, the camera, and
-               how the peer's replica stands (changes, rollbacks, digest)
+               how the peer's replica stands (changes, rollbacks, hash)
 
 Surfaces update incrementally. A mark on a cell changes only what's in
 its level-0 cell (its root): which pieces there are, and which of their

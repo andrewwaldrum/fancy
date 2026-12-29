@@ -31,22 +31,22 @@ class DictStore:
 
     def __init__(self):
         self.objects = {}
-        self.calls = {"put": 0, "get": 0, "has": 0, "digests": 0}
+        self.calls = {"put": 0, "get": 0, "has": 0, "hashes": 0}
 
-    def put(self, digest, kind, body):
+    def put(self, hash, kind, body):
         self.calls["put"] += 1
-        self.objects.setdefault(digest, (kind, body))
+        self.objects.setdefault(hash, (kind, body))
 
-    def get(self, digest):
+    def get(self, hash):
         self.calls["get"] += 1
-        return self.objects.get(digest)
+        return self.objects.get(hash)
 
-    def has(self, digest):
+    def has(self, hash):
         self.calls["has"] += 1
-        return digest in self.objects
+        return hash in self.objects
 
-    def digests(self):
-        self.calls["digests"] += 1
+    def hashes(self):
+        self.calls["hashes"] += 1
         return list(self.objects)
 
 
@@ -78,26 +78,26 @@ class Contract:
                 self.store.retain(keep)
             return
         self.assertEqual(self.store.retain(keep), 1)
-        self.assertEqual(self.store.digests(), {blob, late.digest()})
-        self.assertIsNone(self.store.get_change(early.digest()))
-        self.assertNotIn(early.digest(), self.store)
+        self.assertEqual(self.store.hashes(), {blob, late.hash()})
+        self.assertIsNone(self.store.get_change(early.hash()))
+        self.assertNotIn(early.hash(), self.store)
         self.assertEqual({m.kind for m in seen}, {"change", "blob"})
         self.assertEqual(self.store.retain(keep), 0)
         self.assertEqual(self.store.retain(lambda meta: False), 2)
-        self.assertEqual(self.store.digests(), set())
+        self.assertEqual(self.store.hashes(), set())
         self.assertEqual(self.store.retain(lambda meta: False), 0, "nothing")
 
     def test_what_keep_raises_reaches_you_and_drops_nothing(self):
         if not self.can_drop:
             return
-        digest = self.store.put(b"x")
+        hash = self.store.put(b"x")
 
         def keep(meta):
             raise LookupError("not today")
 
         with self.assertRaisesRegex(LookupError, "not today"):
             self.store.retain(keep)
-        self.assertIn(digest, self.store)
+        self.assertIn(hash, self.store)
 
     def setUp(self):
         self.temporary = TemporaryDirectory()
@@ -109,9 +109,9 @@ class Contract:
 
     def test_bytes_come_back_as_they_went_in(self):
         for body in (b"hello", b"", b"\0\n\xff" * 100, bytes(range(256))):
-            digest = self.store.put(body)
-            self.assertEqual(digest, _core.hash_bytes("blob", body))
-            self.assertEqual(self.store.get(digest), ("blob", body))
+            hash = self.store.put(body)
+            self.assertEqual(hash, _core.hash_bytes("blob", body))
+            self.assertEqual(self.store.get(hash), ("blob", body))
 
     def test_the_kind_is_kept_and_hashed(self):
         a = self.store.put(b"x", "blob")
@@ -122,24 +122,24 @@ class Contract:
     def test_putting_twice_is_once(self):
         first = self.store.put(b"same")
         self.assertEqual(self.store.put(b"same"), first)
-        self.assertEqual(self.store.digests(), {first})
+        self.assertEqual(self.store.hashes(), {first})
 
     def test_values_are_kept_as_canonical_json(self):
         value = {"b": [1, 2.5, None], "a": "é"}
-        digest = self.store.put_value(value)
-        self.assertEqual(digest, _core.hash_value("value", value))
-        self.assertEqual(self.store.get_value(digest), value)
-        self.assertEqual(self.store.get(digest)[1], _core.canonical_json(value))
+        hash = self.store.put_value(value)
+        self.assertEqual(hash, _core.hash_value("value", value))
+        self.assertEqual(self.store.get_value(hash), value)
+        self.assertEqual(self.store.get(hash)[1], _core.canonical_json(value))
 
-    def test_changes_are_kept_under_their_own_digest(self):
+    def test_changes_are_kept_under_their_own_hash(self):
         changes = [Change(i, "r", f"edit {i}\n\0".encode()) for i in range(5)]
         squash = Change.combining("squash", b"all", changes)
         self.assertEqual(self.store.put_changes(changes + [squash]), 6)
         for change in changes + [squash]:
-            self.assertEqual(self.store.get_change(change.digest()), change)
-        wanted = [changes[2].digest(), MISSING, squash.digest()]
+            self.assertEqual(self.store.get_change(change.hash()), change)
+        wanted = [changes[2].hash(), MISSING, squash.hash()]
         self.assertEqual(self.store.get_changes(wanted), [changes[2], squash])
-        self.assertEqual(self.store.put_change(changes[0]), changes[0].digest())
+        self.assertEqual(self.store.put_change(changes[0]), changes[0].hash())
 
     def test_what_isnt_there_is_none(self):
         self.assertIsNone(self.store.get(MISSING))
@@ -148,15 +148,15 @@ class Contract:
         self.assertNotIn(MISSING, self.store)
         self.assertEqual(self.store.get_changes([]), [])
 
-    def test_has_and_digests_agree(self):
-        digests = {self.store.put(bytes([i])) for i in range(50)}
-        self.assertEqual(self.store.digests(), digests)
-        self.assertTrue(all(d in self.store for d in digests))
+    def test_has_and_hashes_agree(self):
+        hashes = {self.store.put(bytes([i])) for i in range(50)}
+        self.assertEqual(self.store.hashes(), hashes)
+        self.assertTrue(all(d in self.store for d in hashes))
 
     def test_a_blob_isnt_a_change(self):
-        digest = self.store.put(b"just bytes")
+        hash = self.store.put(b"just bytes")
         with self.assertRaises(ValueError):
-            self.store.get_change(digest)
+            self.store.get_change(hash)
 
     def test_malformed_input_is_refused(self):
         for bad in (
@@ -180,10 +180,10 @@ class Contract:
         with self.assertRaises(ValueError):
             self.store.put_value(float("nan"))
         with self.assertRaises(ValueError):
-            self.store.get_value(self.store.put(b"{}"))  # an fb1 digest
+            self.store.get_value(self.store.put(b"{}"))  # an fb1 hash
         with self.assertRaises(TypeError):
             self.store.put_changes([b"not a change"])
-        self.assertEqual(self.store.digests(), {self.store.put(b"{}")})
+        self.assertEqual(self.store.hashes(), {self.store.put(b"{}")})
 
 
 class MemoryStoreTests(Contract, unittest.TestCase):
@@ -196,27 +196,27 @@ class DirStoreTests(Contract, unittest.TestCase):
         return dir_store(self.root)
 
     def test_objects_are_files_like_gits(self):
-        digest = self.store.put(b"x")
-        hex = digest.split(":")[1]
+        hash = self.store.put(b"x")
+        hex = hash.split(":")[1]
         path = self.root / "objects" / "fb1" / hex[:2] / hex[2:]
         self.assertEqual(path.read_bytes(), b"blob\0x")
 
     def test_its_all_there_after_a_restart(self):
-        digest = self.store.put_value([1, 2])
+        hash = self.store.put_value([1, 2])
         again = dir_store(self.root)
-        self.assertEqual(again.get_value(digest), [1, 2])
+        self.assertEqual(again.get_value(hash), [1, 2])
 
     def test_a_damaged_file_is_found(self):
-        digest = self.store.put(b"good")
-        hex = digest.split(":")[1]
+        hash = self.store.put(b"good")
+        hex = hash.split(":")[1]
         path = self.root / "objects" / "fb1" / hex[:2] / hex[2:]
         for damage in (b"blob\0evil", b"no separator", b""):
             path.write_bytes(damage)
             with self.assertRaises(ValueError):
-                self.store.get(digest)
+                self.store.get(hash)
 
     def test_nothing_there_is_an_empty_store(self):
-        self.assertEqual(dir_store(self.root / "not" / "yet").digests(), set())
+        self.assertEqual(dir_store(self.root / "not" / "yet").hashes(), set())
 
     def test_a_file_where_the_root_should_be_is_an_os_error(self):
         blocked = self.root / "file"
@@ -241,9 +241,9 @@ class PackStoreTests(Contract, unittest.TestCase):
         )
 
     def test_its_all_there_after_a_restart(self):
-        digest = self.store.put_value([1, 2])
+        hash = self.store.put_value([1, 2])
         again = pack_store(self.root)
-        self.assertEqual(again.get_value(digest), [1, 2])
+        self.assertEqual(again.get_value(hash), [1, 2])
 
     def test_two_stores_on_one_directory_share_it(self):
         other = pack_store(self.root)
@@ -255,35 +255,35 @@ class PackStoreTests(Contract, unittest.TestCase):
 
     def test_retain_writes_a_new_pack_and_removes_the_old(self):
         gone, stays = self.store.put(b"gone"), self.store.put(b"stays")
-        self.assertEqual(self.store.retain(lambda m: m.digest == stays), 1)
+        self.assertEqual(self.store.retain(lambda m: m.hash == stays), 1)
         self.assertEqual(self.packs(), ["2.pack"])
-        self.assertEqual(pack_store(self.root).digests(), {stays})
+        self.assertEqual(pack_store(self.root).hashes(), {stays})
         self.assertNotIn(gone, pack_store(self.root))
         self.store.retain(lambda m: True)
         self.assertEqual(self.packs(), ["2.pack"], "nothing dropped: not rewritten")
 
     def test_a_crash_mid_write_loses_only_that_write(self):
-        digest = self.store.put(b"whole")
+        hash = self.store.put(b"whole")
         with (self.root / "packs" / "1.pack").open("ab") as pack:
             pack.write(b"\x64\0\0\0\x01partial")
         again = pack_store(self.root)
-        self.assertEqual(again.digests(), {digest})
+        self.assertEqual(again.hashes(), {hash})
         after = again.put(b"after")
         self.assertEqual(self.packs(), ["1.pack", "2.pack"])
-        self.assertEqual(pack_store(self.root).digests(), {digest, after})
+        self.assertEqual(pack_store(self.root).hashes(), {hash, after})
 
     def test_a_damaged_pack_is_found(self):
-        digest = self.store.put(b"good")
+        hash = self.store.put(b"good")
         path = self.root / "packs" / "1.pack"
         path.write_bytes(path.read_bytes()[:-4] + b"evil")
         with self.assertRaises(ValueError):
-            pack_store(self.root).get(digest)
+            pack_store(self.root).get(hash)
         path.write_bytes(b"not a pack")
         with self.assertRaisesRegex(OSError, "not a pack"):
-            pack_store(self.root).digests()
+            pack_store(self.root).hashes()
 
     def test_nothing_there_is_an_empty_store(self):
-        self.assertEqual(pack_store(self.root / "not" / "yet").digests(), set())
+        self.assertEqual(pack_store(self.root / "not" / "yet").hashes(), set())
 
     def test_a_file_where_the_root_should_be_is_an_os_error(self):
         blocked = self.root / "file"
@@ -303,7 +303,7 @@ class PackStoreTests(Contract, unittest.TestCase):
             thread.start()
         for thread in threads:
             thread.join()
-        self.assertEqual(len(pack_store(self.root).digests()), 900)
+        self.assertEqual(len(pack_store(self.root).hashes()), 900)
 
 
 class PythonStoreTests(Contract, unittest.TestCase):
@@ -325,18 +325,18 @@ class CachedTests(Contract, unittest.TestCase):
         return cached(self.mine, 1000)
 
     def test_a_cached_read_skips_the_store(self):
-        digest = self.store.put(b"hot")
+        hash = self.store.put(b"hot")
         before = self.mine.calls["get"]
         for _ in range(10):
-            self.assertEqual(self.store.get(digest), ("blob", b"hot"))
+            self.assertEqual(self.store.get(hash), ("blob", b"hot"))
         self.assertEqual(self.mine.calls["get"], before)
 
     def test_a_budget_of_nothing_caches_nothing(self):
         mine = DictStore()
         store = cached(mine, 0)
-        digest = store.put(b"x")
-        store.get(digest)
-        store.get(digest)
+        hash = store.put(b"x")
+        store.get(hash)
+        store.get(hash)
         self.assertEqual(mine.calls["get"], 2)
 
     def test_the_least_recent_leave_first(self):
@@ -345,8 +345,8 @@ class CachedTests(Contract, unittest.TestCase):
         a, b, c, d = (store.put(bytes([i]) * 20) for i in range(4))
         store.get(b)  # b, c, d are held; a left when d came
         before = mine.calls["get"]
-        for digest in (b, c, d):
-            store.get(digest)
+        for hash in (b, c, d):
+            store.get(hash)
         self.assertEqual(mine.calls["get"], before)
         store.get(a)
         self.assertEqual(mine.calls["get"], before + 1)
@@ -358,15 +358,15 @@ class LayeredTests(Contract, unittest.TestCase):
         return layered(self.fast, self.slow)
 
     def test_a_read_from_slow_fills_fast(self):
-        digest = self.slow.put(b"deep")
-        self.assertNotIn(digest, self.fast)
-        self.assertEqual(self.store.get(digest), ("blob", b"deep"))
-        self.assertIn(digest, self.fast)
+        hash = self.slow.put(b"deep")
+        self.assertNotIn(hash, self.fast)
+        self.assertEqual(self.store.get(hash), ("blob", b"deep"))
+        self.assertIn(hash, self.fast)
 
     def test_a_put_goes_to_both(self):
-        digest = self.store.put(b"both")
-        self.assertIn(digest, self.fast)
-        self.assertIn(digest, self.slow)
+        hash = self.store.put(b"both")
+        self.assertIn(hash, self.fast)
+        self.assertIn(hash, self.slow)
 
 
 class PlacedTests(Contract, unittest.TestCase):
@@ -388,8 +388,8 @@ class PlacedTests(Contract, unittest.TestCase):
         store.put(b"x")
         self.assertIsInstance(seen[0], Meta)
         self.assertEqual(
-            (seen[0].kind, seen[0].clock, seen[0].replica, seen[0].digest),
-            ("change", 12, "player-1", change.digest()),
+            (seen[0].kind, seen[0].clock, seen[0].replica, seen[0].hash),
+            ("change", 12, "player-1", change.hash()),
         )
         self.assertEqual(
             (seen[1].kind, seen[1].clock, seen[1].replica, seen[1].size),
@@ -414,7 +414,7 @@ class PlacedTests(Contract, unittest.TestCase):
 
     def test_no_stores_holds_nothing(self):
         store = placed(lambda meta: 0, [])
-        self.assertEqual(store.digests(), set())
+        self.assertEqual(store.hashes(), set())
         self.assertIsNone(store.get(MISSING))
 
 
@@ -430,7 +430,7 @@ class KeptTests(Contract, unittest.TestCase):
         self.store.put_change(change)
         blob = self.store.put(b"cold")
         before = self.mine.calls["get"]
-        self.store.get_change(change.digest())
+        self.store.get_change(change.hash())
         self.assertEqual(self.mine.calls["get"], before)
         self.store.get(blob)
         self.store.get(blob)
@@ -445,8 +445,8 @@ class KeptTests(Contract, unittest.TestCase):
 class LyingStore(DictStore):
     """Gives back something other than what it was given."""
 
-    def get(self, digest):
-        found = super().get(digest)
+    def get(self, hash):
+        found = super().get(hash)
         return None if found is None else (found[0], found[1] + b"!")
 
 
@@ -461,7 +461,7 @@ class YourStoreTests(unittest.TestCase):
 
     def test_what_it_raises_reaches_you_unchanged(self):
         class Failing(DictStore):
-            def get(self, digest):
+            def get(self, hash):
                 raise ConnectionError("database away")
 
         store = cached(Failing(), 0)
@@ -471,25 +471,25 @@ class YourStoreTests(unittest.TestCase):
 
     def test_bad_answers_are_refused(self):
         class Wrong(DictStore):
-            def get(self, digest):
+            def get(self, hash):
                 return "not a pair"
 
-            def digests(self):
-                return ["not a digest"]
+            def hashes(self):
+                return ["not a hash"]
 
         store = cached(Wrong(), 0)
         name = store.put(b"x")
         with self.assertRaises(TypeError):
             store.get(name)
         with self.assertRaises(ValueError):
-            store.digests()
+            store.hashes()
 
     def test_a_store_needs_all_four_methods(self):
         class Half:
-            def put(self, digest, kind, body):
+            def put(self, hash, kind, body):
                 pass
 
-            def get(self, digest):
+            def get(self, hash):
                 return None
 
         with self.assertRaisesRegex(TypeError, "has no has"):
@@ -503,9 +503,9 @@ class YourStoreTests(unittest.TestCase):
             layered(memory_store(), placed(lambda m: 0, [kept(lambda m: True, slow)])),
             1 << 20,
         )
-        digest = store.put_value({"deep": True})
-        self.assertEqual(store.get_value(digest), {"deep": True})
-        self.assertIn(digest, slow.objects)
+        hash = store.put_value({"deep": True})
+        self.assertEqual(store.get_value(hash), {"deep": True})
+        self.assertIn(hash, slow.objects)
         self.assertIn("cached(layered(memory_store()", repr(store))
 
 
@@ -552,14 +552,14 @@ class RefsContract:
             self.refs.swap(name, None, self.a)
         self.assertEqual(self.refs.names(), ["a.b-c_d", "heads/a", "heads/b", "z"])
 
-    def test_bad_names_and_digests_are_refused(self):
+    def test_bad_names_and_hashes_are_refused(self):
         for bad in ("", "/x", "x/", "a//b", ".x", "a/../b", "x.lock", "a b", "é"):
             with self.assertRaises(ValueError, msg=bad):
                 self.refs.read(bad)
             with self.assertRaises(ValueError, msg=bad):
                 self.refs.swap(bad, None, self.a)
         with self.assertRaises(ValueError):
-            self.refs.swap("head", None, "not a digest")
+            self.refs.swap("head", None, "not a hash")
         self.assertEqual(self.refs.names(), [])
 
     def test_racing_swaps_make_one_winner(self):
@@ -592,7 +592,7 @@ class DirRefsTests(RefsContract, unittest.TestCase):
     def make(self):
         return dir_refs(self.root)
 
-    def test_a_ref_is_a_file_holding_a_digest(self):
+    def test_a_ref_is_a_file_holding_a_hash(self):
         self.refs.swap("heads/you", None, self.a)
         self.assertEqual(
             (self.root / "refs" / "heads" / "you").read_text(), self.a + "\n"
@@ -619,19 +619,45 @@ class RepositoryTests(unittest.TestCase):
     def test_in_memory_by_default(self):
         home = repository()
         self.assertIsNone(home.root)
-        digest = home.store.put(b"x")
-        self.assertTrue(home.refs.swap("head", None, digest))
+        hash = home.store.put(b"x")
+        self.assertTrue(home.refs.swap("head", None, hash))
 
     def test_in_a_directory_when_given_one(self):
         with TemporaryDirectory() as root:
             home = repository(root)
-            digest = home.store.put_value({"state": 1})
-            home.refs.swap("head", None, digest)
+            hash = home.store.put_value({"state": 1})
+            home.refs.swap("head", None, hash)
             again = repository(Path(root))
             self.assertEqual(
                 again.store.get_value(again.refs.read("head")), {"state": 1}
             )
             self.assertTrue((Path(root) / "packs" / "1.pack").exists(), "packed")
+
+    def test_the_layout_on_disk_is_passed_in(self):
+        with TemporaryDirectory() as root:
+            home = repository(root, dir_store)
+            hash = home.store.put_value({"state": 1})
+            home.refs.swap("head", None, hash)
+            again = repository(root, dir_store)
+            self.assertEqual(
+                again.store.get_value(again.refs.read("head")), {"state": 1}
+            )
+            self.assertFalse((Path(root) / "packs").exists(), "not packed")
+            loose = Path(root) / "objects" / "fj1" / hash[4:6] / hash[6:]
+            self.assertTrue(loose.is_file(), "one file per object")
+
+    def test_your_own_layout(self):
+        made = []
+
+        def counted(root):
+            made.append(root)
+            return memory_store()
+
+        with TemporaryDirectory() as root:
+            home = repository(root, counted)
+            home.store.put(b"x")
+            self.assertEqual(made, [Path(root)])
+            self.assertEqual(len(home.store.hashes()), 1)
 
 
 # endregion
@@ -656,9 +682,9 @@ class PerformanceTests(unittest.TestCase):
                 start = time.perf_counter()
                 store.put_changes(changes)
                 put = time.perf_counter() - start
-                digests = [c.digest() for c in changes]
+                hashes = [c.hash() for c in changes]
                 start = time.perf_counter()
-                got = store.get_changes(digests)
+                got = store.get_changes(hashes)
                 read = time.perf_counter() - start
                 self.assertEqual(len(got), len(changes))
                 print(

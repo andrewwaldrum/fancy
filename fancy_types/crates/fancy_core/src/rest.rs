@@ -4,11 +4,11 @@
 //!
 //! ```text
 //! {"base": clock | null,          the keyframe's clock, if rebased
-//!  "changes": [digest, ...],      the changes held, in apply order
+//!  "changes": [hash, ...],      the changes held, in apply order
 //!  "clock": n,                    the latest clock the log has seen
-//!  "previous": digest | null,     the head this one replaced
-//!  "retired": [[digest, clock]],  dropped on purpose, sorted
-//!  "state": digest}               the log-state it starts from
+//!  "previous": hash | null,     the head this one replaced
+//!  "retired": [[hash, clock]],  dropped on purpose, sorted
+//!  "state": hash}               the log-state it starts from
 //! ```
 //!
 //! A ref names the latest head. Heads chain by `previous`, so older history
@@ -19,28 +19,28 @@ use serde_json::{Value, json};
 
 use crate::change::Change;
 use crate::log::{Log, Rules};
-use crate::recipe::{Digest, DigestSet, HEAD, Recipe, canonical_json};
+use crate::recipe::{HEAD, Hash, Hashes, Recipe, canonical_json};
 use crate::store::{self, Store, StoreError};
 
 /// A log at rest, as a head lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Head {
     pub base: Option<u64>,
-    pub changes: Vec<Digest>,
+    pub changes: Vec<Hash>,
     pub clock: u64,
-    pub previous: Option<Digest>,
-    pub retired: Vec<(Digest, u64)>,
-    pub state: Digest,
+    pub previous: Option<Hash>,
+    pub retired: Vec<(Hash, u64)>,
+    pub state: Hash,
 }
 
 impl Head {
     /// The head of a log whose start state is at `state`.
-    pub fn of_log<R: Rules>(log: &Log<R>, state: Digest, previous: Option<Digest>) -> Head {
-        let mut retired: Vec<(Digest, u64)> = log.retired_at().map(|(d, c)| (*d, c)).collect();
+    pub fn of_log<R: Rules>(log: &Log<R>, state: Hash, previous: Option<Hash>) -> Head {
+        let mut retired: Vec<(Hash, u64)> = log.retired_at().map(|(d, c)| (*d, c)).collect();
         retired.sort();
         Head {
             base: log.base(),
-            changes: log.changes().map(Change::digest).collect(),
+            changes: log.changes().map(Change::hash).collect(),
             clock: log.clock(),
             previous,
             retired,
@@ -49,7 +49,7 @@ impl Head {
     }
 
     pub fn to_json(&self) -> Value {
-        let text = |d: &Digest| Value::String(d.to_string());
+        let text = |d: &Hash| Value::String(d.to_string());
         json!({
             "base": self.base,
             "changes": self.changes.iter().map(text).collect::<Vec<_>>(),
@@ -66,7 +66,7 @@ impl Head {
         if map.len() != 6 {
             return None;
         }
-        let digest = |v: &Value| v.as_str()?.parse::<Digest>().ok();
+        let hash = |v: &Value| v.as_str()?.parse::<Hash>().ok();
         let maybe = |v: &Value, read: &dyn Fn(&Value) -> Option<_>| match v {
             Value::Null => Some(None),
             v => read(v).map(Some),
@@ -74,20 +74,20 @@ impl Head {
         let base = maybe(map.get("base")?, &|v| v.as_u64())?;
         let previous = match map.get("previous")? {
             Value::Null => None,
-            v => Some(digest(v)?),
+            v => Some(hash(v)?),
         };
         let changes = map
             .get("changes")?
             .as_array()?
             .iter()
-            .map(digest)
+            .map(hash)
             .collect::<Option<Vec<_>>>()?;
         let retired = map
             .get("retired")?
             .as_array()?
             .iter()
             .map(|pair| match pair.as_array()?.as_slice() {
-                [d, c] => Some((digest(d)?, c.as_u64()?)),
+                [d, c] => Some((hash(d)?, c.as_u64()?)),
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()?;
@@ -97,27 +97,27 @@ impl Head {
             clock: map.get("clock")?.as_u64()?,
             previous,
             retired,
-            state: digest(map.get("state")?)?,
+            state: hash(map.get("state")?)?,
         })
     }
 }
 
-/// The digest a head has.
-pub fn head_digest(head: &Head) -> Digest {
-    crate::recipe::digest_of(Recipe::Fj1, HEAD, &canonical_json(&head.to_json()))
+/// The hash a head has.
+pub fn head_hash(head: &Head) -> Hash {
+    crate::recipe::hash_of(Recipe::Fj1, HEAD, &canonical_json(&head.to_json()))
 }
 
 /// Puts a head, and names it.
-pub fn put_head(store: &dyn Store, head: &Head) -> Result<Digest, StoreError> {
+pub fn put_head(store: &dyn Store, head: &Head) -> Result<Hash, StoreError> {
     let body = canonical_json(&head.to_json());
     store::put_object(store, Recipe::Fj1, HEAD, &body)
 }
 
-/// The head under a digest. `Missing` if it isn't held, `Corrupt` if what's
+/// The head under a hash. `Missing` if it isn't held, `Corrupt` if what's
 /// held there isn't a head.
-pub fn get_head(store: &dyn Store, digest: &Digest) -> Result<Head, StoreError> {
-    let object = store.get(digest)?.ok_or(StoreError::Missing(*digest))?;
-    let corrupt = || StoreError::Corrupt(*digest);
+pub fn get_head(store: &dyn Store, hash: &Hash) -> Result<Head, StoreError> {
+    let object = store.get(hash)?.ok_or(StoreError::Missing(*hash))?;
+    let corrupt = || StoreError::Corrupt(*hash);
     if object.kind != HEAD.name() {
         return Err(corrupt());
     }
@@ -145,11 +145,11 @@ pub fn changes_to_take<R: Rules>(
     head: &Head,
 ) -> Result<Vec<Change>, StoreError> {
     let mut taken = Vec::new();
-    for digest in &head.changes {
-        if log.holds(digest) || log.is_retired(digest) {
+    for hash in &head.changes {
+        if log.holds(hash) || log.is_retired(hash) {
             continue;
         }
-        let change = store::get_change(store, digest)?.ok_or(StoreError::Missing(*digest))?;
+        let change = store::get_change(store, hash)?.ok_or(StoreError::Missing(*hash))?;
         if log.base().is_none_or(|base| change.clock() > base) {
             taken.push(change);
         }
@@ -159,16 +159,16 @@ pub fn changes_to_take<R: Rules>(
 
 /// Every head from one back through those it replaced, newest first. A
 /// head that loops back on itself is read once.
-pub fn history(store: &dyn Store, from: &Digest) -> Result<Vec<Digest>, StoreError> {
-    let mut seen = DigestSet::default();
+pub fn history(store: &dyn Store, from: &Hash) -> Result<Vec<Hash>, StoreError> {
+    let mut seen = Hashes::default();
     let mut heads = Vec::new();
     let mut next = Some(*from);
-    while let Some(digest) = next {
-        if !seen.insert(digest) {
+    while let Some(hash) = next {
+        if !seen.insert(hash) {
             break;
         }
-        heads.push(digest);
-        next = get_head(store, &digest)?.previous;
+        heads.push(hash);
+        next = get_head(store, &hash)?.previous;
     }
     Ok(heads)
 }
@@ -191,7 +191,7 @@ mod tests {
             Ok(ClockOrder::of(change))
         }
 
-        fn undoes(&self, _: &Change) -> Result<Option<Digest>, String> {
+        fn undoes(&self, _: &Change) -> Result<Option<Hash>, String> {
             Ok(None)
         }
 
@@ -220,11 +220,11 @@ mod tests {
     fn a_head_round_trips_as_json() {
         let mut log = written(5);
         let first = log.changes().next().unwrap().clone();
-        log.retire(first.digest(), 9);
+        log.retire(first.hash(), 9);
         let state = hash_bytes(BLOB, b"state");
         let head = Head::of_log(&log, state, Some(hash_bytes(BLOB, b"before")));
         assert_eq!(head.changes.len(), 4);
-        assert_eq!(head.retired, vec![(first.digest(), 9)]);
+        assert_eq!(head.retired, vec![(first.hash(), 9)]);
         assert_eq!(Head::of_json(&head.to_json()), Some(head));
     }
 
@@ -251,8 +251,8 @@ mod tests {
         let log = written(100);
         put_changes(&log, &store).unwrap();
         let state = hash_bytes(BLOB, b"0");
-        let digest = put_head(&store, &Head::of_log(&log, state, None)).unwrap();
-        let head = get_head(&store, &digest).unwrap();
+        let hash = put_head(&store, &Head::of_log(&log, state, None)).unwrap();
+        let head = get_head(&store, &hash).unwrap();
         let mut again = Log::new(Sum, 0);
         let taken = changes_to_take(&again, &store, &head).unwrap();
         assert_eq!(taken.len(), 100);
@@ -266,7 +266,7 @@ mod tests {
         let store = MemoryStore::new();
         let log = written(3);
         let head = Head::of_log(&log, hash_bytes(BLOB, b"s"), None);
-        let digest = put_head(&store, &head).unwrap();
+        let hash = put_head(&store, &head).unwrap();
         let fresh = Log::new(Sum, 0);
         assert!(matches!(
             changes_to_take(&fresh, &store, &head),
@@ -279,7 +279,7 @@ mod tests {
         );
         let blob = store::put_object(&store, Recipe::Fb1, BLOB, b"x").unwrap();
         assert_eq!(get_head(&store, &blob), Err(StoreError::Corrupt(blob)));
-        assert_eq!(history(&store, &digest).unwrap(), vec![digest]);
+        assert_eq!(history(&store, &hash).unwrap(), vec![hash]);
     }
 
     #[test]
@@ -291,9 +291,9 @@ mod tests {
         let mut heads = Vec::new();
         for _ in 0..5 {
             log.write("a", b"1").unwrap();
-            let digest = put_head(&store, &Head::of_log(&log, state, previous)).unwrap();
-            heads.push(digest);
-            previous = Some(digest);
+            let hash = put_head(&store, &Head::of_log(&log, state, previous)).unwrap();
+            heads.push(hash);
+            previous = Some(hash);
         }
         heads.reverse();
         assert_eq!(history(&store, &heads[0]).unwrap(), heads);
