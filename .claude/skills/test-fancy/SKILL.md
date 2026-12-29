@@ -1,0 +1,18 @@
+---
+name: test-fancy
+description: Build what's needed and run every test suite a change could have broken, across fancy, fancy_types, conflux and star_seed. Use when a change is finished, before a commit, or when asked to run the tests.
+argument-hint: "[all]"
+---
+Test what the current changes could have broken. With `all`, run everything: $ARGUMENTS
+
+1. See what changed: `git status --short` and `git diff --stat HEAD`.
+2. Pick the suites:
+   - `src/fancy`, `tests`, `benchmarks`: the root suite.
+   - `fancy_types`: its own, then `conflux` and `star_seed`, which are built on it.
+   - `conflux` or `star_seed`: its own.
+3. If Rust changed, build it before any Python runs:
+   - `fancy_types/crates`: in `fancy_types`, run `cargo test`, `cargo clippy --workspace`, then `scripts/build_core python3.12 python3.15`. Each Python needs its own build: name every one that `src/fancy_types/` holds a `_core` for.
+   - `star_seed/native`: `star_seed/scripts/build_native`.
+4. Run each suite from its own folder with `pytest -q`. For `star_seed` add `tests`; it takes over a minute, so run it last.
+5. For each failure, find out whether the change caused it. If the test and the code don't share anything with the change, check it at HEAD in a temporary `git worktree` (build the core there first). Don't stash or discard work in this checkout.
+6. Report the counts per suite as pytest printed them. List failures the change caused apart from those already there. Never edit a test only to make it pass: say what it expected and what it got.

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# check_native_built - stop a Python test run that would load out-of-date Rust.
+#
+#   echo '{"tool_input": {"command": "pytest"}}' | check_native_built
+#
+# Exits 2, which blocks the command and tells Claude what to build, when Rust
+# source is newer than a built library. A library never built is let through:
+# fancy_types fails to import without one, and star_seed runs its Python.
+
+# check_native_built_library <library> <build command> <source>...
+function check_native_built_library()
+{
+    local _library="$1"
+    local _build="$2"
+    shift 2
+    [[ -f "$_library" ]] || return 0
+    local _newer
+    _newer="$(find "$@" \( -name '*.rs' -o -name 'Cargo.*' \) -newer "$_library" 2>/dev/null | head -n 1)"
+    [[ -z "$_newer" ]] && return 0
+    echo "check_native_built: $(basename "$_library") is older than $_newer. Run: $_build" >&2
+    return 1
+}
+
+function check_native_built()
+{
+    local _root
+    local _command
+    local _library
+    local _tag
+    local _status=0
+    _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 0
+    _command="$(jq -r '.tool_input.command // empty')" || return 0
+    [[ "$_command" =~ pytest|unittest|bench_fancy|benchmarks/run ]] || return 0
+    # A command that builds first is fine.
+    [[ "$_command" =~ build_core|build_native ]] && return 0
+
+    local _types="$_root/fancy_types"
+    for _library in "$_types"/src/fancy_types/_core.cpython-*.so; do
+        # _core.cpython-312-darwin.so -> 3.12
+        _tag="${_library##*/_core.cpython-}"
+        _tag="${_tag%%-*}"
+        check_native_built_library "$_library" \
+            "$_types/scripts/build_core python${_tag:0:1}.${_tag:1}" \
+            "$_types/crates" "$_types/Cargo.toml" "$_types/Cargo.lock" || _status=2
+    done
+    local _seed="$_root/star_seed"
+    for _library in "$_seed"/src/star_seed/libstar_core.{dylib,so}; do
+        check_native_built_library "$_library" "$_seed/scripts/build_native" \
+            "$_seed/native/src" "$_seed/native/Cargo.toml" "$_seed/native/Cargo.lock" || _status=2
+    done
+    return "$_status"
+}
+
+check_native_built || exit 2

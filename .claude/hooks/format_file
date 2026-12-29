@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# format_file - format the file Claude just edited, with black or rustfmt.
+#
+#   echo '{"tool_input": {"file_path": "/repo/a.py"}}' | format_file
+#
+# A file whose committed version wasn't formatted is left alone, so an edit
+# never brings a whole-file reformat with it.
+
+# VS Code started from the Dock may not have these on PATH.
+PATH="$PATH:$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+
+function format_file_python()
+{
+    if command -v black >/dev/null; then
+        black -q "$@"
+    else
+        python3.12 -m black -q "$@"
+    fi
+}
+
+function format_file_rust()
+{
+    rustfmt --edition 2024 "$@"
+}
+
+# Is the committed version formatted? A file not committed yet counts as yes.
+function format_file_was_formatted()
+{
+    local _file="$1"
+    local _dir
+    local _committed
+    _dir="$(dirname "$_file")"
+    _committed="$(git -C "$_dir" show "HEAD:./$(basename "$_file")" 2>/dev/null)" || return 0
+    case "$_file" in
+        *.py) printf '%s\n' "$_committed" | format_file_python --check - 2>/dev/null ;;
+        # rustfmt --check exits 0 on piped input whatever it finds, but prints a diff.
+        *.rs) [[ -z "$(printf '%s\n' "$_committed" | format_file_rust --check 2>/dev/null)" ]] ;;
+    esac
+}
+
+function format_file()
+{
+    local _file
+    _file="$(jq -r '.tool_input.file_path // empty')" || return 1
+    [[ -f "$_file" ]] || return 0
+    case "$_file" in
+        *.py)
+            if ! format_file_python --version >/dev/null 2>&1; then
+                echo "format_file: no black (python3.12 -m pip install black)" >&2
+                return 1
+            fi
+            format_file_was_formatted "$_file" || return 0
+            format_file_python -- "$_file"
+            ;;
+        *.rs)
+            format_file_was_formatted "$_file" || return 0
+            format_file_rust -- "$_file"
+            ;;
+    esac
+}
+
+format_file || exit 1

@@ -10,3 +10,4 @@ dist/
 cc-copy/
 .zsh_history
 runs/*
+.claude/settings.local.json
