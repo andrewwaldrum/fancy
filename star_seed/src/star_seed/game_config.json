@@ -169,12 +169,7 @@
     "strategy_of": {
       "you": "grid", 
       "player-1": "couriers", 
-      "player-2": "drills",
-      "player-3": "swarm",
-      "player-4": "grid",
-      "player-5": "couriers",
-      "player-6": "drills",
-      "player-7": "swarm"
+      "player-2": "swarm"
     }
   },
 
