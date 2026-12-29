@@ -26,9 +26,11 @@ fancy_types/
   src/fancy_types/dependent.py    Dependent: a Value pinning what a thing depends on
   src/fancy_types/domains.py      Domain, Domains: named parts and their versions
   src/fancy_types/lists.py        as_list: one value or many, as a list
-  src/fancy_types/store.py        Store, Refs: content by digest, names; in a directory or memory, composed
+  src/fancy_types/store.py        Store, Refs: content by digest, names; packed, loose or in memory, composed
+  src/fancy_types/at_rest.py      a Versioned at rest: save, load, settle under a ref; write-through
   crates/fancy_core/              the Rust core: recipes, Change, the log, values, required, horizon,
-                                  dependent graphs, domains, stores and refs, the corpus checker
+                                  dependent graphs, domains, stores (packed, loose, memory) and refs,
+                                  the corpus checker
   crates/fancy_py/                its Python binding, fancy_types._core
   corpus/                         golden cases pinning every recipe, byte for byte
   bench/                          benchmarks; docs/baseline.md has the numbers
@@ -124,13 +126,24 @@ changed only by compare-and-swap. The default is git-like:
 from fancy_types import repository
 from fancy_types.store import cached, layered, placed, kept
 
-home = repository("data")          # data/objects/<recipe>/<2 hex>/<62 hex>, data/refs/<name>
+home = repository("data")          # data/packs/<n>.pack, data/refs/<name>
 digest = home.store.put_value({"tick": 3})
 home.refs.swap("heads/you", None, digest)      # True: it wasn't there
 
 fast = cached(home.store, 64 << 20)            # a hydration cache, by bytes
 by_size = placed(lambda meta: int(meta.size > 4096), [fast, big_store])
+home.store.retain(lambda meta: meta.kind != "change" or meta.clock > 800)
 ```
+
+Objects are packed, appended many to a file, so a put is one write and a
+store of a million changes is a few files. `retain(keep)` is the one way
+anything leaves a store; on a pack store it also packs the files together.
+`dir_store(root)` keeps a file per object instead, as git's loose objects.
+
+A log goes at rest under a ref: `save(log, home, "heads/you")` puts its
+changes and a head and swaps the ref (merging first whatever the ref
+named), `load` fills a fresh log from it, and `settle` folds history into a
+keyframe that leaves memory but stays in the store (`fancy_types/at_rest.py`).
 
 `repository()` with no root is memory only. Each composition takes the
 core's stores or any object with `put(digest, kind, body)`, `get(digest)`,

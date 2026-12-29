@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 
+from fancy_types.change import Change
 from fancy_types.hashing import short_of
 
 from conflux.vcs import commands as cmd
@@ -61,9 +62,16 @@ def run_cat_file(ctx: Context) -> None:
         sys.stdout.buffer.write(body)
         sys.stdout.flush()
         return
-    data = json.loads(body)
     if kind == "change":
-        data["payload"] = json.loads(data["payload"])
+        change = Change.of_body(body)
+        data = {
+            "clock": change.clock,
+            "replica": change.replica,
+            "covers": list(change.covers),
+            "payload": json.loads(change.payload),
+        }
+    else:
+        data = json.loads(body)
     print(f"{kind} {found[0]}")
     print(json.dumps(data, indent=2, sort_keys=True))
 

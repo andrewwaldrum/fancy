@@ -166,7 +166,16 @@
       "drills": "bots:2 factory:1 solar:1 lines addon:drill solar:3 lines tower",
       "swarm": "bots:5 factory:1 solar:3 lines bots:6 tower"
     },
-    "strategy_of": {"you": "grid", "player-1": "couriers", "player-2": "drills"}
+    "strategy_of": {
+      "you": "grid", 
+      "player-1": "couriers", 
+      "player-2": "drills",
+      "player-3": "swarm",
+      "player-4": "grid",
+      "player-5": "couriers",
+      "player-6": "drills",
+      "player-7": "swarm"
+    }
   },
 
   "controls": {

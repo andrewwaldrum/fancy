@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
+use fancy_core::pack::PackStore;
 use fancy_core::recipe::{self, Digest, Recipe};
 use fancy_core::store::{
     self, Cached, DirRefs, DirStore, Kept, Layered, MemoryRefs, MemoryStore, Meta, Object, Placed,
@@ -41,11 +42,12 @@ pub(crate) fn py_store_error(error: StoreError) -> PyErr {
     match error {
         StoreError::Io { .. } => PyOSError::new_err(text),
         StoreError::Locked(_) => PyFileExistsError::new_err(text),
+        StoreError::Missing(_) => pyo3::exceptions::PyKeyError::new_err(text),
         _ => PyValueError::new_err(text),
     }
 }
 
-fn done<T>(result: Result<T, StoreError>) -> PyResult<T> {
+pub(crate) fn done<T>(result: Result<T, StoreError>) -> PyResult<T> {
     result.map_err(py_store_error)
 }
 
@@ -133,7 +135,7 @@ impl Store for PythonStore {
 }
 
 /// The core's store inside a Store, or a Python object as one.
-fn store_of(object: &Bound<'_, PyAny>) -> PyResult<SharedStore> {
+pub(crate) fn store_of(object: &Bound<'_, PyAny>) -> PyResult<SharedStore> {
     if let Ok(native) = object.cast::<PyStore>() {
         return Ok(native.get().inner.clone());
     }
@@ -281,6 +283,18 @@ impl PyStore {
         PySet::new(py, digests.iter().map(|d| d.to_string()))
     }
 
+    /// Drops every object `keep(meta)` is false of, and returns how many
+    /// went: the one way anything leaves a store. `keep` mustn't use the
+    /// store. RuntimeError from a store that can't drop anything.
+    fn retain(&self, py: Python<'_>, keep: Py<PyAny>) -> PyResult<usize> {
+        let keep = move |meta: &Meta| {
+            Python::attach(|py| keep.bind(py).call1((PyMeta::of(meta),))?.is_truthy())
+                .map_err(kept_raised)
+        };
+        let store = &self.inner;
+        done(py.detach(|| store.retain(&keep)))
+    }
+
     fn __repr__(&self) -> String {
         self.about.clone()
     }
@@ -298,6 +312,15 @@ pub(crate) fn memory_store() -> PyStore {
 pub(crate) fn dir_store(root: std::path::PathBuf) -> PyStore {
     let about = format!("dir_store({:?})", root.display().to_string());
     made(DirStore::new(root), about)
+}
+
+/// A store in a directory, many objects to a file: records appended to
+/// `<root>/packs/<n>.pack`, indexed in memory. Processes can share one.
+/// Made when first put to.
+#[pyfunction]
+pub(crate) fn pack_store(root: std::path::PathBuf) -> PyStore {
+    let about = format!("pack_store({:?})", root.display().to_string());
+    made(PackStore::new(root), about)
 }
 
 /// A store read through a cache in memory of at most `budget` bytes: the
@@ -468,3 +491,52 @@ pub(crate) fn dir_refs(root: std::path::PathBuf) -> PyRefs {
 }
 
 // endregion
+
+// region: heads
+
+/// The head under a digest, as its JSON: `base`, `changes`, `clock`,
+/// `previous`, `retired`, `state`. KeyError if it isn't held, ValueError
+/// if what's held isn't a head.
+#[pyfunction]
+pub(crate) fn read_head<'py>(
+    py: Python<'py>,
+    store: &Bound<'py, PyAny>,
+    digest: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let store = store_of(store)?;
+    let digest = digest_of_text(digest)?;
+    let head = done(py.detach(|| fancy_core::rest::get_head(store.as_ref(), &digest)))?;
+    py_of_json(py, &head.to_json())
+}
+
+/// Every head from `digest` back through those it replaced, newest first.
+#[pyfunction]
+pub(crate) fn head_history(
+    py: Python<'_>,
+    store: &Bound<'_, PyAny>,
+    digest: &str,
+) -> PyResult<Vec<String>> {
+    let store = store_of(store)?;
+    let digest = digest_of_text(digest)?;
+    let heads = done(py.detach(|| fancy_core::rest::history(store.as_ref(), &digest)))?;
+    Ok(heads.iter().map(|d| d.to_string()).collect())
+}
+
+// endregion
+
+/// Where a head starts: `(base, state, previous)`, without its changes.
+#[pyfunction]
+pub(crate) fn head_start(
+    py: Python<'_>,
+    store: &Bound<'_, PyAny>,
+    digest: &str,
+) -> PyResult<(Option<u64>, String, Option<String>)> {
+    let store = store_of(store)?;
+    let digest = digest_of_text(digest)?;
+    let head = done(py.detach(|| fancy_core::rest::get_head(store.as_ref(), &digest)))?;
+    Ok((
+        head.base,
+        head.state.to_string(),
+        head.previous.map(|d| d.to_string()),
+    ))
+}

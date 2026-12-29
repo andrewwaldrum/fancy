@@ -25,10 +25,12 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
 from fancy_types.change import OrderKey, clock_order
+from fancy_types.store import Refs, dir_refs
 
 from .objects import (
     Files,
@@ -214,7 +216,11 @@ def require_work_tree(repo: Repo) -> None:
 # Refs and HEAD
 # ===================================================================
 
-VALID_NAME = re.compile(r"^(?!/)(?!.*//)(?!.*\.\.)[A-Za-z0-9._/-]+(?<!/)$")
+VALID_NAME = re.compile(
+    r"^(?!/)(?!.*//)(?!.*\.\.)(?!\.)(?!.*/\.)[A-Za-z0-9._/-]+(?<!/)$"
+)
+"""Letters, digits, '.', '_', '-' in parts split by '/': none empty, none
+starting with '.' (so every name is a fancy_types ref name too)."""
 
 
 def check_name(name: str, what: str = "name") -> str:
@@ -228,39 +234,66 @@ def check_name(name: str, what: str = "name") -> str:
     return name
 
 
+@lru_cache(maxsize=64)
+def refs_at(dir: Path) -> Refs:
+    """The refs under a repository's `refs/` (a fancy_types directory refs)."""
+    return dir_refs(dir)
+
+
+def ref_name(ref: str) -> str:
+    """A ref's name under `refs/`: "refs/heads/main" -> "heads/main".
+
+    Raises:
+        RepoError: If it isn't under `refs/`.
+    """
+    if not ref.startswith("refs/"):
+        raise RepoError(f"not a ref: {ref!r}")
+    return ref[len("refs/") :]
+
+
 def read_ref(repo: Repo, ref: str) -> Id | None:
-    """Returns the commit a ref ("refs/heads/main") points at, if it exists."""
-    path = repo.dir / ref
-    return path.read_text().strip() if path.is_file() else None
+    """Returns the commit a ref ("refs/heads/main") points at, if it exists
+    (a name no ref can have, such as "refs/heads/HEAD~1", doesn't)."""
+    try:
+        return refs_at(repo.dir).read(ref_name(ref))
+    except ValueError:
+        if VALID_NAME.match(ref):
+            raise  # a ref there, but damaged
+        return None
 
 
 def write_ref(repo: Repo, ref: str, oid: Id) -> None:
-    """Points a ref at a commit. Readers never see a half-written ref."""
-    path = repo.dir / ref
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(oid + "\n")
-    tmp.replace(path)
+    """Points a ref at a commit, by compare-and-swap from what it pointed
+    at. Readers never see a half-written ref."""
+    refs, name = refs_at(repo.dir), ref_name(ref)
+    while not refs.swap(name, refs.read(name), oid):
+        pass  # moved between the read and the swap: go again
 
 
 def delete_ref(repo: Repo, ref: str) -> None:
-    path = repo.dir / ref
-    path.unlink()
-    for parent in path.parents:
-        if parent == repo.dir / "refs" or any(parent.iterdir()):
+    """Removes a ref, and the folders it leaves empty.
+
+    Raises:
+        FileNotFoundError: If it isn't there.
+    """
+    refs, name = refs_at(repo.dir), ref_name(ref)
+    current = refs.read(name)
+    if current is None or not refs.swap(name, current, None):
+        raise FileNotFoundError(ref)
+    for parent in (repo.dir / ref).parents:
+        if parent == repo.dir / "refs" or not parent.is_dir() or any(parent.iterdir()):
             break
         parent.rmdir()
 
 
 def list_refs(repo: Repo, prefix: str) -> dict[str, Id]:
     """Returns the refs under `prefix` ("refs/heads"), by short name."""
-    base = repo.dir / prefix
-    if not base.is_dir():
-        return {}
+    refs = refs_at(repo.dir)
+    under = ref_name(prefix.rstrip("/") + "/")
     return {
-        path.relative_to(base).as_posix(): path.read_text().strip()
-        for path in sorted(base.rglob("*"))
-        if path.is_file()
+        name[len(under) :]: refs.read(name)
+        for name in refs.names()
+        if name.startswith(under)
     }
 
 

@@ -18,6 +18,7 @@ from fancy_types.store import (
     layered,
     memory_refs,
     memory_store,
+    pack_store,
     placed,
     repository,
 )
@@ -55,8 +56,48 @@ class DictStore:
 class Contract:
     """What every store does. Subclasses say how to make one."""
 
+    can_drop = True
+    """Whether it can drop what it holds: one of your own can't."""
+
     def make(self):
         raise NotImplementedError
+
+    def test_retain_drops_what_keep_says_to(self):
+        late = Change(5, "r", b"{}")
+        early = Change(1, "r", b"{}")
+        self.store.put_changes([early, late])
+        blob = self.store.put(b"stays")
+        seen = []
+
+        def keep(meta):
+            seen.append(meta)
+            return meta.clock is None or meta.clock > 3
+
+        if not self.can_drop:
+            with self.assertRaises(RuntimeError):
+                self.store.retain(keep)
+            return
+        self.assertEqual(self.store.retain(keep), 1)
+        self.assertEqual(self.store.digests(), {blob, late.digest()})
+        self.assertIsNone(self.store.get_change(early.digest()))
+        self.assertNotIn(early.digest(), self.store)
+        self.assertEqual({m.kind for m in seen}, {"change", "blob"})
+        self.assertEqual(self.store.retain(keep), 0)
+        self.assertEqual(self.store.retain(lambda meta: False), 2)
+        self.assertEqual(self.store.digests(), set())
+        self.assertEqual(self.store.retain(lambda meta: False), 0, "nothing")
+
+    def test_what_keep_raises_reaches_you_and_drops_nothing(self):
+        if not self.can_drop:
+            return
+        digest = self.store.put(b"x")
+
+        def keep(meta):
+            raise LookupError("not today")
+
+        with self.assertRaisesRegex(LookupError, "not today"):
+            self.store.retain(keep)
+        self.assertIn(digest, self.store)
 
     def setUp(self):
         self.temporary = TemporaryDirectory()
@@ -184,9 +225,92 @@ class DirStoreTests(Contract, unittest.TestCase):
             dir_store(blocked).put(b"x")
 
 
+class PackStoreTests(Contract, unittest.TestCase):
+    def make(self):
+        return pack_store(self.root)
+
+    def packs(self):
+        return sorted(p.name for p in (self.root / "packs").glob("*.pack"))
+
+    def test_many_objects_are_one_file(self):
+        self.store.put_changes([Change(i, "r", b"{}") for i in range(500)])
+        self.assertEqual(self.packs(), ["1.pack"])
+        self.assertEqual(
+            sorted(p.name for p in (self.root / "packs").iterdir()),
+            ["1.pack", "lock"],
+        )
+
+    def test_its_all_there_after_a_restart(self):
+        digest = self.store.put_value([1, 2])
+        again = pack_store(self.root)
+        self.assertEqual(again.get_value(digest), [1, 2])
+
+    def test_two_stores_on_one_directory_share_it(self):
+        other = pack_store(self.root)
+        mine = self.store.put(b"mine")
+        theirs = other.put(b"theirs")
+        self.assertEqual(self.store.get(theirs), ("blob", b"theirs"))
+        self.assertIn(mine, other)
+        self.assertEqual(self.packs(), ["1.pack"])
+
+    def test_retain_writes_a_new_pack_and_removes_the_old(self):
+        gone, stays = self.store.put(b"gone"), self.store.put(b"stays")
+        self.assertEqual(self.store.retain(lambda m: m.digest == stays), 1)
+        self.assertEqual(self.packs(), ["2.pack"])
+        self.assertEqual(pack_store(self.root).digests(), {stays})
+        self.assertNotIn(gone, pack_store(self.root))
+        self.store.retain(lambda m: True)
+        self.assertEqual(self.packs(), ["2.pack"], "nothing dropped: not rewritten")
+
+    def test_a_crash_mid_write_loses_only_that_write(self):
+        digest = self.store.put(b"whole")
+        with (self.root / "packs" / "1.pack").open("ab") as pack:
+            pack.write(b"\x64\0\0\0\x01partial")
+        again = pack_store(self.root)
+        self.assertEqual(again.digests(), {digest})
+        after = again.put(b"after")
+        self.assertEqual(self.packs(), ["1.pack", "2.pack"])
+        self.assertEqual(pack_store(self.root).digests(), {digest, after})
+
+    def test_a_damaged_pack_is_found(self):
+        digest = self.store.put(b"good")
+        path = self.root / "packs" / "1.pack"
+        path.write_bytes(path.read_bytes()[:-4] + b"evil")
+        with self.assertRaises(ValueError):
+            pack_store(self.root).get(digest)
+        path.write_bytes(b"not a pack")
+        with self.assertRaisesRegex(OSError, "not a pack"):
+            pack_store(self.root).digests()
+
+    def test_nothing_there_is_an_empty_store(self):
+        self.assertEqual(pack_store(self.root / "not" / "yet").digests(), set())
+
+    def test_a_file_where_the_root_should_be_is_an_os_error(self):
+        blocked = self.root / "file"
+        blocked.write_text("in the way")
+        with self.assertRaises(OSError):
+            pack_store(blocked).put(b"x")
+
+    def test_threads_put_at_once(self):
+        stores = [self.store, pack_store(self.root)]
+
+        def put_some(index):
+            store = stores[index % 2]
+            store.put_changes([Change(i, f"r{index % 3}", b"{}") for i in range(300)])
+
+        threads = [threading.Thread(target=put_some, args=(i,)) for i in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(pack_store(self.root).digests()), 900)
+
+
 class PythonStoreTests(Contract, unittest.TestCase):
     """A store of your own, passed through a composition so the core
     calls it."""
+
+    can_drop = False
 
     def make(self):
         self.mine = DictStore()
@@ -194,6 +318,8 @@ class PythonStoreTests(Contract, unittest.TestCase):
 
 
 class CachedTests(Contract, unittest.TestCase):
+    can_drop = False
+
     def make(self):
         self.mine = DictStore()
         return cached(self.mine, 1000)
@@ -293,6 +419,8 @@ class PlacedTests(Contract, unittest.TestCase):
 
 
 class KeptTests(Contract, unittest.TestCase):
+    can_drop = False
+
     def make(self):
         self.mine = DictStore()
         return kept(lambda meta: meta.kind == "change", self.mine)
@@ -503,6 +631,7 @@ class RepositoryTests(unittest.TestCase):
             self.assertEqual(
                 again.store.get_value(again.refs.read("head")), {"state": 1}
             )
+            self.assertTrue((Path(root) / "packs" / "1.pack").exists(), "packed")
 
 
 # endregion
@@ -519,6 +648,8 @@ class PerformanceTests(unittest.TestCase):
             for name, store in (
                 ("memory", memory_store()),
                 ("dir", dir_store(root)),
+                ("pack", pack_store(Path(root) / "p")),
+                ("cached pack", cached(pack_store(Path(root) / "cp"), 1 << 24)),
                 ("cached dir", cached(dir_store(Path(root) / "c"), 1 << 24)),
                 ("your dict", cached(DictStore(), 0)),
             ):

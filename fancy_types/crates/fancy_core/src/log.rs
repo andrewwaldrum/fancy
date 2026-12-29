@@ -308,6 +308,11 @@ impl<R: Rules> Log<R> {
         self.retired.keys()
     }
 
+    /// The retired digests, each with the clock it was retired at.
+    pub fn retired_at(&self) -> impl Iterator<Item = (&Digest, u64)> {
+        self.retired.iter().map(|(digest, clock)| (digest, *clock))
+    }
+
     /// Every change held, in apply order.
     pub fn changes(&self) -> impl Iterator<Item = &Change> {
         self.order

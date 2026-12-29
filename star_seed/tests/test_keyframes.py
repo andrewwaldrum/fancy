@@ -30,7 +30,12 @@ from star_seed.session import (
 )
 from star_seed.store import (
     Recipe,
-    CHANGES_FILE,
+    KEYFRAME_REF,
+    RECIPE_REF,
+    StoreError,
+    point,
+    home_of,
+    read_recipe,
     compact_store,
     journal_to,
     load_store,
@@ -269,7 +274,8 @@ def test_a_compacted_store_loads_the_same_game(played, tmp_path):
     open_store(tmp_path, Recipe("x", SMALL, False))
     compact_store(tmp_path, ledger)
     assert read_keyframe(tmp_path).clock == ledger.base_clock
-    assert len(read_changes(tmp_path)) == len(ledger.arrivals)
+    after = [c for c in ledger.arrivals if c.clock > ledger.base_clock]
+    assert len(read_changes(tmp_path)) == len(after)
     fresh = make_ledger(session.world, "player-2")
     load_store(tmp_path, fresh)
     assert fresh.digest() == ledger.digest()
@@ -288,16 +294,70 @@ def test_replay_starts_from_the_newest_keyframe(played, tmp_path):
     assert ledger.digest() == session.peers[YOU].ledger.digest()
 
 
-def test_the_journal_follows_a_compacted_file(played, tmp_path):
+def test_the_journal_puts_each_change_before_and_after_a_compaction(played, tmp_path):
     session, _ = played
     ledger = session.peers[YOU].ledger
     open_store(tmp_path, Recipe("x", SMALL, False))
     journal = journal_to(tmp_path)
-    journal(ledger.arrivals[0])
+    late = ledger.latest_clock() + 1
+    before, after = Change(late, "a", b"before"), Change(late + 1, "a", b"after")
+    journal(before)
     compact_store(tmp_path, ledger)
-    journal(ledger.arrivals[-1])
-    lines = (tmp_path / CHANGES_FILE).read_text().splitlines()
-    assert len(lines) == len(ledger.arrivals) + 1
+    journal(after)
+    journal(after)  # twice is once
+    kept = [change.digest() for change in read_changes(tmp_path)]
+    assert kept[-2:] == [before.digest(), after.digest()]
+    assert len(kept) == len(set(kept))
+
+
+def test_a_compaction_drops_what_the_keyframe_folds_in(played, tmp_path):
+    session, _ = played
+    ledger = session.peers[YOU].ledger
+    open_store(tmp_path, Recipe("x", SMALL, False))
+    old = Change(ledger.base_clock, "old", b"x")  # at the keyframe: folded in
+    journal_to(tmp_path)(old)
+    first = Keyframe(ledger.base_clock - 1, {"an": "older keyframe"})
+    point(
+        tmp_path, KEYFRAME_REF, {"clock": first.clock, "state": first.state}, "keyframe"
+    )
+    before = home_of(tmp_path).refs.read(KEYFRAME_REF)
+    compact_store(tmp_path, ledger)
+    store = home_of(tmp_path).store
+    assert old.digest() not in store
+    assert before not in store, "the keyframe before it"
+    assert home_of(tmp_path).refs.read(RECIPE_REF) in store
+    after = {c.digest() for c in ledger.arrivals if c.clock > ledger.base_clock}
+    changes = {d for d in store.digests() if store.get(d)[0] == "change"}
+    assert changes == after
+    assert len(store.digests()) == len(after) + 2  # the recipe and the keyframe
+    packs = list((tmp_path / "packs").glob("*.pack"))
+    assert len(packs) == 1, "one file, whatever the game's length"
+
+
+def test_a_resumed_peer_reads_only_the_live_window(played, tmp_path):
+    session, _ = played
+    ledger = session.peers[YOU].ledger
+    open_store(tmp_path, Recipe("x", SMALL, False))
+    journal = journal_to(tmp_path)
+    for change in ledger.arrivals:
+        journal(change)
+    compact_store(tmp_path, ledger)
+    fresh = make_ledger(session.world, YOU)
+    load_store(tmp_path, fresh)
+    assert fresh.digest() == ledger.digest()
+    live = [c for c in ledger.arrivals if c.clock > ledger.base_clock]
+    assert len(read_changes(tmp_path)) == len(live)
+
+
+def test_a_damaged_store_says_where(tmp_path):
+    open_store(tmp_path, Recipe("x", SMALL, False))
+    pack = tmp_path / "packs" / "1.pack"
+    pack.write_bytes(pack.read_bytes()[:-2] + b"!}")  # the recipe's last bytes
+    with pytest.raises(StoreError, match="recipe"):
+        read_recipe(tmp_path)
+    (tmp_path / "refs" / RECIPE_REF).write_text("not a digest")
+    with pytest.raises(StoreError, match="recipe"):
+        read_recipe(tmp_path)
 
 
 def test_a_store_without_a_keyframe_loads_as_before(tmp_path):

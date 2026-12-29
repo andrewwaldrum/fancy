@@ -90,6 +90,8 @@ The body is the bytes as given.
 | `instance` | `fb1` | a conflux instance: files to blob ids, as canonical JSON | conflux |
 | `commit` | `fb1` | a conflux commit, as canonical JSON | conflux |
 | `state` | `fb1` | a conflux journal state, as canonical JSON | conflux |
+| `log-state` | `fj1` | the state a log starts from (its initial state or keyframe), as the JSON its codec makes | logs at rest (`at_rest.py`) |
+| `head` | `fj1` | a log at rest: `{"base", "changes", "clock", "previous", "retired", "state"}` (see `fancy_core/src/rest.rs`) | logs at rest |
 | `undo-target` | `fb1` | the text of an undo target that isn't a digest | the log (cancels nothing) |
 
 New kinds need no change to a recipe; listing them here keeps them known.

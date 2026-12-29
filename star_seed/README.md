@@ -230,10 +230,15 @@ the ground hides show as glowing ghosts.
 - **The world is its seed and the changes made to it.** The terrain is
   never stored: the seed regenerates it. All that differs is the marks,
   `"split"` or `"gone"` per cell, which is exactly what was dug, mined
-  and blasted: the carved view draws it. A store holds `recipe.json`
-  (with the seed), `keyframe.json` (the state, marks included, at the
-  latest clock every peer agreed on), and `changes.txt` (the changes
-  after it), replayed on load. `replay runs/*` groups stores by
+  and blasted: the carved view draws it. A store is a fancy_types
+  repository, git-like: every change is an object, appended to a pack as
+  it arrives, and two refs name the recipe (with the seed) and the keyframe
+  (the state, marks included, at the latest clock every peer agreed on).
+  Compacting drops what the keyframe folds in (the changes at or before
+  it, and the keyframe before), so a store is about five files and holds
+  only what the rolling sync still needs, and a load reads just that and
+  replays it. (Stores from before this layout aren't read: start afresh.)
+  `replay runs/*` groups stores by
   world and replays each, from the newest keyframe among them, to the
   same final state hash whatever the order.
 - **Changes are compact lines** (`codec.py`). The effect kinds are known,

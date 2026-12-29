@@ -77,6 +77,20 @@ impl PyChange {
         )
     }
 
+    /// The body this change is hashed and kept by: the canonical JSON of
+    /// `[clock, replica, covers]`, a newline, then the payload.
+    fn body<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.inner.body())
+    }
+
+    /// The change a body stands for. ValueError if it isn't one.
+    #[staticmethod]
+    fn of_body(body: &[u8]) -> PyResult<PyChange> {
+        Change::of_body(body)
+            .map(PyChange::of)
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("not a change body"))
+    }
+
     /// The digest that names this change (recipe fb1, kind "change").
     fn digest(&self) -> String {
         self.inner.digest().to_string()

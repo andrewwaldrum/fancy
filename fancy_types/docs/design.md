@@ -292,24 +292,49 @@ Data at rest is in files; data in use is in memory; between them is a thin
 layer that loads what is asked for.
 
 ```
-<root>/objects/<recipe>/<2 hex>/<62 hex>    one file per object, never changed
-<root>/refs/<name>                          a hash, as text
+<root>/packs/<n>.pack    objects, appended one after another
+<root>/packs/lock        held while appending or repacking
+<root>/refs/<name>       a hash, as text
 ```
 
-- **Objects** are written once: to a temporary file, then renamed into
-  place. A file already there is left alone, since same name means same
-  content. Nothing is compressed by default.
+- **Objects** are packed: `repository(root)` is a `pack_store`. A pack is a
+  header (`fpack 1\n`), then records, each `u32 LE size ‖ recipe byte ‖
+  32-byte digest ‖ kind ‖ 0 ‖ body`. A put is one append to an open file;
+  an object already held isn't written again. Nothing is compressed by
+  default.
+- **The index** (digest to pack and offset) is in memory. It is built by
+  reading the packs the first time it's needed, and brought up to date by
+  reading only what was appended since, whenever a digest isn't found. So
+  processes can share a store: appends take `packs/lock`, and each sees
+  what the others put.
+- **A crash** mid-append leaves a record cut short at the end of a pack.
+  Reading stops there, and the next put starts a new pack, so nothing after
+  it is lost. A pack past 64 MiB is full, and the next put starts a new one
+  too. A damaged record (a recipe byte that isn't one) is an error; a
+  damaged body is found when it's read, as every object is checked against
+  its digest.
+- **Dropping** is `retain(keep)`, on every store: `keep(meta)` sees each
+  object's kind, size, and a change's clock and replica, and what it's false
+  of goes. A pack store writes what it keeps to a new pack, syncs it, and
+  removes the old ones, so retaining also packs a store's files together.
+  It's the one way anything leaves a store.
+- **Loose objects**, one file each as git keeps them, are `dir_store(root)`:
+  `<root>/objects/<recipe>/<2 hex>/<62 hex>`, written to a temporary file
+  and renamed into place. conflux uses it.
 - **Refs** are swapped the way git does it: a lock file, a re-read to check
   the expected hash, then a rename.
 - **In memory** is only what is in use: a log's working state, the changes
   after its base keyframe, and its memo.
 - **Hydration** is light by default: an object is read and decoded when
-  something asks for it, and kept in a small cache bounded by bytes. There
-  is no index, no database and nothing running in the background.
+  something asks for it, and kept in a small cache bounded by bytes. The
+  only index is a pack store's, in memory; there is no database and nothing
+  running in the background.
 - **With no root**, a store is memory only, as every `Versioned` is today.
 - **Cost** (phase 3, `tests/test_store.py`): putting 10,000 changes takes
-  about 2 ms in memory and 1.9 s in a directory (a file each, as git's loose
-  objects); reading them back, 9 ms and 230 ms, or 9 ms through `cached`.
+  about 2 ms in memory, 61 ms packed and 1.7 s loose (a file each);
+  reading them back takes 9 ms, 19 ms and 230 ms, or 10 ms through
+  `cached`. In Rust, 10,000 small objects put in 78 ms, a fresh store
+  indexes them in 0.5 ms, and keeping half of them takes 26 ms.
 
 ### More, composed with functions
 
@@ -320,8 +345,7 @@ pass:
 - `placed(choose, stores)`: `choose(meta) -> store` decides where each item
   goes;
 - `kept(keep, store)`: `keep(meta) -> bool` decides what stays resident;
-- wrappers for compression, packing many objects into one file, or
-  encryption, each a store over a store;
+- wrappers for compression or encryption, each a store over a store;
 - databases (SQLite, Postgres, an object store) as stores you supply: an
   object with the methods above, or four functions.
 
@@ -330,17 +354,41 @@ final (from the horizon), when it was last read, and its replica.
 
 ### History in a log
 
-With a store passed, a `Versioned`:
+A `Versioned` goes at rest by functions (`fancy_types/at_rest.py`, over
+`fancy_core/src/rest.rs`), not options:
 
-- writes changes through to the store as they arrive;
-- turns history before the horizon into a keyframe in the store, and lets
-  those changes leave memory (horizon.py already decides when history is
-  final, and when every replica agrees to forget it);
-- loads older changes and keyframes only when something asks for them (a
-  sync partner asking for `missing_hashes`, or a replay).
+- `write_through(log, store)` puts every change the log holds, and from
+  then on each one it takes: written, merged, squashed in or loaded.
+- `save(log, home, name)` puts the changes, the log's start state (kind
+  `log-state`) and a **head** (kind `head`: clock, base, the changes in
+  apply order, retired digests, the state's digest, and the head it
+  replaced), then swaps the ref `name` to it. It first takes whatever head
+  the ref names, so two replicas saving under one name merge there, and if
+  another save swaps first it takes that one too and goes again. A save
+  with nothing new leaves the ref alone.
+- `load(log, home, name)` takes what the ref's head holds: it rebases onto
+  the head's keyframe if that's newer, then merges its changes, retires
+  what it retired, and moves the clock.
+- `settle(log, home, name, clock)` saves, rebases onto the keyframe at
+  `clock`, and saves again: the folded changes leave memory and stay at
+  rest, listed by the head before. `history` walks the heads back;
+  `changes_at_rest` reads a head's changes when something asks.
 
-conflux's object store and star_seed's `runs/` stores become instances of
-the same `Store`/`Refs` pair, made afresh.
+States are kept as JSON: as they are by default, or through a
+`StateCodec(to_json, of_json)` for other states. Cost
+(`tests/test_at_rest.py`): a Value of 100,000 changes saves in memory in
+about 140 ms, saves again with nothing new in 160 ms, and loads in 210 ms;
+10,000 in a directory (packed) save in 73 ms, again in 17 ms, and load in
+28 ms. They took 1.9 s and 230 ms as a file a change.
+
+conflux's objects and refs are a directory store and refs now: the same
+layout it had, with a change kept as the core's change body, every read
+checked against its id, and refs swapped. Each star_seed peer's store is a
+repository: changes put as they arrive, refs to its recipe and keyframe.
+When the peers agree on a newer keyframe it's put, the ref moved, and the
+store retains only what the refs name and the changes after the keyframe:
+a store is a handful of files whatever the game's length, and a restarted
+peer reads only what it needs.
 
 ## 4. Code tools
 
@@ -390,7 +438,7 @@ Where phase 2 landed (`docs/baseline.md`, "After phase 2"):
 | 0 | Baseline benchmarks of the current Python. The recipe spec. `fj1` and `fb1` in `fancy_core`, with their golden corpus. `fancy_py` builds and hashes from Python. | Done: Rust and the binding reproduce the corpus; baseline numbers recorded. |
 | 1 | `Change` and the log under `Versioned` in the core; hashing, conflux and star_seed on the new recipes. | Done: all tests pass, with those that pinned old hash bytes updated. |
 | 2 | Persistent values; squash (with `drop_redundant` no longer quadratic), horizon, `Value`, dependent and domains in the core; callbacks at all three levels. | Done: all tests pass; targets met but for sync (3.8×) and `drop_redundant` on a counter (see Performance). |
-| 3 | `Store`/`Refs`: directory and memory stores, the hydration cache, `layered`, `placed`, `kept`; lazily loaded logs. | conflux and star_seed run on it, their stores made afresh. Under way: the stores, refs and compositions are done (`store.rs`, `store.py`); logs on a store, and conflux and star_seed on them, are next. |
+| 3 | `Store`/`Refs`: directory and memory stores, the hydration cache, `layered`, `placed`, `kept`; lazily loaded logs. | conflux and star_seed run on it, their stores made afresh. Done: stores, refs and compositions (`store.rs`, `store.py`); the packed store and `retain` (`pack.rs`); logs at rest (`rest.rs`, `at_rest.py`); conflux's objects and refs, and star_seed's peer stores, on them, star_seed's dropping what its keyframes fold in. |
 | 4 | A Merkle recipe, and a binary encoding if still needed. | Their corpora; measured speedups. |
 | 5 | pedigree's quality instances (its own design). | See `pedigree/design.md`. |
 

@@ -1,12 +1,14 @@
 """Content-addressed objects: blobs, instances, changes, and commits.
 
-Every object is stored once, under its id, as `kind + b"\\0" + body`:
+The objects are a fancy_types directory store (`fancy_types.store`): each is
+kept once, under its id, as `kind + b"\\0" + body`, and checked against its
+id whenever it's read:
 
     blob      A file's bytes.
     instance  A snapshot of files: path -> blob id. Its id depends only on
               the files, so one instance can be reached by many histories.
-    change    One edit to the files (a `fancy_types.change.Change`). Its id is the
-              change's own digest, so ids agree with the CRDT core.
+    change    One edit to the files (a `fancy_types.change.Change`), kept as
+              the core's change body, so its id is the change's own digest.
     commit    Links an instance to the history that makes it: the parent
               commits plus the changes this commit adds.
 """
@@ -14,16 +16,24 @@ Every object is stored once, under its id, as `kind + b"\\0" + body`:
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from fancy_types.change import Change
-from fancy_types.hashing import canonical, hex_of, object_id, recipe_of, short_of
+from fancy_types.hashing import (
+    canonical,
+    hex_of,
+    is_digest,
+    object_id,
+    recipe_of,
+    short_of,
+)
+from fancy_types.store import Store, dir_store
 
 Id = str
-"""The SHA-256 hex digest that names an object."""
+"""The digest that names an object (`fb1:<64 hex>`)."""
 
 Files = Mapping[str, Id]
 """A snapshot's files: posix path -> blob id."""
@@ -82,13 +92,7 @@ def instance_body(files: Files) -> bytes:
 
 
 def change_body(change: Change) -> bytes:
-    return canonical(
-        {
-            "clock": change.clock,
-            "replica": change.replica,
-            "payload": change.payload.decode(),
-        }
-    )
+    return change.body()
 
 
 def commit_body(commit: Commit) -> bytes:
@@ -105,8 +109,7 @@ def commit_body(commit: Commit) -> bytes:
 
 
 def parse_change(body: bytes) -> Change:
-    data = json.loads(body)
-    return Change(data["clock"], data["replica"], data["payload"].encode())
+    return Change.of_body(body)
 
 
 def parse_commit(body: bytes) -> Commit:
@@ -146,34 +149,47 @@ def object_path(objects: Path, oid: Id) -> Path:
     return objects / recipe_of(oid) / digits[:2] / digits[2:]
 
 
+@lru_cache(maxsize=64)
+def store_at(objects: Path) -> Store:
+    """The store whose objects are in `objects`, a repository's `objects/`."""
+    return dir_store(objects.parent)
+
+
 def has_object(objects: Path, oid: Id) -> bool:
-    try:
-        return object_path(objects, oid).is_file()
-    except ValueError:
-        return False
+    return is_digest(oid) and store_at(objects).has(oid)
 
 
 def write_raw(objects: Path, oid: Id, raw: bytes) -> Id:
-    """Stores raw object bytes under `oid`, atomically. Existing ones are
-    left alone: an id always names the same content."""
-    path = object_path(objects, oid)
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_bytes(raw)
-        tmp.replace(path)
-    return oid
+    """Stores raw object bytes (`kind + b"\\0" + body`) under `oid`.
+
+    Raises:
+        CorruptObject: If they aren't an object, or aren't the one `oid` names.
+    """
+    kind, separator, body = raw.partition(b"\0")
+    if not separator:
+        raise CorruptObject(f"{short_of(oid)}: not an object")
+    return write_object(objects, oid, kind.decode(errors="replace"), body)
 
 
 def read_raw(objects: Path, oid: Id) -> bytes:
-    try:
-        return object_path(objects, oid).read_bytes()
-    except (FileNotFoundError, IsADirectoryError, ValueError):
-        raise MissingObject(oid) from None
+    kind, body = read_object(objects, oid)
+    return kind.encode() + b"\0" + body
 
 
 def write_object(objects: Path, oid: Id, kind: str, body: bytes) -> Id:
-    return write_raw(objects, oid, kind.encode() + b"\0" + body)
+    """Stores an object under `oid`. Existing ones are left alone: an id
+    always names the same content.
+
+    Raises:
+        CorruptObject: If `oid` isn't the object's id, or the kind is bad.
+    """
+    try:
+        made = store_at(objects).put(body, kind)
+    except ValueError as error:
+        raise CorruptObject(f"{short_of(oid)}: {error}") from None
+    if made != oid:
+        raise CorruptObject(f"{short_of(oid)} isn't the id of that {kind}")
+    return oid
 
 
 def read_object(objects: Path, oid: Id) -> tuple[str, bytes]:
@@ -181,9 +197,17 @@ def read_object(objects: Path, oid: Id) -> tuple[str, bytes]:
 
     Raises:
         MissingObject: If there's no object with that id.
+        CorruptObject: If what's kept under it isn't it.
     """
-    kind, _, body = read_raw(objects, oid).partition(b"\0")
-    return kind.decode(), body
+    if not is_digest(oid):
+        raise MissingObject(oid)
+    try:
+        found = store_at(objects).get(oid)
+    except ValueError as error:
+        raise CorruptObject(str(error)) from None
+    if found is None:
+        raise MissingObject(oid)
+    return found
 
 
 def read_kind(objects: Path, oid: Id, kind: str) -> bytes:
@@ -200,11 +224,8 @@ def read_kind(objects: Path, oid: Id, kind: str) -> bytes:
 
 
 def iter_objects(objects: Path) -> Iterator[Id]:
-    """Yields the id of every stored object."""
-    for recipe, fan in fans_of(objects):
-        for item in sorted(fan.iterdir()):
-            if "." not in item.name:
-                yield f"{recipe}:{fan.name}{item.name}"
+    """Yields the id of every stored object, sorted."""
+    yield from sorted(store_at(objects).digests())
 
 
 def fans_of(objects: Path) -> Iterator[tuple[str, Path]]:
@@ -259,19 +280,21 @@ def load_instance(objects: Path, oid: Id) -> dict[str, Id]:
 
 
 def save_change(objects: Path, change: Change) -> Id:
-    return write_object(objects, change.digest(), "change", change_body(change))
+    return store_at(objects).put_change(change)
 
 
 def load_change(objects: Path, oid: Id) -> Change:
-    """Loads a change, checking it still hashes to its id.
+    """Loads a change (checked against its id as it's read).
 
     Raises:
-        CorruptObject: If it doesn't.
+        MissingObject: If there's no object with that id.
+        CorruptObject: If it isn't a change.
     """
-    change = parse_change(read_kind(objects, oid, "change"))
-    if change.digest() != oid:
-        raise CorruptObject(f"change {short_of(oid)} doesn't match its id")
-    return change
+    read_kind(objects, oid, "change")
+    try:
+        return store_at(objects).get_change(oid)
+    except ValueError as error:
+        raise CorruptObject(str(error)) from None
 
 
 def save_commit(objects: Path, commit: Commit) -> Id:

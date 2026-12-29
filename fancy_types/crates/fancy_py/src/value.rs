@@ -290,6 +290,8 @@ pub struct PyValueLog {
     pub(crate) log: Log<PyValueRules>,
     /// The current state as Python sees it, until the next write.
     cache: Option<Py<PyAny>>,
+    /// Where each change taken is put as well, if anywhere.
+    pub(crate) through: Option<fancy_core::store::SharedStore>,
 }
 
 impl PyValueLog {
@@ -309,6 +311,7 @@ log_methods!(PyValueLog, {
         Ok(PyValueLog {
             log: Log::new(PyValueRules { key }, value_of_py(initial, 0)?),
             cache: None,
+            through: None,
         })
     }
 

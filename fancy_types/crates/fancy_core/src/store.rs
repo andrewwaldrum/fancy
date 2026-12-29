@@ -92,6 +92,8 @@ pub enum StoreError {
     Locked(PathBuf),
     /// A store or function supplied by a user failed.
     User(String),
+    /// Something another object names isn't in the store.
+    Missing(Digest),
 }
 
 impl fmt::Display for StoreError {
@@ -103,7 +105,7 @@ impl fmt::Display for StoreError {
             StoreError::BadRefName(name) => write!(
                 f,
                 "a ref name is parts split by '/', each of letters, digits, '.', '_' \
-                 or '-', none empty, starting with '.' or ending in '.lock': {name:?}"
+                 or '-': none empty, none starting with '.' or ending in '.lock': {name:?}"
             ),
             StoreError::Locked(path) => write!(
                 f,
@@ -112,6 +114,7 @@ impl fmt::Display for StoreError {
                 path.display()
             ),
             StoreError::User(why) => f.write_str(why),
+            StoreError::Missing(digest) => write!(f, "the store has no {digest}"),
         }
     }
 }
@@ -124,7 +127,7 @@ impl From<RecipeError> for StoreError {
     }
 }
 
-fn io_error(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_ {
+pub(crate) fn io_error(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_ {
     move |error| StoreError::Io {
         path: path.to_path_buf(),
         why: error.to_string(),
@@ -140,7 +143,7 @@ pub fn checked(digest: &Digest, object: Object) -> Result<Object, StoreError> {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic while holding it leaves whole entries: the data is still good.
     mutex
         .lock()
@@ -166,7 +169,20 @@ pub trait Store: Send + Sync {
 
     /// Every digest held, in no order.
     fn digests(&self) -> Result<Vec<Digest>, StoreError>;
+
+    /// Drops every object `keep` is false of, and says how many went: the
+    /// one way anything leaves a store. A store that can't drop anything
+    /// says so. `keep` mustn't use the store.
+    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+        let _ = keep;
+        Err(StoreError::User(
+            "this store can't drop what it holds".into(),
+        ))
+    }
 }
+
+/// Whether an object stays, from what it is (see `Store::retain`).
+pub type KeepIf<'a> = dyn Fn(&Meta) -> Result<bool, StoreError> + 'a;
 
 pub type SharedStore = Arc<dyn Store>;
 
@@ -192,13 +208,7 @@ pub fn put_object(
 
 /// Puts a change, under its own digest.
 pub fn put_change(store: &dyn Store, change: &Change) -> Result<Digest, StoreError> {
-    let body = recipe::change_body(
-        change.clock(),
-        change.replica(),
-        change.covers(),
-        change.payload(),
-    );
-    store.put(change.digest(), &Object::new(CHANGE, &body))?;
+    store.put(change.digest(), &Object::new(CHANGE, &change.body()))?;
     Ok(change.digest())
 }
 
@@ -208,36 +218,10 @@ pub fn get_change(store: &dyn Store, digest: &Digest) -> Result<Option<Change>, 
         return Ok(None);
     };
     let change = (object.kind == CHANGE.name())
-        .then(|| change_of_body(&object.body))
+        .then(|| Change::of_body(&object.body))
         .flatten()
         .filter(|change| change.digest() == *digest);
     change.map(Some).ok_or(StoreError::Corrupt(*digest))
-}
-
-/// The parts of a change body (`recipe::change_body`): its clock, replica,
-/// covers and payload.
-fn change_parts(body: &[u8]) -> Option<(u64, String, Vec<Digest>, &[u8])> {
-    let split = body.iter().position(|&b| b == b'\n')?;
-    let header = value_of_json(std::str::from_utf8(&body[..split]).ok()?).ok()?;
-    let [clock, replica, covers] = header.as_array()?.as_slice() else {
-        return None;
-    };
-    let covers = covers
-        .as_array()?
-        .iter()
-        .map(|d| d.as_str()?.parse().ok())
-        .collect::<Option<Vec<Digest>>>()?;
-    Some((
-        clock.as_u64()?,
-        replica.as_str()?.to_string(),
-        covers,
-        &body[split + 1..],
-    ))
-}
-
-fn change_of_body(body: &[u8]) -> Option<Change> {
-    let (clock, replica, covers, payload) = change_parts(body)?;
-    Some(Change::new(clock, &replica, payload, covers))
 }
 
 // endregion
@@ -258,15 +242,15 @@ pub struct Meta {
 
 impl Meta {
     pub fn of(digest: Digest, object: &Object) -> Meta {
-        let parts = (object.kind == CHANGE.name())
-            .then(|| change_parts(&object.body))
+        let change = (object.kind == CHANGE.name())
+            .then(|| Change::of_body(&object.body))
             .flatten();
         Meta {
             digest,
             kind: object.kind.clone(),
             size: object.size(),
-            clock: parts.as_ref().map(|p| p.0),
-            replica: parts.map(|p| p.1),
+            clock: change.as_ref().map(Change::clock),
+            replica: change.map(|c| c.replica().to_string()),
         }
     }
 }
@@ -305,6 +289,20 @@ impl Store for MemoryStore {
 
     fn digests(&self) -> Result<Vec<Digest>, StoreError> {
         Ok(lock(&self.objects).keys().copied().collect())
+    }
+
+    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+        let mut objects = lock(&self.objects);
+        let mut gone = Vec::new();
+        for (digest, object) in objects.iter() {
+            if !keep(&Meta::of(*digest, object))? {
+                gone.push(*digest);
+            }
+        }
+        for digest in &gone {
+            objects.remove(digest);
+        }
+        Ok(gone.len())
     }
 }
 
@@ -401,6 +399,22 @@ impl Store for DirStore {
         }
         Ok(found)
     }
+
+    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+        let mut gone = Vec::new();
+        for digest in self.digests()? {
+            if let Some(object) = self.get(&digest)?
+                && !keep(&Meta::of(digest, &object))?
+            {
+                gone.push(digest);
+            }
+        }
+        for digest in &gone {
+            let path = self.path_of(digest);
+            fs::remove_file(&path).map_err(io_error(&path))?;
+        }
+        Ok(gone.len())
+    }
 }
 
 /// The (directory, file) names two levels down, skipping hidden ones (a
@@ -415,7 +429,7 @@ fn names_two_deep(dir: &Path) -> Result<Vec<(String, String)>, StoreError> {
     Ok(names)
 }
 
-fn visible_names(dir: &Path) -> Result<Vec<String>, StoreError> {
+pub(crate) fn visible_names(dir: &Path) -> Result<Vec<String>, StoreError> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -522,6 +536,12 @@ impl Store for Cached {
     fn digests(&self) -> Result<Vec<Digest>, StoreError> {
         self.store.digests()
     }
+
+    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+        let dropped = self.store.retain(keep)?;
+        *lock(&self.held) = Recent::default();
+        Ok(dropped)
+    }
 }
 
 // endregion
@@ -573,6 +593,12 @@ impl Store for Layered {
     fn digests(&self) -> Result<Vec<Digest>, StoreError> {
         union_of(&[&self.fast, &self.slow])
     }
+
+    /// Drops from both; says how many went from the slow one.
+    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+        self.fast.retain(keep)?;
+        self.slow.retain(keep)
+    }
 }
 
 /// Decides where an object goes from what it is: the index of a store.
@@ -623,6 +649,14 @@ impl Store for Placed {
 
     fn digests(&self) -> Result<Vec<Digest>, StoreError> {
         union_of(&self.stores.iter().collect::<Vec<_>>())
+    }
+
+    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+        let mut dropped = 0;
+        for store in &self.stores {
+            dropped += store.retain(keep)?;
+        }
+        Ok(dropped)
     }
 }
 
@@ -685,6 +719,21 @@ impl Store for Kept {
 
     fn digests(&self) -> Result<Vec<Digest>, StoreError> {
         self.store.digests()
+    }
+
+    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+        let dropped = self.store.retain(keep)?;
+        let mut resident = lock(&self.resident);
+        let mut gone = Vec::new();
+        for (digest, object) in resident.iter() {
+            if !keep(&Meta::of(*digest, object))? {
+                gone.push(*digest);
+            }
+        }
+        for digest in &gone {
+            resident.remove(digest);
+        }
+        Ok(dropped)
     }
 }
 
@@ -891,7 +940,7 @@ impl Refs for DirRefs {
 // endregion
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::recipe::{BLOB, VALUE, hash_bytes};
 
@@ -905,7 +954,7 @@ mod tests {
         dir
     }
 
-    fn every_store_keeps_what_its_given(store: &dyn Store) {
+    pub(crate) fn every_store_keeps_what_its_given(store: &dyn Store) {
         assert!(store.digests().unwrap().is_empty());
         let digest = put_object(store, Recipe::Fb1, BLOB, b"hello").unwrap();
         assert_eq!(digest, hash_bytes(BLOB, b"hello"));
@@ -936,6 +985,65 @@ mod tests {
             Err(StoreError::Corrupt(digest)),
             "a blob isn't a change"
         );
+    }
+
+    /// What `every_store_keeps_what_its_given` leaves, less all but the
+    /// change and the empty blob.
+    pub(crate) fn every_store_drops_what_it_isnt_to_keep(store: &dyn Store) {
+        every_store_keeps_what_its_given(store);
+        let empty = hash_bytes(BLOB, b"");
+        let change = |meta: &Meta| Ok(meta.kind == "change" || meta.digest == empty);
+        assert_eq!(store.retain(&change).unwrap(), 2);
+        assert_eq!(store.digests().unwrap().len(), 2);
+        assert!(store.has(&empty).unwrap());
+        assert!(!store.has(&hash_bytes(BLOB, b"hello")).unwrap());
+        assert_eq!(store.get(&hash_bytes(BLOB, b"hello")).unwrap(), None);
+        assert_eq!(store.retain(&change).unwrap(), 0);
+        let refused = store.retain(&|_| Err(StoreError::User("no".into())));
+        assert_eq!(refused, Err(StoreError::User("no".into())));
+        assert_eq!(store.digests().unwrap().len(), 2, "a refusal drops nothing");
+    }
+
+    #[test]
+    fn every_store_drops_what_its_told_to() {
+        every_store_drops_what_it_isnt_to_keep(&MemoryStore::new());
+        let root = scratch("drop");
+        every_store_drops_what_it_isnt_to_keep(&DirStore::new(&root));
+        fs::remove_dir_all(&root).unwrap();
+        every_store_drops_what_it_isnt_to_keep(&Cached::new(Arc::new(MemoryStore::new()), 1 << 20));
+        every_store_drops_what_it_isnt_to_keep(&Layered::new(
+            Arc::new(MemoryStore::new()),
+            Arc::new(MemoryStore::new()),
+        ));
+        every_store_drops_what_it_isnt_to_keep(&Placed::new(
+            Box::new(|meta| Ok(usize::from(meta.size > 8))),
+            vec![Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new())],
+        ));
+        every_store_drops_what_it_isnt_to_keep(&Kept::new(
+            Box::new(|_| Ok(true)),
+            Arc::new(MemoryStore::new()),
+        ));
+    }
+
+    #[test]
+    fn a_store_that_cant_drop_says_so() {
+        struct Forever(MemoryStore);
+        impl Store for Forever {
+            fn put(&self, digest: Digest, object: &Object) -> Result<(), StoreError> {
+                self.0.put(digest, object)
+            }
+            fn get(&self, digest: &Digest) -> Result<Option<Object>, StoreError> {
+                self.0.get(digest)
+            }
+            fn digests(&self) -> Result<Vec<Digest>, StoreError> {
+                self.0.digests()
+            }
+        }
+        let store = Forever(MemoryStore::new());
+        assert!(matches!(
+            store.retain(&|_| Ok(true)),
+            Err(StoreError::User(_))
+        ));
     }
 
     #[test]

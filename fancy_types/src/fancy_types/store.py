@@ -10,15 +10,23 @@ keyframe) are the only mutable state; refs change them by compare-and-swap.
             put_change(change) -> digest    (a change's own digest)
             get(digest) -> (kind, body) | None
             has(digest), digests()
+            retain(keep) -> dropped        the one way anything leaves
 
     Refs    read(name) -> digest | None     names: the only mutable state
             swap(name, expected, new) -> bool
             names()
 
-The default is git-like: `repository(root)` keeps objects in
-`<root>/objects/<recipe>/<2 hex>/<62 hex>` and refs in `<root>/refs/<name>`;
-with no root, both are in memory. Anything more is composed from functions
-and stores:
+The default is git-like: `repository(root)` keeps objects packed, many to
+a file (`<root>/packs/<n>.pack`, appended to and indexed in memory), and
+refs in `<root>/refs/<name>`; with no root, both are in memory. Other
+stores:
+
+    memory_store()          in memory
+    pack_store(root)        packed: a put is one append, not a file
+    dir_store(root)         one file per object, as git keeps loose ones:
+                            `<root>/objects/<recipe>/<2 hex>/<62 hex>`
+
+Anything more is composed from functions and stores:
 
     cached(store, budget)   a hydration cache in memory, bounded by bytes
     layered(fast, slow)     read through fast to slow, write to both
@@ -28,6 +36,11 @@ and stores:
 Each takes the core's stores or your own: any object with the methods of
 `StoreLike` (a database, an object store, a wrapper that compresses).
 What you give back is checked against the digest asked for.
+
+Nothing leaves a store unless `retain(keep)` drops it: `keep(meta)` sees
+each object's kind, size and (for a change) clock and replica. A pack
+store writes what it keeps to a new pack and removes the old ones, so
+retaining also packs a store's files together.
 
 Example:
     >>> store = memory_store()
@@ -54,6 +67,7 @@ from fancy_types._core import (
     layered,
     memory_refs,
     memory_store,
+    pack_store,
     placed,
 )
 
@@ -70,6 +84,7 @@ __all__ = [
     "layered",
     "memory_refs",
     "memory_store",
+    "pack_store",
     "placed",
     "repository",
 ]
@@ -118,8 +133,8 @@ class Repository:
 
 
 def repository(root: str | Path | None = None) -> Repository:
-    """The git-like default: objects and refs in a directory, made as
-    they're first written; in memory when there's no root.
+    """The git-like default: objects packed and refs in a directory, made
+    as they're first written; in memory when there's no root.
 
     Args:
         root: The directory, or None for memory only.
@@ -130,7 +145,7 @@ def repository(root: str | Path | None = None) -> Repository:
     if root is None:
         return Repository(memory_store(), memory_refs(), None)
     root = Path(root)
-    return Repository(dir_store(root), dir_refs(root), root)
+    return Repository(pack_store(root), dir_refs(root), root)
 
 
 # endregion

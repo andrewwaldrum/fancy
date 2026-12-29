@@ -48,6 +48,33 @@ impl Change {
         Some(Change::new(clock, replica, payload, covers))
     }
 
+    /// The body a change is hashed and kept by (`recipe::change_body`).
+    pub fn body(&self) -> Vec<u8> {
+        recipe::change_body(self.clock(), self.replica(), self.covers(), self.payload())
+    }
+
+    /// The change a body stands for; None if it isn't one.
+    pub fn of_body(body: &[u8]) -> Option<Change> {
+        let split = body.iter().position(|&b| b == b'\n')?;
+        let header = recipe::value_of_json(std::str::from_utf8(&body[..split]).ok()?).ok()?;
+        let [clock, replica, covers] = header.as_array()?.as_slice() else {
+            return None;
+        };
+        let covers = covers
+            .as_array()?
+            .iter()
+            .map(|d| d.as_str()?.parse().ok())
+            .collect::<Option<Vec<Digest>>>()?;
+        let change = Change::new(
+            clock.as_u64()?,
+            replica.as_str()?,
+            &body[split + 1..],
+            covers,
+        );
+        // Only the canonical body: a header written another way is another change.
+        (change.body() == body).then_some(change)
+    }
+
     pub fn clock(&self) -> u64 {
         self.0.clock
     }
@@ -139,6 +166,36 @@ mod tests {
         }
         let reversed = Change::combining("squash", b"2", &[squash, late]).unwrap();
         assert_eq!(again, reversed, "the run's order doesn't matter");
+    }
+
+    #[test]
+    fn a_body_round_trips() {
+        let cover = hash_bytes(BLOB, b"c");
+        for change in [
+            Change::new(0, "", b"", vec![]),
+            Change::new(u64::MAX, "é\n", b"\n\0{}", vec![cover]),
+        ] {
+            assert_eq!(Change::of_body(&change.body()), Some(change.clone()));
+            assert_eq!(
+                recipe::digest_of(recipe::Recipe::Fb1, recipe::CHANGE, &change.body()),
+                change.digest()
+            );
+        }
+        for bad in [
+            &b""[..],
+            b"no newline",
+            b"[1,\"a\"]\nx",
+            b"[1, \"a\", []]\nx",
+            b"[-1,\"a\",[]]\n",
+            b"[1,\"a\",[\"x\"]]\n",
+        ] {
+            assert_eq!(
+                Change::of_body(bad),
+                None,
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
     }
 
     #[test]

@@ -19,6 +19,8 @@ Modules, from the bottom up:
     dependent   Dependent: a Value recording what a thing depends on.
     domains     Domain, Domains: named parts and their values (versions).
     lists       as_list: one value or many, as a list.
+    at_rest     a Versioned at rest: its changes in a store, a ref to its
+                head; save, load, settle, history.
     store       Store and Refs: content by digest and the names pointing
                 at it; in a directory like git's, in memory, or composed.
     _core       the Rust core's binding, the reference under all of them:

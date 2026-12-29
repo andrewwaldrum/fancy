@@ -14,6 +14,7 @@ use pyo3::types::PySet;
 use pyo3::{PyTraverseError, PyVisit};
 
 use crate::change::PyChange;
+use fancy_core::store::SharedStore;
 
 // region: sort keys
 
@@ -234,6 +235,25 @@ pub(crate) fn required_changes(
 #[pyclass(name = "Log", module = "fancy_types._core")]
 pub struct PyLog {
     log: Log<PyRules>,
+    /// Where each change taken is put as well, if anywhere.
+    through: Option<SharedStore>,
+}
+
+/// Puts the changes of some just taken that the log holds into the
+/// write-through store, if there is one.
+pub(crate) fn put_through<R: fancy_core::log::Rules>(
+    through: &Option<SharedStore>,
+    log: &Log<R>,
+    changes: &[Change],
+) -> PyResult<()> {
+    let Some(store) = through else {
+        return Ok(());
+    };
+    for change in changes.iter().filter(|c| log.holds(&c.digest())) {
+        fancy_core::store::put_change(store.as_ref(), change)
+            .map_err(crate::store::py_store_error)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn changes_of(changes: impl IntoIterator<Item = Change>) -> Vec<PyChange> {
@@ -257,9 +277,11 @@ macro_rules! log_methods {
             // region: writing
 
             fn write(&mut self, replica: &str, payload: &[u8]) -> PyResult<PyChange> {
-                let written = done(self.log.write(replica, payload)).map(PyChange::of);
+                let written = done(self.log.write(replica, payload));
                 self.changed();
-                written
+                let written = written?;
+                crate::log::put_through(&self.through, &self.log, std::slice::from_ref(&written))?;
+                Ok(PyChange::of(written))
             }
 
             fn merge(&mut self, changes: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -267,9 +289,10 @@ macro_rules! log_methods {
                 for change in changes.try_iter()? {
                     taken.push(change?.cast::<PyChange>()?.get().inner.clone());
                 }
-                let merged = done(self.log.merge(taken));
+                let merged = done(self.log.merge(taken.iter().cloned()));
                 self.changed();
-                merged
+                merged?;
+                crate::log::put_through(&self.through, &self.log, &taken)
             }
 
             fn see(&mut self, clock: u64) {
@@ -290,9 +313,11 @@ macro_rules! log_methods {
             /// the replacements: a squash, in one call.
             fn replace(&mut self, run: &Bound<'_, PyAny>, replacements: &Bound<'_, PyAny>) -> PyResult<()> {
                 let run = changes_from(run)?;
-                let replaced = done(self.log.replace(&run, changes_from(replacements)?));
+                let replacements = changes_from(replacements)?;
+                let replaced = done(self.log.replace(&run, replacements.clone()));
                 self.changed();
-                replaced
+                replaced?;
+                crate::log::put_through(&self.through, &self.log, &replacements)
             }
 
             fn retire(&mut self, digest: &str, clock: u64) -> PyResult<()> {
@@ -301,6 +326,74 @@ macro_rules! log_methods {
                 }
                 self.changed();
                 raise_key_error()
+            }
+
+            // endregion
+
+            // region: at rest
+
+            /// Puts every change held into `store`, and each one taken from
+            /// now on (written, merged or squashed in); None stops.
+            fn write_through(&mut self, py: Python<'_>, store: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+                self.through = store.map(crate::store::store_of).transpose()?;
+                if let Some(store) = &self.through {
+                    let log = &self.log;
+                    crate::store::done(py.detach(|| fancy_core::rest::put_changes(log, store.as_ref())))?;
+                }
+                Ok(())
+            }
+
+            /// Puts every change held and this log's head into `store`: the
+            /// head starts from the log-state at `state` and replaced
+            /// `previous`. Returns the head's digest.
+            #[pyo3(signature = (store, state, previous))]
+            fn save(&self, py: Python<'_>, store: &Bound<'_, PyAny>, state: &str, previous: Option<&str>) -> PyResult<String> {
+                let store = crate::store::store_of(store)?;
+                let state = crate::digest_of_text(state)?;
+                let previous = previous.map(crate::digest_of_text).transpose()?;
+                let log = &self.log;
+                let saved = py.detach(|| {
+                    if self.through.as_ref().is_none_or(|t| !std::sync::Arc::ptr_eq(t, &store)) {
+                        fancy_core::rest::put_changes(log, store.as_ref())?;
+                    }
+                    let head = fancy_core::rest::Head::of_log(log, state, previous);
+                    fancy_core::rest::put_head(store.as_ref(), &head)
+                });
+                crate::store::done(saved).map(|d| d.to_string())
+            }
+
+            /// The digest this log's head would have, without putting it.
+            #[pyo3(signature = (state, previous))]
+            fn head_digest(&self, state: &str, previous: Option<&str>) -> PyResult<String> {
+                let state = crate::digest_of_text(state)?;
+                let previous = previous.map(crate::digest_of_text).transpose()?;
+                let head = fancy_core::rest::Head::of_log(&self.log, state, previous);
+                Ok(fancy_core::rest::head_digest(&head).to_string())
+            }
+
+            /// Takes what a head in `store` holds that this log lacks: its
+            /// changes after this log's base (read from the store), what it
+            /// retired, and its clock. Start from the head's state first
+            /// (rebase), if it's newer.
+            fn take_head(&mut self, py: Python<'_>, store: &Bound<'_, PyAny>, head: &str) -> PyResult<usize> {
+                let store = crate::store::store_of(store)?;
+                let digest = crate::digest_of_text(head)?;
+                let log = &self.log;
+                let (head, taken) = crate::store::done(py.detach(|| {
+                    let head = fancy_core::rest::get_head(store.as_ref(), &digest)?;
+                    let taken = fancy_core::rest::changes_to_take(log, store.as_ref(), &head)?;
+                    Ok((head, taken))
+                }))?;
+                let count = taken.len();
+                for (retired, clock) in &head.retired {
+                    self.log.retire(*retired, *clock);
+                }
+                let merged = done(self.log.merge(taken.iter().cloned()));
+                self.log.see(head.clock);
+                self.changed();
+                merged?;
+                crate::log::put_through(&self.through, &self.log, &taken)?;
+                Ok(count)
             }
 
             // endregion
@@ -464,6 +557,7 @@ log_methods!(PyLog, {
                 },
                 initial,
             ),
+            through: None,
         }
     }
 

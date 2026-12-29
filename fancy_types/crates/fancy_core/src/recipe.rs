@@ -78,6 +78,10 @@ impl<'a> Kind<'a> {
 pub const VALUE: Kind<'static> = Kind("value");
 pub const BLOB: Kind<'static> = Kind("blob");
 pub const CHANGE: Kind<'static> = Kind("change");
+/// A state a log starts from: its initial state or keyframe.
+pub const LOG_STATE: Kind<'static> = Kind("log-state");
+/// A log at rest: its clock, base, state, changes and retired digests.
+pub const HEAD: Kind<'static> = Kind("head");
 
 // endregion
 
