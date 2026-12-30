@@ -447,10 +447,39 @@ const OPTIONS = [
   // draped over its mountains, and a grid sea level with the plain past that. Off, the loaded land
   // stands alone.
   { key: "cosmic_liminal", label: "COSMIC LIMINAL", hotkey: "7", values: ["on", "off"] },
+  // How the loaded land meets the liminal land past it. fade: toned-down materials near the camera,
+  // turning into the liminal grid toward the loaded edge; liminal: the grid all the way in, the
+  // materials a tint; muted: the materials toned down, quiet edges; classic: bright, as it was.
+  { key: "ground", label: "GROUND", hotkey: "8", values: ["fade", "liminal", "muted", "classic"] },
 ];
 const options = Object.fromEntries(OPTIONS.map((o) => [o.key, o.values[0]]));
+const GROUND_STYLES = { classic: 0, muted: 1, liminal: 2, fade: 3 };   // the shader's ground uniform
+const FADE_RANGE = [14, 44];   // fade: from the camera, where the land starts and ends turning liminal
+const SKIRT_DROP = 0.75;   // how far the far land's skirt sinks inside a loaded chunk's rim
+const RIM_FADE = 12;       // over how far in from its open rim the loaded land turns the far land's look
+
+// A chunk's neighbours that aren't loaded, a bit each: 3 * (dz + 1) + (dx + 1) (see rimDistance).
+function openSidesOf(name, isLoaded) {
+  const [cx, cz] = name.split(",").map(Number);
+  let bits = 0;
+  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++)
+    if ((dx || dz) && !isLoaded(`${cx + dx},${cz + dz}`)) bits |= 1 << (3 * (dz + 1) + (dx + 1));
+  return bits;
+}
+
+// Whether quad (i, j) of a chunk's last-by-last grid is on a rim whose side is open: open(di, dj)
+// says whether the chunk that way is (corners count their diagonal too).
+function isOpenRim(i, j, last, open) {
+  const di = i === 0 ? -1 : i === last - 1 ? 1 : 0, dj = j === 0 ? -1 : j === last - 1 ? 1 : 0;
+  return (di !== 0 && open(di, 0)) || (dj !== 0 && open(0, dj)) || (di !== 0 && dj !== 0 && open(di, dj));
+}
+
 for (const [key, value] of Object.entries(JSON.parse(localStorage.getItem("star_seed.options") || "{}"))) {
   const option = OPTIONS.find((o) => o.key === key);   // a value from before (gone now) is dropped
+  if (option && option.values.includes(value)) options[key] = value;
+}
+for (const [key, value] of new URLSearchParams(location.search)) {   // ?ground=liminal: over what's kept
+  const option = OPTIONS.find((o) => o.key === key);
   if (option && option.values.includes(value)) options[key] = value;
 }
 
@@ -675,13 +704,54 @@ float cutAt(vec3 p, vec3 eye) {
   if (above) rim = max(rim, smoothstep(0.25, 0.0, across - cut));
   return rim;
 }`;
+// The liminal look, shared by the far land, the sea and (by the ground option) the loaded land, so
+// they meet: a dark violet ground, a neon grid every two columns in world space (warmer the higher
+// over the plain), slopes shaded by the light (from the surface's own slope, so a coarse far mesh
+// and a fine near one shade alike; level ground is left as it was), and the sun's glint.
+const LIMINAL_GLSL = `
+uniform float sea; uniform vec3 sun;
+const float PLAIN_GRID = 8.0, RAISED_GRID = 2.0;   // line spacing: sparse on the plain, fine on what rises
+float gridLine(vec2 at, float spacing) {
+  vec2 p = at / spacing, g = abs(fract(p - 0.5) - 0.5) / fwidth(p);
+  return 1.0 - min(min(g.x, g.y), 1.0);
+}
+// slopes: how strongly slopes are shaded (the loaded land's facets, each its own slope, want less)
+vec3 liminalColor(vec3 world, vec3 eye, vec3 light, float slopes) {
+  float raised = smoothstep(0.25, 1.0, world.y - sea);
+  float line = max(gridLine(world.xz, PLAIN_GRID), gridLine(world.xz, RAISED_GRID) * raised);
+  float dist = distance(world, eye), rise = clamp((world.y - sea) / 16.0, 0.0, 1.0);
+  vec3 n = normalize(cross(dFdx(world), dFdy(world)));
+  float shade = mix(1.0, 0.45 + 0.8 * abs(dot(n, light)), (1.0 - abs(n.y)) * slopes);
+  vec3 base = mix(vec3(0.10, 0.05, 0.42), vec3(0.20, 0.06, 0.55), smoothstep(10.0, 140.0, dist));
+  vec3 glow = mix(vec3(1.0, 0.17, 0.84), vec3(1.0, 0.75, 0.35), rise);
+  vec3 color = base * (1.0 + rise) * shade + glow * line * 1.4 * (1.0 - smoothstep(90.0, 340.0, dist));
+  vec3 view = normalize(world - eye);
+  return color + vec3(1.0, 0.3, 0.55) * pow(max(dot(vec3(view.x, -view.y, view.z), sun), 0.0), 60.0) * 0.4;
+}
+float liminalFog(float dist) { return smoothstep(120.0, 340.0, dist) * 0.9; }`;
 const MESH_FS = `#version 300 es
 precision highp float; in vec3 vColor; in vec3 vNormal; in vec3 vWorld;
 uniform vec3 eye; uniform vec3 fogColor; uniform vec3 tint; uniform vec3 light;
 uniform float lit; uniform float fog; uniform float glow; uniform float shell;
 uniform float terrain; uniform float carved;
+uniform float ground; uniform vec2 fadeRange;   // see GROUND_STYLES; fade's near and far
+uniform vec2 chunkAt; uniform float chunkSize; uniform int openSides; uniform float rimFade;
 out vec4 outColor;
+// How far a point is from the land that isn't loaded round this chunk: openSides has bit
+// 3 * (dz + 1) + (dx + 1) set for each neighbour that isn't.
+float rimDistance(vec2 p) {
+  float best = 1e6;
+  for (int k = 0; k < 9; k++) {
+    if (((openSides >> k) & 1) == 0) continue;
+    vec2 low = chunkAt + vec2(float(k % 3 - 1), float(k / 3 - 1)) * chunkSize;
+    best = min(best, length(max(max(low - p, p - low - chunkSize), 0.0)));
+  }
+  return best;
+}
 ${CUT_GLSL}
+${LIMINAL_GLSL}
+const float FACET_SLOPES = 0.35;
+const vec3 STONE_FACE = vec3(0.10, 0.07, 0.38);   // a material's tint is how far it is from stone's
 void main() {
   vec3 c = vColor * tint;
   vec3 view = normalize(eye - vWorld);
@@ -708,7 +778,23 @@ void main() {
     c += tint * pow(1.0 - abs(dot(n, view)), 3.0) * 0.12;
   }
   float d = distance(vWorld, eye);
-  outColor = vec4(mix(c * glow + CUT_RIM * rim * 1.4, fogColor, fog * smoothstep(30.0, 150.0, d) * 0.85), 1.0);
+  float meshFog = fog * smoothstep(30.0, 150.0, d) * 0.85;
+  if (terrain > 0.5 && ground > 0.5) {   // the loaded land, toned toward the liminal land past it
+    float toward = ground < 1.5 ? 0.0 : ground < 2.5 ? 1.0 : smoothstep(fadeRange.x, fadeRange.y, d);
+    float rimward = 1.0 - smoothstep(0.0, rimFade, rimDistance(vWorld.xz));   // the far land's look, at the rim
+    toward = max(toward, rimward);
+    if (lit > 0.5) {   // faces
+      vec3 lim = liminalColor(vWorld, eye, light, FACET_SLOPES);
+      vec3 tint = max(vColor - STONE_FACE, vec3(-0.05));   // light (spires) keeps it at the rim: the far land has none
+      vec3 hinted = lim + tint * 0.45 * max(1.0 - rimward, smoothstep(0.7, 0.9, length(tint)));
+      vec3 muted = mix(mix(c, lim, 0.55), fogColor, meshFog);
+      vec3 near = mix(muted, mix(hinted, fogColor, fog * liminalFog(d)), toward);
+      outColor = vec4(near + CUT_RIM * rim * 1.4, 1.0);
+      return;
+    }
+    c *= mix(0.32, 0.06, toward);   // edges: quiet, and gone where it's turned liminal
+  }
+  outColor = vec4(mix(c * glow + CUT_RIM * rim * 1.4, fogColor, meshFog), 1.0);
 }`;
 /** Where the sun is: fixed in the world, low in the sky, so turning shows the whole horizon. */
 const SUN = normalize([0.55, 0.09, -0.83]);
@@ -764,22 +850,14 @@ const SEA_VS = `#version 300 es
 layout(location=0) in vec3 position; uniform mat4 viewProj; uniform vec2 offset; out vec3 world;
 void main() { world = position + vec3(offset.x, 0.0, offset.y); gl_Position = viewProj * vec4(world, 1.0); }`;
 const SEA_FS = `#version 300 es
-precision highp float; in vec3 world; uniform vec3 eye; uniform vec3 sun; uniform vec3 fogColor; uniform float fog;
-uniform float sea;   // the plain's level: the grid glows warmer the higher over it
+precision highp float; in vec3 world; uniform vec3 eye; uniform vec3 fogColor; uniform float fog; uniform vec3 light;
 out vec4 outColor;
 ${CUT_GLSL}
+${LIMINAL_GLSL}
 void main() {
   if (cut > 0.0 && cutAt(world, eye) < 0.0) discard;
-  vec2 p = world.xz / 2.0;
-  vec2 g = abs(fract(p - 0.5) - 0.5) / fwidth(p);
-  float line = 1.0 - min(min(g.x, g.y), 1.0);
-  float dist = distance(world, eye), rise = clamp((world.y - sea) / 16.0, 0.0, 1.0);
-  vec3 base = mix(vec3(0.10, 0.05, 0.42), vec3(0.20, 0.06, 0.55), smoothstep(10.0, 140.0, dist));
-  vec3 glow = mix(vec3(1.0, 0.17, 0.84), vec3(1.0, 0.75, 0.35), rise);
-  vec3 color = base * (1.0 + rise) + glow * line * 1.4 * (1.0 - smoothstep(90.0, 340.0, dist));
-  vec3 view = normalize(world - eye);
-  color += vec3(1.0, 0.3, 0.55) * pow(max(dot(vec3(view.x, -view.y, view.z), sun), 0.0), 60.0) * 0.4;
-  outColor = vec4(mix(color, fogColor, fog * smoothstep(120.0, 340.0, dist) * 0.9), 1.0);
+  vec3 color = liminalColor(world, eye, light, 1.0);
+  outColor = vec4(mix(color, fogColor, fog * liminalFog(distance(world, eye))), 1.0);
 }`;
 const BRIGHT_FS = `#version 300 es
 precision highp float; in vec2 uv; uniform sampler2D image; out vec4 outColor;
@@ -1006,16 +1084,22 @@ class View {
 
   // The far land as one mesh: each far chunk (not loaded) a grid of its samples, two triangles a
   // square, drawn by the liminal shader. Built again when far chunks or loaded ones come.
+  // The land past what's loaded, coarse; and a skirt of it round the loaded land's rim, under
+  // the ragged edge its cells make (a chunk's cells don't fill its square), so no gap shows.
   buildFar(replica) {
     const gl = this.gl, f = replica.frame, step = f.far_step, n = f.chunk / step + 1, out = [];
     this.farNames = new Set();
+    const isLoaded = (cx, cz) => replica.chunks.has(`${cx},${cz}`);
     for (const [name, samples] of replica.far) {
-      if (replica.chunks.has(name)) continue;
-      this.farNames.add(name);
       const [cx, cz] = name.split(",").map(Number), x0 = cx * f.chunk, z0 = cz * f.chunk;
+      const loaded = replica.chunks.has(name);
+      if (!loaded) this.farNames.add(name);
       const at = (i, j) => [x0 + i * step, samples[i * n + j], z0 + j * step];
       for (let i = 0; i + 1 < n; i++) for (let j = 0; j + 1 < n; j++) {
+        if (loaded && !isOpenRim(i, j, n - 1, (di, dj) => !isLoaded(cx + di, cz + dj))) continue;
         const a = at(i, j), b = at(i + 1, j), c = at(i + 1, j + 1), d = at(i, j + 1);
+        if (loaded) for (const [v, vi, vj] of [[a, i, j], [b, i + 1, j], [c, i + 1, j + 1], [d, i, j + 1]])
+          if (vi > 0 && vi < n - 1 && vj > 0 && vj < n - 1) v[1] -= SKIRT_DROP;   // inside: under the land
         out.push(...a, ...b, ...c, ...a, ...c, ...d);
       }
     }
@@ -1244,12 +1328,14 @@ class View {
       gl.uniformMatrix4fv(su.viewProj, false, viewProj);
       gl.uniform3fv(su.eye, eye); gl.uniform3fv(su.sun, sun); gl.uniform3fv(su.fogColor, FOG_COLOR); gl.uniform1f(su.fog, fog);
       gl.uniform1f(su.cut, cut); gl.uniform3fv(su.focus, focus);
-      gl.uniform1f(su.sea, f.sea);
+      gl.uniform1f(su.sea, f.sea); gl.uniform3fv(su.light, LIGHT);
       gl.uniform2fv(su.offset, [Math.round(eye[0] / 2) * 2, Math.round(eye[2] / 2) * 2]);
       gl.bindVertexArray(this.seaPlane.vao); gl.drawArrays(gl.TRIANGLES, 0, this.seaPlane.count);
-      if (this.farMesh) {
+      if (this.farMesh) {   // behind the loaded land wherever they meet
         gl.uniform2fv(su.offset, [0, 0]);
+        gl.polygonOffset(2, 4); gl.enable(gl.POLYGON_OFFSET_FILL);
         gl.bindVertexArray(this.farMesh.vao); gl.drawArrays(gl.TRIANGLES, 0, this.farMesh.count);
+        gl.disable(gl.POLYGON_OFFSET_FILL);
       }
     }
 
@@ -1257,6 +1343,7 @@ class View {
     const u = this.mesh.uniforms;
     gl.uniformMatrix4fv(u.viewProj, false, viewProj); gl.uniformMatrix4fv(u.model, false, IDENTITY);
     gl.uniform3fv(u.eye, eye); gl.uniform3fv(u.fogColor, FOG_COLOR); gl.uniform3fv(u.light, LIGHT);
+    gl.uniform3fv(u.sun, sun); gl.uniform1f(u.sea, f.sea); gl.uniform2fv(u.fadeRange, FADE_RANGE);
     gl.uniform3fv(u.tint, [1, 1, 1]); gl.uniform1f(u.fog, fog); gl.uniform1f(u.shell, 0);
     this.drawTerrain(cut, focus);
     if (underground === "carved") this.drawCarved();
@@ -1274,14 +1361,25 @@ class View {
   drawTerrain(cut, focus) {
     const gl = this.gl, u = this.mesh.uniforms;
     gl.uniform1f(u.terrain, 1); gl.uniform1f(u.cut, cut); gl.uniform3fv(u.focus, focus);
+    gl.uniform1f(u.ground, GROUND_STYLES[options.ground]);
     gl.polygonOffset(1, 1);
     gl.enable(gl.POLYGON_OFFSET_FILL);
+    const size = shown().frame.chunk, rims = new Map();
+    for (const name of this.chunkMeshes.keys()) rims.set(name, openSidesOf(name, (other) => this.chunkMeshes.has(other)));
+    gl.uniform1f(u.chunkSize, size); gl.uniform1f(u.rimFade, RIM_FADE);
+    const drawEach = (part, mode) => {
+      for (const [name, chunk] of this.chunkMeshes) {
+        const [cx, cz] = name.split(",").map(Number);
+        gl.uniform2fv(u.chunkAt, [cx * size, cz * size]); gl.uniform1i(u.openSides, rims.get(name));
+        gl.bindVertexArray(chunk[part].vao); gl.drawArrays(mode, 0, chunk[part].count);
+      }
+    };
     gl.uniform1f(u.lit, 1); gl.uniform1f(u.glow, 1.0);
-    for (const chunk of this.chunkMeshes.values()) { gl.bindVertexArray(chunk.faces.vao); gl.drawArrays(gl.TRIANGLES, 0, chunk.faces.count); }
+    drawEach("faces", gl.TRIANGLES);
     gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.uniform1f(u.lit, 0); gl.uniform1f(u.glow, 1.15);
-    for (const chunk of this.chunkMeshes.values()) { gl.bindVertexArray(chunk.lines.vao); gl.drawArrays(gl.LINES, 0, chunk.lines.count); }
-    gl.uniform1f(u.terrain, 0); gl.uniform1f(u.cut, 0);
+    drawEach("lines", gl.LINES);
+    gl.uniform1f(u.terrain, 0); gl.uniform1f(u.cut, 0); gl.uniform1f(u.ground, 0); gl.uniform1i(u.openSides, 0);
   }
 
   // What's been carved out of the world, through the ground: faint faces, bright edges, added up
@@ -1482,6 +1580,10 @@ const CUT_AHEAD = 14;           // how far ahead of the observer the cutaway ope
 const CLICK_SLOP = 5;           // pixels a click may move and still be a click
 const pilot = { mode: "observer", eye: null, yaw: 0, pitch: -0.6, shipYaw: 0, shipPitch: -0.3, sentYaw: null,
   follow: null, orbit: 0.6, orbitPitch: 0.62, distance: FOLLOW_DISTANCE, lastSeen: null };
+const START_EYE = (() => {
+  const numbers = (new URLSearchParams(location.search).get("eye") || "").split(",").map(Number);
+  return numbers.length >= 3 && numbers.every(Number.isFinite) ? numbers : null;
+})();
 const MOVE_KEYS = {
   KeyW: ["move", 1], KeyS: ["move", -1], KeyA: ["strafe", -1], KeyD: ["strafe", 1],
   Space: ["climb", 1], ShiftLeft: ["climb", -1], ShiftRight: ["climb", -1],
@@ -1515,6 +1617,9 @@ function turnPilot(dx, dy) {   // radians right and up
 function pilotCamera(f, dt) {
   const arrows = [...held].filter((c) => LOOK_KEYS[c]);
   for (const c of arrows) turnPilot(LOOK_KEYS[c][0] * ARROW_TURN * dt, LOOK_KEYS[c][1] * ARROW_TURN * dt);
+  if (!pilot.eye && START_EYE) {   // ?eye=x,y,z,yaw,pitch: a set view, for pictures
+    pilot.eye = START_EYE.slice(0, 3); pilot.yaw = START_EYE[3] ?? 0; pilot.pitch = START_EYE[4] ?? -0.3;
+  }
   if (!pilot.eye) {   // start above your tower, looking down at it
     const tower = f.towers.find((t) => t[0] === yourReplica().name) || [f.name, f.camera[0], f.camera[1], f.camera[2]];
     pilot.eye = [tower[1] + 0.5, tower[2] + 18, tower[3] + 26];
