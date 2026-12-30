@@ -451,10 +451,14 @@ const OPTIONS = [
   // turning into the liminal grid toward the loaded edge; liminal: the grid all the way in, the
   // materials a tint; muted: the materials toned down, quiet edges; classic: bright, as it was.
   { key: "ground", label: "GROUND", hotkey: "8", values: ["fade", "liminal", "muted", "classic"] },
+  // The liminal grid's lines. blocks: along the blocks' own edges (on a level plane they run
+  // diagonally, x + z and x - z odd at an odd height); square: along x and z.
+  { key: "grid", label: "GRID", hotkey: "9", values: ["blocks", "square"] },
 ];
 const options = Object.fromEntries(OPTIONS.map((o) => [o.key, o.values[0]]));
 const GROUND_STYLES = { classic: 0, muted: 1, liminal: 2, fade: 3 };   // the shader's ground uniform
 const FADE_RANGE = [14, 44];   // fade: from the camera, where the land starts and ends turning liminal
+const HORIZON = 800;       // where the land ends, round the eye (inside the sea plane's square)
 const SKIRT_DROP = 0.75;   // how far the far land's skirt sinks inside a loaded chunk's rim
 const RIM_FADE = 12;       // over how far in from its open rim the loaded land turns the far land's look
 
@@ -710,17 +714,28 @@ float cutAt(vec3 p, vec3 eye) {
 // and a fine near one shade alike; level ground is left as it was), and the sun's glint.
 const LIMINAL_GLSL = `
 uniform float sea; uniform vec3 sun;
-const float PLAIN_GRID = 8.0, RAISED_GRID = 2.0;   // line spacing: sparse on the plain, fine on what rises
+uniform float blockGrid;   // 1: lines along the blocks' edges; 0: along x and z
+// Line spacing, sparse on the plain and fine on what rises: square, in world units; blocks, in
+// x + z and x - z (a block's edge is a step of 2 there), the plain's every third line of the rises'.
+const vec2 SQUARE_GRID = vec2(8.0, 2.0), BLOCK_GRID = vec2(12.0, 4.0);
 float gridLine(vec2 at, float spacing) {
   vec2 p = at / spacing, g = abs(fract(p - 0.5) - 0.5) / fwidth(p);
   return 1.0 - min(min(g.x, g.y), 1.0);
 }
+// The edges on a level plane at height y pass where x + z and x - z have y's parity: a level
+// face's own height, else (slopes) the plain's.
+float gridLines(vec3 world, float raised, bool level) {
+  vec2 at = world.xz, spacing = SQUARE_GRID;
+  float parity = mod(level ? floor(world.y + 0.5) : sea, 2.0);
+  if (blockGrid > 0.5) { at = vec2(world.x + world.z, world.x - world.z) - parity; spacing = BLOCK_GRID; }
+  return max(gridLine(at, spacing.x), gridLine(at, spacing.y) * raised);
+}
 // slopes: how strongly slopes are shaded (the loaded land's facets, each its own slope, want less)
 vec3 liminalColor(vec3 world, vec3 eye, vec3 light, float slopes) {
   float raised = smoothstep(0.25, 1.0, world.y - sea);
-  float line = max(gridLine(world.xz, PLAIN_GRID), gridLine(world.xz, RAISED_GRID) * raised);
-  float dist = distance(world, eye), rise = clamp((world.y - sea) / 16.0, 0.0, 1.0);
   vec3 n = normalize(cross(dFdx(world), dFdy(world)));
+  float line = gridLines(world, raised, abs(n.y) > 0.999);
+  float dist = distance(world, eye), rise = clamp((world.y - sea) / 16.0, 0.0, 1.0);
   float shade = mix(1.0, 0.45 + 0.8 * abs(dot(n, light)), (1.0 - abs(n.y)) * slopes);
   vec3 base = mix(vec3(0.10, 0.05, 0.42), vec3(0.20, 0.06, 0.55), smoothstep(10.0, 140.0, dist));
   vec3 glow = mix(vec3(1.0, 0.17, 0.84), vec3(1.0, 0.75, 0.35), rise);
@@ -805,8 +820,6 @@ const SKY_FS = `#version 300 es
 precision highp float; in vec2 uv; uniform mat4 inverseViewProj; uniform vec3 eye; uniform vec3 sun; uniform float time;
 out vec4 outColor;
 float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-// A far ridge all the way round: its height by compass bearing.
-float ridgeAt(float a) { return 0.035 + 0.022 * sin(a * 3.0 + 1.3) + 0.014 * sin(a * 7.0 + 0.4) + 0.007 * sin(a * 17.0 + 2.1); }
 void main() {
   vec4 farH = inverseViewProj * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
   vec3 d = normalize(farH.xyz / farH.w - eye);
@@ -826,7 +839,7 @@ void main() {
   float spot = smoothstep(0.0025, 0.0, length(d - centre));
   float twinkle = 0.65 + 0.35 * sin(time * (1.5 + seed * 3.0) + seed * 60.0);
   sky += vec3(0.85, 0.8, 1.0) * step(0.993, seed) * spot * twinkle * smoothstep(0.04, 0.35, h) * (1.0 - 0.85 * warmth);
-  // The sun, low over the ridge, with its glow.
+  // The sun, low over the land's edge, with its glow.
   vec3 right = normalize(cross(sun, vec3(0.0, 1.0, 0.0))), up = cross(right, sun);
   vec2 q = vec2(dot(d, right), dot(d, up)) / 0.2;
   float r = length(q);
@@ -838,12 +851,6 @@ void main() {
     sky = mix(sky, disc * 0.8, 1.0 - cut);
   }
   sky += vec3(1.0, 0.2, 0.55) * 0.12 * exp(-r * 1.2) * step(0.0, dot(d, sun));
-  // The ridge in front of everything, rimmed on the sunward side.
-  float ridge = ridgeAt(atan(d.z, d.x));
-  if (d.y < ridge) {
-    float rim = smoothstep(0.004, 0.0, ridge - d.y);
-    sky = mix(vec3(0.05, 0.02, 0.15), vec3(0.09, 0.03, 0.22), warmth) + vec3(1.0, 0.17, 0.84) * rim * (0.35 + 0.65 * warmth);
-  }
   outColor = vec4(sky, 1.0);
 }`;
 const SEA_VS = `#version 300 es
@@ -851,13 +858,21 @@ layout(location=0) in vec3 position; uniform mat4 viewProj; uniform vec2 offset;
 void main() { world = position + vec3(offset.x, 0.0, offset.y); gl_Position = viewProj * vec4(world, 1.0); }`;
 const SEA_FS = `#version 300 es
 precision highp float; in vec3 world; uniform vec3 eye; uniform vec3 fogColor; uniform float fog; uniform vec3 light;
+uniform float horizon;   // how far round the eye the land goes on: its edge, rimmed as the hills are
 out vec4 outColor;
 ${CUT_GLSL}
 ${LIMINAL_GLSL}
 void main() {
   if (cut > 0.0 && cutAt(world, eye) < 0.0) discard;
+  float reach = length(world.xz - eye.xz);
+  if (reach > horizon) discard;
   vec3 color = liminalColor(world, eye, light, 1.0);
-  outColor = vec4(mix(color, fogColor, fog * liminalFog(distance(world, eye))), 1.0);
+  color = mix(color, fogColor, fog * liminalFog(distance(world, eye)));
+  float warmth = pow(dot(normalize(world.xz - eye.xz + 1e-5), normalize(sun.xz)) * 0.5 + 0.5, 2.5);
+  float rim = 1.0 - smoothstep(0.0, 3.0 * fwidth(reach), horizon - reach);   // a few pixels, however far
+  float haze = smoothstep(horizon * 0.55, horizon, reach);
+  color = mix(color, mix(vec3(0.16, 0.07, 0.40), vec3(0.95, 0.22, 0.62), warmth) * 0.6, haze * 0.7);
+  outColor = vec4(color + vec3(1.0, 0.17, 0.84) * rim * (0.5 + 0.8 * warmth), 1.0);
 }`;
 const BRIGHT_FS = `#version 300 es
 precision highp float; in vec2 uv; uniform sampler2D image; out vec4 outColor;
@@ -1328,7 +1343,8 @@ class View {
       gl.uniformMatrix4fv(su.viewProj, false, viewProj);
       gl.uniform3fv(su.eye, eye); gl.uniform3fv(su.sun, sun); gl.uniform3fv(su.fogColor, FOG_COLOR); gl.uniform1f(su.fog, fog);
       gl.uniform1f(su.cut, cut); gl.uniform3fv(su.focus, focus);
-      gl.uniform1f(su.sea, f.sea); gl.uniform3fv(su.light, LIGHT);
+      gl.uniform1f(su.sea, f.sea); gl.uniform3fv(su.light, LIGHT); gl.uniform1f(su.blockGrid, options.grid === "blocks" ? 1 : 0);
+      gl.uniform1f(su.horizon, HORIZON);
       gl.uniform2fv(su.offset, [Math.round(eye[0] / 2) * 2, Math.round(eye[2] / 2) * 2]);
       gl.bindVertexArray(this.seaPlane.vao); gl.drawArrays(gl.TRIANGLES, 0, this.seaPlane.count);
       if (this.farMesh) {   // behind the loaded land wherever they meet
@@ -1343,7 +1359,7 @@ class View {
     const u = this.mesh.uniforms;
     gl.uniformMatrix4fv(u.viewProj, false, viewProj); gl.uniformMatrix4fv(u.model, false, IDENTITY);
     gl.uniform3fv(u.eye, eye); gl.uniform3fv(u.fogColor, FOG_COLOR); gl.uniform3fv(u.light, LIGHT);
-    gl.uniform3fv(u.sun, sun); gl.uniform1f(u.sea, f.sea); gl.uniform2fv(u.fadeRange, FADE_RANGE);
+    gl.uniform3fv(u.sun, sun); gl.uniform1f(u.sea, f.sea); gl.uniform1f(u.blockGrid, options.grid === "blocks" ? 1 : 0); gl.uniform2fv(u.fadeRange, FADE_RANGE);
     gl.uniform3fv(u.tint, [1, 1, 1]); gl.uniform1f(u.fog, fog); gl.uniform1f(u.shell, 0);
     this.drawTerrain(cut, focus);
     if (underground === "carved") this.drawCarved();

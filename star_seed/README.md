@@ -102,13 +102,17 @@ View: **T** status tags (each bot's task, add-ons, power and cargo;
 each building's power and what its factory is making; each tower's
 height, power, bank of goods, strategy and step, and what its next
 level needs), **X** underground: carved, cutaway or off. **G** the
-graphics panel, **1–7** cycle its options: shape (smooth, soft, faceted),
-edges (outline, all, none), bloom, fog, scanlines, resolution, and
+graphics panel, **1–9** cycle its options: shape (smooth, soft, faceted),
+edges (outline, all, none), bloom, fog, scanlines, resolution,
 **cosmic liminal** (on by default): the land past the loaded chunks, out
 to `runtime.far_radius` chunks, drawn from a coarse sample of it as a
 neon grid draped over its mountains (warmer the higher), and past that a
-grid sea level with the plain to the horizon. They're kept in the
-browser's local storage.
+grid sea level with the plain to a glowing horizon; **ground**, how the
+loaded land meets it (fade, liminal, muted, classic); and **grid**, its
+lines along the blocks' edges or along x and z (sparse on the plain,
+fine on what rises). They're kept in the browser's local storage; a
+query overrides them (`?ground=liminal&grid=square`), and `?eye=x,y,z,yaw,pitch`
+starts the observer there.
 
 Underground, **carved** (the default) shows what's been taken out of
 the world, glowing through the ground: every tunnel, stair and pit the
