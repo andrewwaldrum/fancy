@@ -115,14 +115,10 @@ def is_free(
 def python_is_free(
     world: World, state: dict, point: Position, radius: float, top: float
 ) -> bool:
-    """Room for a body of `radius` at `point`, below `top`."""
-    spec = world.spec
+    """Room for a body of `radius` at `point`, over the floor and below
+    `top` (the world has no edge across)."""
     x, y, z = point
-    if not (
-        radius <= x <= spec.width - radius
-        and radius <= y <= top - radius
-        and radius <= z <= spec.depth - radius
-    ):
+    if not radius <= y <= top - radius:
         return False
     for (lx, ly, lz), (hx, hy, hz) in boxes_of(state):  # is_in_box, inline
         if lx - radius < x < hx + radius and ly - radius < y < hy + radius:

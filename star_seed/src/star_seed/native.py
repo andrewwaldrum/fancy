@@ -70,7 +70,7 @@ class Ask(ctypes.Structure):
 
 SIGNATURES: dict[str, tuple[list, Any]] = {
     "sc_world_new": (
-        [I64, I64, I64, Fetch, F64S, ctypes.c_size_t, F64S, ctypes.c_size_t],
+        [I64, Fetch, F64S, ctypes.c_size_t, F64S, ctypes.c_size_t],
         PTR,
     ),
     "sc_world_free": ([PTR], None),
@@ -159,9 +159,7 @@ def world_of(world: Any) -> int:
         probes = doubles([float(c) for p in PROBES for c in p])
         feet = doubles([float(c) for f in FEET for c in f])
         handle = LIB.sc_world_new(
-            spec.width,
             spec.height,
-            spec.depth,
             callback,
             probes,
             len(PROBES),

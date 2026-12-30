@@ -9,6 +9,8 @@
                     when this peer is isolated
     POST /input     a control message (see controls.py), or
                     {"isolate": true} to cut this peer off, or reconnect it
+    POST /view      {"x": X, "z": Z}: where the page's camera is, so the
+                    world loads round it too (see render.py)
 
 Three threads: the game loop (RUNTIME.ticks_per_second), the sync loop (pulls
 from every other peer each RUNTIME.sync_seconds), and the HTTP server. They
@@ -41,7 +43,15 @@ from .net import (
     pull_from,
 )
 from .peer import Peer, make_peer, queue_input, start_peer, step_peer
-from .render import Surfaces, entity_frame, frame_json, refresh_surfaces
+from .render import (
+    Centre,
+    Sent,
+    Surfaces,
+    centres_of,
+    entity_frame,
+    frame_json,
+    refresh_view,
+)
 from .store import (
     Recipe,
     compact_store,
@@ -101,6 +111,8 @@ class PeerGame:
         """The base the store holds: compacted again when the ledger's moves."""
         self.frame_number = 0
         self.entities = "{}"
+        self.view: Centre | None = None
+        """Where the page's camera last was."""
         with self.lock:
             self.render()
 
@@ -108,7 +120,9 @@ class PeerGame:
 
     def render(self) -> None:
         """A new frame (call holding the lock)."""
-        refresh_surfaces(self.surfaces, self.peer.ledger.state["cells"])
+        state = self.peer.ledger.state
+        centres = ([self.view] if self.view else []) + centres_of(state)
+        refresh_view(self.surfaces, state["cells"], centres)
         frame = entity_frame(self.peer, self.certified, self.isolated, self.diverged)
         self.entities = json.dumps(frame, separators=(",", ":"))
         self.frame_number += 1
@@ -172,7 +186,15 @@ class PeerGame:
                 self.isolated = not self.isolated
             queue_input(self.peer, message)
 
-    def next_frame(self, after: int, sent: dict) -> tuple[int, str]:
+    def take_view(self, message: dict) -> None:
+        """Where the page's camera is: {"x": X, "z": Z}."""
+        x, z = float(message["x"]), float(message["z"])
+        if not (abs(x) < 1e6 and abs(z) < 1e6):
+            raise ValueError("a view is a place in the world")
+        with self.lock:
+            self.view = (x, z)
+
+    def next_frame(self, after: int, sent: Sent) -> tuple[int, str]:
         """The next frame after number `after`, with the chunks not yet sent."""
         with self.new_frame:
             self.new_frame.wait_for(lambda: self.frame_number != after, timeout=1)
@@ -223,12 +245,16 @@ class PeerHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
-        if self.path != "/input":
+        takers = {
+            "/input": self.server.game.take_input,
+            "/view": self.server.game.take_view,
+        }
+        if self.path not in takers:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
         length = int(self.headers.get("Content-Length", 0))
         try:
-            self.server.game.take_input(json.loads(self.rfile.read(length) or b"{}"))
+            takers[self.path](json.loads(self.rfile.read(length) or b"{}"))
         except (ValueError, TypeError, KeyError, IndexError):
             self.send_error(HTTPStatus.BAD_REQUEST)
             return
@@ -255,7 +281,7 @@ class PeerHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
-        number, sent = 0, {}
+        number, sent = 0, Sent()
         try:
             while True:
                 number, frame = self.server.game.next_frame(number, sent)

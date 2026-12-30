@@ -165,14 +165,19 @@ pub type Fetch = extern "C" fn(kind: i32, x: i64, y: i64, z: i64) -> i32;
 
 const MARGIN: i64 = 2;
 const UNKNOWN: i8 = -1;
+const COLUMNS: i64 = 16;
 
-/// A world's level-0 materials, as they're asked for: a box of them (and a
-/// little round it), and a map of any further out.
+type ChunkKey = (i64, i64);
+
+/// A world's level-0 materials, as they're asked for: a block of them per
+/// chunk of columns (and a little above and below the world), and a map of
+/// any further up or down. The world has no edge across, so chunks are
+/// made as they're first asked of.
 pub struct World {
-    width: i64,
-    depth: i64,
-    size: [i64; 3],
-    grid: Vec<i8>,
+    layers: i64,
+    chunks: HashMap<ChunkKey, Box<[i8]>, Fast>,
+    /// The block last asked of: its key, and its first material.
+    last: Option<(ChunkKey, *mut i8)>,
     outside: HashMap<Cell, i8, Fast>,
     fetch: Option<Fetch>,
     probes: Vec<[f64; 3]>,
@@ -180,19 +185,34 @@ pub struct World {
 }
 
 impl World {
-    pub fn new(width: i64, height: i64, depth: i64, fetch: Option<Fetch>) -> World {
-        let size = [width + 2 * MARGIN + 1, height + 2 * MARGIN + 1, depth + 2 * MARGIN + 1];
-        let grid = vec![UNKNOWN; 4 * (size[0] * size[1] * size[2]) as usize];
-        World { width, depth, size, grid, outside: HashMap::default(), fetch, probes: vec![], feet: vec![] }
+    pub fn new(height: i64, fetch: Option<Fetch>) -> World {
+        let layers = height + 2 * MARGIN + 1;
+        World { layers, chunks: HashMap::default(), last: None, outside: HashMap::default(), fetch, probes: vec![], feet: vec![] }
     }
 
-    fn index(&self, root: Cell) -> Option<usize> {
-        let (x, y, z) = (root.x + MARGIN, root.y + MARGIN, root.z + MARGIN);
-        let [sx, sy, sz] = self.size;
-        if x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz {
+    /// Where a cell's material is kept in its chunk's block (None: above or below the blocks).
+    fn slot(&mut self, root: Cell) -> Option<*mut i8> {
+        let y = root.y + MARGIN;
+        if y < 0 || y >= self.layers {
             return None;
         }
-        Some((((root.kind as i64 * sx + x) * sy + y) * sz + z) as usize)
+        let key = (root.x.div_euclid(COLUMNS), root.z.div_euclid(COLUMNS));
+        let (x, z) = (root.x.rem_euclid(COLUMNS), root.z.rem_euclid(COLUMNS));
+        let index = (((root.kind as i64 * COLUMNS + x) * self.layers + y) * COLUMNS + z) as usize;
+        let first = match self.last {
+            Some((k, first)) if k == key => first,
+            _ => {
+                let size = (4 * COLUMNS * COLUMNS * self.layers) as usize;
+                let block = self.chunks.entry(key).or_insert_with(|| vec![UNKNOWN; size].into_boxed_slice());
+                let first = block.as_mut_ptr();
+                self.last = Some((key, first));
+                first
+            }
+        };
+        // SAFETY: a block is a boxed slice, never dropped or resized while the world lives, so
+        // its buffer stays put when the map moves its Boxes; `index` is inside it (x and z are
+        // under COLUMNS, y under layers, kind under 4).
+        Some(unsafe { first.add(index) })
     }
 
     fn ask(&self, root: Cell) -> i8 {
@@ -204,27 +224,27 @@ impl World {
 
     /// A level-0 cell's material: kept, or asked once.
     pub fn material(&mut self, root: Cell) -> i8 {
-        match self.index(root) {
-            Some(i) => {
-                if self.grid[i] == UNKNOWN {
-                    self.grid[i] = self.ask(root);
+        if let Some(at) = self.slot(root) {
+            // SAFETY: see slot. The fetch is Python's, which never calls back into this world.
+            unsafe {
+                if *at == UNKNOWN {
+                    *at = self.ask(root);
                 }
-                self.grid[i]
-            }
-            None => {
-                if let Some(&m) = self.outside.get(&root) {
-                    return m;
-                }
-                let m = self.ask(root);
-                self.outside.insert(root, m);
-                m
+                return *at;
             }
         }
+        if let Some(&m) = self.outside.get(&root) {
+            return m;
+        }
+        let m = self.ask(root);
+        self.outside.insert(root, m);
+        m
     }
 
     pub fn set_material(&mut self, root: Cell, material: i8) {
-        match self.index(root) {
-            Some(i) => self.grid[i] = material,
+        match self.slot(root) {
+            // SAFETY: see slot.
+            Some(at) => unsafe { *at = material },
             None => {
                 self.outside.insert(root, material);
             }
@@ -362,9 +382,7 @@ impl Scene<'_> {
     /// Room for a body (motion.is_free).
     pub fn is_free(&mut self, p: [f64; 3], radius: f64, top: f64) -> bool {
         let (x, y, z) = (p[0], p[1], p[2]);
-        let w = self.world.width as f64;
-        let d = self.world.depth as f64;
-        if !(radius <= x && x <= w - radius && radius <= y && y <= top - radius && radius <= z && z <= d - radius) {
+        if !(radius <= y && y <= top - radius) {
             return false;
         }
         if self.boxes.iter().any(|b| in_box(p, b, radius)) {
@@ -505,20 +523,18 @@ fn write_cell(out: *mut i64, cell: Cell) {
     }
 }
 
-/// A world of `width` x `height` x `depth`, asking `fetch` for materials;
+/// A world `height` high (and no edge across), asking `fetch` for materials;
 /// with the probes (x, y, z per probe) and feet (x, z per foot) of motion.py.
 #[no_mangle]
 pub unsafe extern "C" fn sc_world_new(
-    width: i64,
     height: i64,
-    depth: i64,
     fetch: Option<Fetch>,
     probes: *const f64,
     probe_count: usize,
     feet: *const f64,
     foot_count: usize,
 ) -> *mut World {
-    let mut world = World::new(width, height, depth, fetch);
+    let mut world = World::new(height, fetch);
     world.probes = slice(probes, probe_count * 3).chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
     world.feet = slice(feet, foot_count * 2).chunks(2).map(|c| [c[0], c[1]]).collect();
     Box::into_raw(Box::new(world))

@@ -23,11 +23,13 @@ from star_seed.bots import (
     assign_jobs,
     building_spot,
     decide_bot_effect,
+    is_loaded_for,
     is_low,
     is_wandering,
     note_progress,
     line_job,
     next_building_id,
+    power_short,
     power_sources,
     power_to_get_back,
     remembered_spot,
@@ -147,15 +149,16 @@ from star_seed.world import (
     base_material,
     generate_world,
     height_at,
+    index_chunk,
     level0_cells_of_chunk,
 )
 from star_seed.config import BOTS, BREAKING, ECONOMY, MOTION, PATHS, PLANS, RULES, WORLD
 
-SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
+SMALL = WorldSpec(7, height=24, sea_level=8)
 OWNER = "player-1"
 FIRST = "player-1.0"
 TOWER = "player-1.tower"
-TOWER_CUBE = (16, 9, 18)
+TOWER_CUBE = (16, 8, 18)
 """On the land of SMALL, with open sky beside it."""
 GRID = strategy_of_text("grid")
 
@@ -168,7 +171,14 @@ def world() -> World:
 # region helpers
 
 
+CHUNKS = [(0, 0), (0, 1), (1, 0), (1, 1)]
+"""The chunks the tests look at (the world goes on past them)."""
+
+
 def ore_cells(world: World, ore: int) -> list:
+    """The indexed cells of an ore in CHUNKS (indexed first)."""
+    for chunk in CHUNKS:
+        index_chunk(world, chunk)
     return [cell for cells in world.ore_buckets[ore].values() for cell in cells]
 
 
@@ -238,12 +248,11 @@ def test_bloom_grows_only_in_the_top_layer_of_the_land(world):
         x, y, z = centre_of(cell)
         ground = height_at(world, round(2 * x), round(2 * z))
         assert ground - WORLD.bloom_depth <= y < ground
-        assert ground >= SMALL.sea_level + 1
 
 
 def test_every_ore_cell_is_indexed_and_nothing_else(world):
     found = {CRYSTAL: set(), BLOOM: set()}
-    for chunk in world.chunks:
+    for chunk in CHUNKS:
         for cell in level0_cells_of_chunk(world, chunk):
             material = base_material(world, cell)
             if material in found:
@@ -255,7 +264,7 @@ def test_every_ore_cell_is_indexed_and_nothing_else(world):
 def test_bloom_comes_from_the_seed(world):
     again = generate_world(SMALL)
     assert ore_cells(again, BLOOM) == ore_cells(world, BLOOM)
-    other = generate_world(WorldSpec(8, width=32, height=24, depth=32, sea_level=8))
+    other = generate_world(WorldSpec(8, height=24, sea_level=8))
     assert ore_cells(other, BLOOM) != ore_cells(world, BLOOM)
 
 
@@ -1029,6 +1038,42 @@ def test_jobs_hand_out_one_builder_couriers_and_fits(world):
     assert assign_jobs(world, empty_state(), OWNER, GRID, memory) == {}
 
 
+def test_a_courier_sets_out_loaded_or_with_enough_to_spare(world):
+    state = colony(world, bots=2)
+    state["buildings"]["player-1.factory0"] = {
+        "kind": FACTORY,
+        "owner": OWNER,
+        "x": 20,
+        "y": 8,
+        "z": 20,
+        "power": 0,
+        "making": "cell",
+        "progress": 0,
+    }
+    short = power_short(state, "player-1.factory0")
+    assert short == ECONOMY.factory_power * BOTS.factory_short_pulses
+    courier, capacity = state["bots"][FIRST], ECONOMY.bot_capacity
+    keeps = int(capacity * BOTS.courier_keeps)
+    courier["power"] = keeps + short - 1  # short of the factory's need: charge
+    assert not is_loaded_for(state, FIRST, "player-1.factory0")
+    courier["power"] = keeps + short  # enough to spare: go
+    assert is_loaded_for(state, FIRST, "player-1.factory0")
+    courier["power"] = int(capacity * BOTS.courier_loaded)  # loaded: go anyway
+    state["towers"][OWNER]["power"] = 0
+    assert is_loaded_for(state, FIRST, TOWER)
+    courier["power"] = keeps + 1  # the tower's short of a lot
+    assert not is_loaded_for(state, FIRST, TOWER)
+    state["bots"]["player-1.1"]["power"] = BOTS.flat - 3
+    assert power_short(state, "player-1.1") == 3
+    assert not is_loaded_for(state, FIRST, "player-1.1")  # spares 1 of 3
+    courier["power"] = keeps + 3
+    assert is_loaded_for(state, FIRST, "player-1.1")
+    state["buildings"]["player-1.factory0"]["power"] = 10**4  # not short at all
+    assert power_short(state, "player-1.factory0") < 0
+    courier["power"] = keeps  # nothing to spare: charge
+    assert not is_loaded_for(state, FIRST, "player-1.factory0")
+
+
 def test_a_tower_keeps_power_for_its_next_bot_or_level(world):
     state = colony(world)
     tower = state["towers"][OWNER]
@@ -1257,7 +1302,10 @@ def test_a_plan_digs_stairs_down_through_rock(world):
         math.dist(standing_centre(path[-1], MOTION.bot_radius), goal) <= PATHS.arrived
     )
     drops = [a[1] - b[1] for a, b in zip(path, path[1:])]
-    assert all(d in (0, 1) for d in drops)  # stairs, a slab a step: no shafts in rock
+    # stairs, a slab a step either way (out onto the plain is cheaper than
+    # rock): no shafts in rock
+    assert all(d in (-1, 0, 1) for d in drops)
+    assert max(c[1] for c in path) <= SMALL.sea_level  # over the plain at most
 
 
 def test_a_plan_keeps_to_a_tunnel_already_dug(world):
@@ -1552,7 +1600,7 @@ def test_a_full_size_game_is_won(capsys):
         if state["winner"] and not winner:
             winner.append((state["winner"], tick[0]))
 
-    ticks = 3000
+    ticks = 4500  # the salt flat's ore lies further apart than the hills' did
     session = play(WorldSpec(7), ticks, watch, every=50)
     seconds = time.perf_counter() - started
     state = session.peers[YOU].ledger.state

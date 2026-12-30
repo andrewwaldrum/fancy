@@ -63,11 +63,20 @@ def write_config(tmp_path: Path, data: dict | str) -> Path:
 def test_the_defaults_are_the_games_numbers():
     config = load_config()
     assert config.rules.reach == 2.5
-    assert config.paths.plan_budget == 800
+    assert config.paths.plan_budget == 1600
     assert config.motion.bot_radius == 0.42
     assert config.economy.tower_goal == 12
-    assert config.plans.strategy_of["player-2"] == "drills"
+    assert config.plans.strategy_of["player-2"] == "swarm"
+    assert config.plans.players == 3
     assert config.runtime.ticks_per_second == 10
+    assert (config.world.terrain, config.world.caves) == ("salt_flat", "none")
+
+
+def test_the_defaults_live_in_the_config_folder_not_the_source():
+    assert DEFAULT_CONFIG.parent.name == "config"
+    assert DEFAULT_CONFIG.parent.parent.name == "star_seed"
+    assert DEFAULT_CONFIG.exists()
+    assert not (Path(cli.__file__).parent / "game_config.json").exists()
 
 
 def test_the_sections_in_use_are_the_defaults():
@@ -92,8 +101,8 @@ def test_derived_values_follow_the_defaults():
     assert level_power(3) == 70
 
 
-def test_a_spec_takes_its_size_from_the_config():
-    assert WorldSpec(7) == WorldSpec(7, 64, 32, 64, 9)
+def test_a_spec_takes_its_height_from_the_config():
+    assert WorldSpec(7) == WorldSpec(7, 32, 9)
 
 
 # endregion
@@ -109,10 +118,10 @@ def test_a_custom_file_changes_only_what_it_holds(tmp_path):
 
 
 def test_nested_objects_merge_key_by_key(tmp_path):
-    path = write_config(tmp_path, {"world": {"terrain": {"ridges": 30}}})
+    path = write_config(tmp_path, {"world": {"hills": {"ridges": 30}}})
     config = load_config(path)
-    assert config.world.terrain.ridges == 30.0
-    assert config.world.terrain.hills == 5.0
+    assert config.world.hills.ridges == 30.0
+    assert config.world.hills.hills == 5.0
 
 
 def test_a_custom_strategy_may_be_added(tmp_path):
@@ -154,7 +163,19 @@ def test_installing_copies_so_the_config_given_stays_apart():
     [
         ({"paths": {"plan_budjet": 5}}, "plan_budjet: not a setting"),
         ({"sound": {}}, "sound: not a setting"),
-        ({"world": {"terrain": {"cliffs": 1}}}, "cliffs: not a setting"),
+        ({"world": {"salt_flat": {"cliffs": 1}}}, "cliffs: not a setting"),
+        ({"world": {"terrain": "moon"}}, "terrain is one of salt_flat, hills"),
+        ({"world": {"terrain": 3}}, "text"),
+        ({"world": {"caves": "tunnels"}}, "caves is one of none, worms"),
+        ({"world": {"sea_level": 31}}, "sea_level is over the bedrock"),
+        ({"world": {"sea_level": 1}}, "sea_level is over the bedrock"),
+        ({"world": {"salt_flat": {"mesa_cell": 4}}}, "mesa_cell is 8 at least"),
+        ({"world": {"spawn": {"tries": 0}}}, "world.spawn"),
+        ({"world": {"spawn": {"min_distance": -1.0}}}, "world.spawn"),
+        ({"world": {"width": 64}}, "width: not a setting"),
+        ({"runtime": {"far_radius": 1}}, "far_radius as far"),
+        ({"runtime": {"load_radius": -1}}, "load_radius is 0 at least"),
+        ({"runtime": {"loads_per_frame": 0}}, "a chunk a frame at least"),
         ({"economy": {"buildings": {"farm": {}}}}, "farm: not a setting"),
         ({"paths": {"plan_budget": "lots"}}, "a whole number"),
         ({"paths": {"plan_budget": 1.5}}, "a whole number"),
@@ -178,6 +199,7 @@ def test_installing_copies_so_the_config_given_stays_apart():
         ({"plans": {"players": 1.5}}, "a whole number"),
         ({"plans": {"strategy_of": {"player-3": "nope"}}}, "strategy_of names only"),
         ({"runtime": {"first_port": 65534}}, "a port for you and each player"),
+        ({"plans": {"players": 4}, "runtime": {"first_port": 65533}}, "a port for you"),
         ({"runtime": {"first_port": 0}}, "a port for you and each player"),
     ],
 )
@@ -241,7 +263,9 @@ def test_only_shared_sections_change_the_hash(tmp_path):
         config = load_config(write_config(tmp_path, {section: change}))
         assert shared_hash(config) == plain, section
     for section, change in [
-        ("world", {"worm_steps": 10}),
+        ("world", {"worms": {"steps": 10}}),
+        ("world", {"terrain": "hills"}),
+        ("world", {"spawn": {"min_distance": 10.0}}),
         ("rules", {"reach": 2.0}),
         ("motion", {"fall": 0.25}),
         ("economy", {"tower_goal": 5}),
@@ -261,7 +285,7 @@ def test_other_shared_numbers_make_another_store(tmp_path):
 
 
 def test_a_store_replays_only_under_its_own_numbers(tmp_path):
-    small = WorldSpec(7, width=16, height=12, depth=16, sea_level=4)
+    small = WorldSpec(7, height=12, sea_level=4)
     store = tmp_path / "store"
     open_store(store, Recipe("you", small, True))
     replay_stores([store])
@@ -287,26 +311,97 @@ def test_the_command_line_refuses_a_bad_config(tmp_path, capsys):
 
 
 def test_the_command_line_puts_a_config_in_use(tmp_path):
-    path = write_config(tmp_path, {"world": {"width": 16, "depth": 16}})
+    path = write_config(tmp_path, {"world": {"height": 24, "sea_level": 6}})
     assert cli.main(["headless", "--ticks", "0", "--config", str(path)]) == 0
-    assert WORLD.width == 16 and WorldSpec(1).width == 16
+    assert WORLD.height == 24 and WorldSpec(1).sea_level == 6
+
+
+def test_the_world_gen_options_go_over_the_config(tmp_path):
+    path = write_config(tmp_path, {"world": {"terrain": "hills", "caves": "worms"}})
+    argv = ["headless", "--ticks", "0", "--config", str(path), "--caves", "none"]
+    assert cli.main(argv) == 0
+    assert (WORLD.terrain, WORLD.caves) == ("hills", "none")
+    assert cli.main(["headless", "--ticks", "0", "--terrain", "hills"]) == 0
+    assert (WORLD.terrain, WORLD.caves) == ("hills", "none")
+
+
+def test_a_bad_world_gen_option_is_refused(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["world_gen", "--terrain", "moon"])
+    assert "invalid choice" in capsys.readouterr().err
+
+
+def test_too_few_players_is_refused_on_the_command_line(capsys):
+    assert cli.main(["world_gen", "--players", "0"]) == 1
+    assert "players is at least 1" in capsys.readouterr().err
+
+
+def test_world_gen_shows_the_options_the_starts_and_the_map(capsys):
+    assert (
+        cli.main(["world_gen", "--seed", "3", "--players", "4", "--width", "40"]) == 0
+    )
+    out = capsys.readouterr().out
+    assert "terrain   salt_flat" in out and "caves     none" in out
+    assert "player-3" in out and "player-4" not in out
+    assert "nearest two starts" in out
+    rows = out.split("(blank: the plain")[1].splitlines()[1:]
+    assert rows and all(len(row) <= 40 for row in rows)
+    assert all(mark in "".join(rows) for mark in "0123")
+
+
+def test_world_gen_shows_a_lone_player(capsys):
+    assert cli.main(["world_gen", "--players", "1", "--caves", "worms"]) == 0
+    out = capsys.readouterr().out
+    assert "you" in out and "player-1" not in out and "nearest" not in out
+    assert "worms     {" in out
+
+
+def test_play_hands_its_options_to_its_peers(tmp_path, monkeypatch):
+    import subprocess
+
+    started = []
+
+    class Child:
+        def __init__(self, argv):
+            started.append(argv)
+
+        def poll(self):
+            return 0
+
+        def terminate(self):
+            pass
+
+        def wait(self):
+            pass
+
+    monkeypatch.setattr(subprocess, "Popen", Child)
+    monkeypatch.setattr("star_seed.process.ports_in_use", lambda ports: [])
+    argv = ["play", "--players", "2", "--terrain", "hills", "--caves", "worms"]
+    assert cli.main(argv) == 0
+    assert [a[4] for a in started] == ["you", "player-1"]
+    for argv in started:
+        assert argv[argv.index("--terrain") + 1] == "hills"
+        assert argv[argv.index("--caves") + 1] == "worms"
+        assert argv[argv.index("--players") + 1] == "2"
 
 
 def test_the_players_follow_the_config(tmp_path):
     from star_seed.session import peer_names, player_names, strategy_for
 
     assert player_names() == ("player-1", "player-2")
-    use_config_file(write_config(tmp_path, {"plans": {"players": 4}}))
+    use_config_file(write_config(tmp_path, {"plans": {"players": 5}}))
     assert player_names() == ("player-1", "player-2", "player-3", "player-4")
     assert peer_names()[0] == "you" and len(peer_names()) == 5
     assert strategy_for("player-1") == "couriers"
     assert strategy_for("player-4") == "grid"  # not named: the default
+    use_config_file(write_config(tmp_path, {"plans": {"players": 1}}))
+    assert player_names() == () and peer_names() == ("you",)
 
 
 def test_a_session_has_a_peer_for_you_and_each_player(tmp_path):
     from star_seed.session import start_session, step_session
 
-    custom = {"plans": {"players": 3}, "world": {"width": 32, "depth": 32}}
+    custom = {"plans": {"players": 4}}
     use_config_file(write_config(tmp_path, custom))
     session = start_session(WorldSpec(3))
     assert list(session.peers) == ["you", "player-1", "player-2", "player-3"]
@@ -367,6 +462,7 @@ def test_every_action_takes_a_config():
         ["peer", "you", "--port", "1"],
         ["headless"],
         ["replay", "a"],
+        ["world_gen"],
     ):
         assert parser.parse_args([*argv, "--config", "c.json"]).config == Path("c.json")
 

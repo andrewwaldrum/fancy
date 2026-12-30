@@ -319,7 +319,7 @@ def is_open_spot(
     something solid; and a solar panel under open sky."""
     spec = world.spec
     x, y, z = cube
-    if not (0 <= x < spec.width and 1 <= y < spec.height - 1 and 0 <= z < spec.depth):
+    if not 1 <= y < spec.height - 1:
         return False
     centre = (x + 0.5, y + 0.5, z + 0.5)
     if not is_free(world, state, centre, RULES.cube_radius, spec.height):

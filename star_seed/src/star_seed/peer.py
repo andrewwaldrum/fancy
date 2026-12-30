@@ -43,10 +43,11 @@ from .motion import position_of
 from .plans import Strategy, decide_colony_effects, strategy_of_text
 from .plans import wanted_resources
 from .store import make_ledger
-from .world import World, WorldSpec, start_column
+from .noise import hash_ints
+from .players import PeerName, player_number
+from .world import Column, World, pick_spawn, spawn_columns
 from .config import CONTROLS, PLANS, RUNTIME
 
-PeerName = str
 Message = dict[str, Any]
 """A player's control input (see controls.py)."""
 
@@ -92,16 +93,32 @@ def next_bot_name(peer: Peer) -> str:
     return f"{peer.name}.{max(numbers, default=-1) + 1}"
 
 
-def yaw_toward_centre(spec: WorldSpec, cube: Point) -> int:
-    """The heading (15 degree steps) from a cube to the world's middle."""
-    dx, dz = spec.width / 2 - cube[0], spec.depth / 2 - cube[2]
+def start_column(world: World, name: PeerName) -> Column:
+    """Where a peer starts: its place among the players' starts (see
+    world.spawn_columns), or, for a name that isn't a player's, a start of
+    its own picked from its name."""
+    number = player_number(name)
+    if number is None:
+        return pick_spawn(world.spec, 1000 + hash_ints(0, *name.encode()) % 10**6, [])
+    return spawn_columns(world, number + 1)[number]
+
+
+def rival_column(world: World, name: PeerName) -> Column:
+    """Another player's start for a peer to face: the next player's for
+    you, yours for the rest."""
+    return spawn_columns(world, 2)[1 if player_number(name) == 0 else 0]
+
+
+def yaw_toward(cube: Point, column: Column) -> int:
+    """The heading (15 degree steps) from a cube to a column."""
+    dx, dz = column[0] + 0.5 - cube[0], column[1] + 0.5 - cube[2]
     return int(round(math.degrees(math.atan2(dx, -dz)) / 15) * 15) % 360
 
 
 def start_peer(peer: Peer) -> None:
     """Its tower, its first bot, and its ship, unless it has them (a
     resumed game)."""
-    world, column = peer.world, start_column(peer.world.spec, peer.name)
+    world, column = peer.world, start_column(peer.world, peer.name)
     if peer.name not in peer.ledger.state["towers"]:
         base = find_start_cube(world, peer.ledger.state, column)
         peer.ledger.write(found_effect(peer.name, base))
@@ -113,7 +130,7 @@ def start_peer(peer: Peer) -> None:
     if peer.flies_ship and peer.name not in peer.ledger.state["ships"]:
         x, y, z = tower["x"], tower["y"], tower["z"]
         above = (x + 0.5, y + 1.5 + CONTROLS.ship_altitude, z + 0.5)
-        yaw = yaw_toward_centre(world.spec, (x, y, z))
+        yaw = yaw_toward((x, y, z), rival_column(world, peer.name))
         peer.ledger.write(launch_effect(peer.name, above, yaw))
 
 

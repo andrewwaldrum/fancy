@@ -48,7 +48,7 @@ from star_seed.store import (
 from star_seed.world import WorldSpec
 from star_seed.config import RUNTIME
 
-SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
+SMALL = WorldSpec(7, height=24, sea_level=8)
 
 
 def run_session(ticks, isolate_at=None):

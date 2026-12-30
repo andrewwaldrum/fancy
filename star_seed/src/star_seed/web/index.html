@@ -443,9 +443,10 @@ const OPTIONS = [
   // carved: what's been dug, mined and blasted out of the world (the changes from its seed), glowing
   // through the ground; cutaway: the ground opened around what a pane follows.
   { key: "underground", label: "UNDERGROUND", hotkey: "X", values: ["carved", "cutaway", "off"] },
-  // The old neon sea: a grid to the horizon, level with the plain, drawn only past the world's
-  // edge, so the plain carries on as grid. Off, the world stands alone.
-  { key: "cosmic_liminal", label: "COSMIC LIMINAL", hotkey: "7", values: ["off", "on"] },
+  // The liminal grid: the land past the loaded chunks, from a coarse sample of it, as a neon grid
+  // draped over its mountains, and a grid sea level with the plain past that. Off, the loaded land
+  // stands alone.
+  { key: "cosmic_liminal", label: "COSMIC LIMINAL", hotkey: "7", values: ["on", "off"] },
 ];
 const options = Object.fromEntries(OPTIONS.map((o) => [o.key, o.values[0]]));
 for (const [key, value] of Object.entries(JSON.parse(localStorage.getItem("star_seed.options") || "{}"))) {
@@ -760,25 +761,25 @@ void main() {
   outColor = vec4(sky, 1.0);
 }`;
 const SEA_VS = `#version 300 es
-layout(location=0) in vec3 position; uniform mat4 viewProj; out vec3 world;
-void main() { world = position; gl_Position = viewProj * vec4(position, 1.0); }`;
+layout(location=0) in vec3 position; uniform mat4 viewProj; uniform vec2 offset; out vec3 world;
+void main() { world = position + vec3(offset.x, 0.0, offset.y); gl_Position = viewProj * vec4(world, 1.0); }`;
 const SEA_FS = `#version 300 es
 precision highp float; in vec3 world; uniform vec3 eye; uniform vec3 sun; uniform vec3 fogColor; uniform float fog;
-uniform vec2 worldSize;   // the land's own area: the plain is there, the grid only past it
+uniform float sea;   // the plain's level: the grid glows warmer the higher over it
 out vec4 outColor;
 ${CUT_GLSL}
 void main() {
   if (cut > 0.0 && cutAt(world, eye) < 0.0) discard;
-  if (all(greaterThan(world.xz, vec2(0.0))) && all(lessThan(world.xz, worldSize))) discard;
   vec2 p = world.xz / 2.0;
   vec2 g = abs(fract(p - 0.5) - 0.5) / fwidth(p);
   float line = 1.0 - min(min(g.x, g.y), 1.0);
-  float dist = distance(world, eye);
+  float dist = distance(world, eye), rise = clamp((world.y - sea) / 16.0, 0.0, 1.0);
   vec3 base = mix(vec3(0.10, 0.05, 0.42), vec3(0.20, 0.06, 0.55), smoothstep(10.0, 140.0, dist));
-  vec3 color = base + vec3(1.0, 0.17, 0.84) * line * 1.4 * (1.0 - smoothstep(60.0, 200.0, dist));
+  vec3 glow = mix(vec3(1.0, 0.17, 0.84), vec3(1.0, 0.75, 0.35), rise);
+  vec3 color = base * (1.0 + rise) + glow * line * 1.4 * (1.0 - smoothstep(90.0, 340.0, dist));
   vec3 view = normalize(world - eye);
   color += vec3(1.0, 0.3, 0.55) * pow(max(dot(vec3(view.x, -view.y, view.z), sun), 0.0), 60.0) * 0.4;
-  outColor = vec4(mix(color, fogColor, fog * smoothstep(90.0, 260.0, dist) * 0.9), 1.0);
+  outColor = vec4(mix(color, fogColor, fog * smoothstep(120.0, 340.0, dist) * 0.9), 1.0);
 }`;
 const BRIGHT_FS = `#version 300 es
 precision highp float; in vec2 uv; uniform sampler2D image; out vec4 outColor;
@@ -862,6 +863,7 @@ class Replica {
     this.view = view; this.name = view.name; this.index = index;
     this.frame = null; this.frameAt = performance.now();
     this.chunks = new Map(); this.carved = new Map();
+    this.far = new Map();    // chunk -> a coarse sample of its land, for chunks past the loaded ones
     this.tops = new Map();   // chunk -> its columns' tops and materials, for the map
     this.dug = new Map();    // chunk -> its columns with something carved out
     this.events = new EventSource(view.url + "/frames");
@@ -879,12 +881,14 @@ class Replica {
       carved[name] = flat;
       this.dug.set(name, columnsDug(name, flat));
     }
-    const first = !this.frame;
+    for (const [name, samples] of Object.entries(frame.far || {})) this.far.set(name, samples);
+    const first = !this.frame, newLand = Object.keys(chunks).some((n) => view.farNames.has(n));
     this.frame = frame; this.frameAt = performance.now();
     if (this !== shown()) return;
+    if (Object.keys(frame.far || {}).length || newLand || first) view.farStale = true;
     if (first) mesher.reset(this);
     else if (Object.keys(chunks).length || Object.keys(carved).length) mesher.update(chunks, carved);
-    if (Object.keys(chunks).length || Object.keys(carved).length) minimap.stale = true;
+    if (Object.keys(chunks).length || Object.keys(carved).length || Object.keys(frame.far || {}).length) minimap.stale = true;
   }
 }
 
@@ -949,6 +953,7 @@ const mesher = {
   reset(replica) {
     this.epoch += 1;
     view.dropMeshesNotIn(replica);
+    view.farStale = true;
     this.send({ kind: "reset", epoch: this.epoch, chunks: Object.fromEntries(replica.chunks),
                 carved: Object.fromEntries(replica.carved), look: this.look(), near: this.near() });
   },
@@ -984,6 +989,7 @@ class View {
     this.shown = new Map();   // entity -> where it's drawn, easing toward where it is
     this.tags = new Map();
     this.seaPlane = null; this.size = [0, 0]; this.lastTime = performance.now(); this.frameNumber = 0;
+    this.farMesh = null; this.farStale = true; this.farAt = 0; this.farNames = new Set();
     this.bots = []; this.ships = []; this.buildings = [];
   }
 
@@ -996,6 +1002,25 @@ class View {
     if (old) { freeArray(gl, old.faces); freeArray(gl, old.lines); meshes.delete(message.name); }
     if (!message.faces.length && !message.lines.length) return;
     meshes.set(message.name, { faces: vertexArray(gl, message.faces), lines: vertexArray(gl, message.lines) });
+  }
+
+  // The far land as one mesh: each far chunk (not loaded) a grid of its samples, two triangles a
+  // square, drawn by the liminal shader. Built again when far chunks or loaded ones come.
+  buildFar(replica) {
+    const gl = this.gl, f = replica.frame, step = f.far_step, n = f.chunk / step + 1, out = [];
+    this.farNames = new Set();
+    for (const [name, samples] of replica.far) {
+      if (replica.chunks.has(name)) continue;
+      this.farNames.add(name);
+      const [cx, cz] = name.split(",").map(Number), x0 = cx * f.chunk, z0 = cz * f.chunk;
+      const at = (i, j) => [x0 + i * step, samples[i * n + j], z0 + j * step];
+      for (let i = 0; i + 1 < n; i++) for (let j = 0; j + 1 < n; j++) {
+        const a = at(i, j), b = at(i + 1, j), c = at(i + 1, j + 1), d = at(i, j + 1);
+        out.push(...a, ...b, ...c, ...a, ...c, ...d);
+      }
+    }
+    if (this.farMesh) freeArray(gl, this.farMesh);
+    this.farMesh = out.length ? vertexArray(gl, new Float32Array(out), 3) : null;
   }
 
   // On showing another replica: its own carving at once, and the ground kept (it's nearly the
@@ -1186,10 +1211,11 @@ class View {
     const dt = Math.min(0.1, (now - this.lastTime) / 1000); this.lastTime = now;
     this.resize();
     this.updateShown(dt);
-    if (!this.seaPlane) {
-      const y = f.sea, a = -600, b = 700;   // level with the plain: it carries on past the world
+    if (!this.seaPlane) {   // under the plain, round the eye: it carries on past the far land
+      const y = f.sea - 0.5, a = -900, b = 900;
       this.seaPlane = vertexArray(this.gl, new Float32Array([a, y, a, b, y, a, b, y, b, a, y, a, b, y, b, a, y, b]), 3);
     }
+    if (this.farStale && now - this.farAt > 400) { this.buildFar(shown()); this.farStale = false; this.farAt = now; }
     const gl = this.gl, [w, h] = this.size, time = now / 1000;
     const { eye, viewProj, sun, focus } = this.camera(dt);
     this.lastCamera = { eye, viewProj };
@@ -1218,8 +1244,13 @@ class View {
       gl.uniformMatrix4fv(su.viewProj, false, viewProj);
       gl.uniform3fv(su.eye, eye); gl.uniform3fv(su.sun, sun); gl.uniform3fv(su.fogColor, FOG_COLOR); gl.uniform1f(su.fog, fog);
       gl.uniform1f(su.cut, cut); gl.uniform3fv(su.focus, focus);
-      gl.uniform2fv(su.worldSize, [f.size[0], f.size[2]]);
+      gl.uniform1f(su.sea, f.sea);
+      gl.uniform2fv(su.offset, [Math.round(eye[0] / 2) * 2, Math.round(eye[2] / 2) * 2]);
       gl.bindVertexArray(this.seaPlane.vao); gl.drawArrays(gl.TRIANGLES, 0, this.seaPlane.count);
+      if (this.farMesh) {
+        gl.uniform2fv(su.offset, [0, 0]);
+        gl.bindVertexArray(this.farMesh.vao); gl.drawArrays(gl.TRIANGLES, 0, this.farMesh.count);
+      }
     }
 
     gl.useProgram(this.mesh.program);
@@ -1485,7 +1516,7 @@ function pilotCamera(f, dt) {
   const arrows = [...held].filter((c) => LOOK_KEYS[c]);
   for (const c of arrows) turnPilot(LOOK_KEYS[c][0] * ARROW_TURN * dt, LOOK_KEYS[c][1] * ARROW_TURN * dt);
   if (!pilot.eye) {   // start above your tower, looking down at it
-    const tower = f.towers.find((t) => t[0] === yourReplica().name) || [f.name, f.size[0] / 2, f.size[1] / 2, f.size[2] / 2];
+    const tower = f.towers.find((t) => t[0] === yourReplica().name) || [f.name, f.camera[0], f.camera[1], f.camera[2]];
     pilot.eye = [tower[1] + 0.5, tower[2] + 18, tower[3] + 26];
   }
   const ship = view.ships.find((s) => s.name === yourReplica().name);
@@ -1558,11 +1589,14 @@ function drawKeys() {
 }
 
 // =================================================================== the map
-// The shown replica from above: the land by height and material, what's been carved out (bright),
-// towers, buildings, lines, bots and ships, and the camera. Click a thing to follow it, or the
-// land to look at it from there; drag to fly over.
+// The shown replica from above, MAP_SPAN columns across round the camera (the world has no edge):
+// the land by height and material, what's been carved out (bright), the far land dim, towers,
+// buildings, lines, bots and ships, and the camera. Click a thing to follow it, or the land to look
+// at it from there; drag to fly over.
+const MAP_SPAN = 192;
 const minimap = {
   canvas: null, context: null, land: null, stale: true, landAt: 0, size: [0, 0], open: true,
+  origin: null,   // the world's (x, z) at the map's top left corner
 
   start(canvas) {
     this.canvas = canvas; this.context = canvas.getContext("2d");
@@ -1573,10 +1607,16 @@ const minimap = {
     addEventListener("mouseup", () => { dragging = false; });
   },
 
-  // From the page's pixels to the world's (x, z), and back.
+  // From the page's pixels to the world's (x, z).
   worldAt(clientX, clientY) {
-    const box = this.canvas.getBoundingClientRect(), f = shown().frame;
-    return [((clientX - box.left) / box.width) * f.size[0], ((clientY - box.top) / box.height) * f.size[2]];
+    const box = this.canvas.getBoundingClientRect(), [x0, z0] = this.origin || [0, 0];
+    return [x0 + ((clientX - box.left) / box.width) * MAP_SPAN, z0 + ((clientY - box.top) / box.height) * MAP_SPAN];
+  },
+
+  // The map's corner for where the camera is: a whole chunk, so it moves a chunk at a time.
+  originFor(f) {
+    const [x, z] = mesher.near(), c = f.chunk;
+    return [Math.round((x - MAP_SPAN / 2) / c) * c, Math.round((z - MAP_SPAN / 2) / c) * c];
   },
 
   click(event, first) {
@@ -1584,7 +1624,7 @@ const minimap = {
     if (!f) return;
     const [x, z] = this.worldAt(event.clientX, event.clientY);
     if (first) {
-      const scale = this.canvas.clientWidth / f.size[0];
+      const scale = this.canvas.clientWidth / MAP_SPAN;
       const near = view.followables().filter((t) => !t.key.startsWith("b:"))
         .map((t) => ({ t, d: Math.hypot(t.at[0] - x, t.at[2] - z) * scale })).sort((a, b) => a.d - b.d)[0];
       if (near && near.d < 7) { setMode("follow", near.t.key); return; }
@@ -1603,18 +1643,27 @@ const minimap = {
     return Math.max(tops.top[k], r.frame.sea);
   },
 
-  // The land as an image, a pixel a column: drawn again when the shown replica's chunks change.
+  // The land as an image, a pixel a column: drawn again when the shown replica's chunks change, or
+  // the map moves. Far land (only sampled) is dim.
   drawLand(f) {
-    const r = shown(), [w, d] = [f.size[0], f.size[2]];
+    const r = shown(), w = MAP_SPAN, d = MAP_SPAN, [x0, z0] = this.origin;
     this.land.width = w; this.land.height = d;
     const context = this.land.getContext("2d"), image = context.createImageData(w, d);
+    const step = f.far_step, n = CHUNK / step + 1;
     for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
-      const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK), name = `${cx},${cz}`;
-      const k = (z - cz * CHUNK) * CHUNK + (x - cx * CHUNK);
+      const wx = x0 + x, wz = z0 + z;
+      const cx = Math.floor(wx / CHUNK), cz = Math.floor(wz / CHUNK), name = `${cx},${cz}`;
+      const k = (wz - cz * CHUNK) * CHUNK + (wx - cx * CHUNK);
       const tops = r.tops.get(name), dug = r.dug.get(name), i = (z * w + x) * 4;
       let color = [0.03, 0.02, 0.1];
+      const far = !tops && r.far.get(name);
+      if (far) {
+        const fi = Math.round((wx - cx * CHUNK) / step), fj = Math.round((wz - cz * CHUNK) / step);
+        const rise = Math.min(1, (far[fi * n + fj] - f.sea) / 12);
+        color = [0.09 + 0.3 * rise, 0.04 + 0.12 * rise, 0.22 + 0.1 * rise];
+      }
       if (tops && tops.top[k] >= 0) {
-        const shade = 0.25 + 0.75 * Math.min(1, tops.top[k] / (f.size[1] * 0.75));
+        const shade = 0.25 + 0.75 * Math.min(1, tops.top[k] / (f.height * 0.75));
         color = (MATERIALS[tops.material[k]] || MATERIALS[1])[1].map((c) => c * shade * 0.55);
         if (tops.top[k] < f.sea) color = [color[0] * 0.5, color[1] * 0.7, Math.min(1, color[2] * 0.9 + 0.15)];
       }
@@ -1631,9 +1680,11 @@ const minimap = {
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.round(this.canvas.clientWidth * ratio), h = Math.round(this.canvas.clientHeight * ratio);
     if (w !== this.size[0] || h !== this.size[1]) { this.canvas.width = w; this.canvas.height = h; this.size = [w, h]; }
+    const origin = this.originFor(f);
+    if (!this.origin || origin[0] !== this.origin[0] || origin[1] !== this.origin[1]) { this.origin = origin; this.stale = true; this.landAt = 0; }
     if (this.stale && now - this.landAt > 300) { this.drawLand(f); this.stale = false; this.landAt = now; }
-    const c = this.context, sx = w / f.size[0], sz = h / f.size[2];
-    const at = (p) => [p[0] * sx, p[2] * sz];
+    const c = this.context, sx = w / MAP_SPAN, sz = h / MAP_SPAN, [x0, z0] = this.origin;
+    const at = (p) => [(p[0] - x0) * sx, (p[2] - z0) * sz];
     c.imageSmoothingEnabled = false;
     c.clearRect(0, 0, w, h);
     c.drawImage(this.land, 0, 0, w, h);
@@ -1738,7 +1789,18 @@ function drawAll(now) {
   view.draw(now);
   minimap.draw(now);
   drawHud();
-  if (now - nearSent > 500) { nearSent = now; mesher.send({ kind: "near", near: mesher.near() }); }
+  if (now - nearSent > 500) {
+    nearSent = now;
+    const [x, z] = mesher.near();
+    mesher.send({ kind: "near", near: [x, z] });
+    sendView(x, z);
+  }
+}
+
+// Where the camera is, to every replica's peer: the world loads round it (the shown one draws it,
+// and the rest are ready when shown).
+function sendView(x, z) {
+  for (const r of replicas) fetch(r.view.url + "/view", { method: "POST", body: JSON.stringify({ x, z }) }).catch(() => {});
 }
 
 function send(message) {

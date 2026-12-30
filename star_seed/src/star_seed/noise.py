@@ -8,6 +8,7 @@ the hash.
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 MASK = (1 << 64) - 1
 
@@ -39,14 +40,20 @@ def smooth(t: float) -> float:
     return t * t * (3 - 2 * t)
 
 
+@lru_cache(maxsize=1 << 18)
+def lattice_unit(seed: int, x: int, z: int) -> float:
+    """hash_unit at a lattice point, kept: neighbouring columns share them."""
+    return hash_unit(seed, x, z)
+
+
 def value_noise_2d(seed: int, x: float, z: float) -> float:
     """Smooth noise in [0, 1): random values at integer points, blended."""
     x0, z0 = math.floor(x), math.floor(z)
     tx, tz = smooth(x - x0), smooth(z - z0)
-    a = hash_unit(seed, x0, z0)
-    b = hash_unit(seed, x0 + 1, z0)
-    c = hash_unit(seed, x0, z0 + 1)
-    d = hash_unit(seed, x0 + 1, z0 + 1)
+    a = lattice_unit(seed, x0, z0)
+    b = lattice_unit(seed, x0 + 1, z0)
+    c = lattice_unit(seed, x0, z0 + 1)
+    d = lattice_unit(seed, x0 + 1, z0 + 1)
     top = a + (b - a) * tx
     bottom = c + (d - c) * tx
     return top + (bottom - top) * tz

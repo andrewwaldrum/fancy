@@ -39,7 +39,7 @@ from star_seed.effects import (
 from star_seed.session import start_session, step_session
 from star_seed.world import WorldSpec
 
-SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
+SMALL = WorldSpec(7, height=24, sea_level=8)
 
 ONE_OF_EACH = [
     found_effect("player-1", (3, 4, 5)),

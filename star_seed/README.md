@@ -1,7 +1,9 @@
 # star_seed
 
 Bot bots live in a procedural 3D world made of tetrahedra,
-octahedra and pyramids, on level terraces. Each colony starts with a tower and one bot. The bots
+octahedra and pyramids, with no edge: a salt flat, a level plain
+that goes on and on, with mountain ranges, mesas and spires of light
+rising from it here and there. Each colony starts with a tower and one bot. The bots
 mine crystal underground and pick bloom, which grows only in the land's
 top layer, and carry both home to the tower's bank. Everything runs on
 power: bots, buildings and towers each hold a finite amount, and
@@ -12,10 +14,13 @@ cells and bot add-ons (batteries and drills). They also build solar
 panels, which generate power. Power moves along power lines, or bots
 carry it from one place to another. Each tower level takes segments,
 crystal and power. Each colony plays a strategy, a build order, and the
-first tower to 12 levels wins. You fly a ship, blast the land for
-shards, and dock at your tower. The other colonies belong to automated
-**players** (`player-1` … `player-N`, two by default, `plans.players` in
-the config); every colony's workers are its **bots**. You and each
+first tower to 12 levels wins. You're one of the **players**: you fly a
+ship, blast the land for shards, and dock at your tower. The others are
+automated (`player-1` … `player-(N-1)`: `plans.players` in the config is
+how many players there are, you among them, three by default, one at
+least). Every colony's workers are its **bots**. Each player starts at a
+place picked from the seed, on the plain, at least `world.spawn.min_distance`
+columns from every other. You and each
 player are your own process; the replicas sync over HTTP as a
 fancy_types `Versioned` log, and the browser draws each one in synthwave
 neon: dark faces, glowing edges and a striped sun, fixed in
@@ -24,14 +29,27 @@ the sky over a far ridge: warm toward it, starry and cool away from it.
 ```sh
 scripts/star_seed play                 # you and each player a process; open http://127.0.0.1:8090
 scripts/star_seed play --seed 3        # another world
+scripts/star_seed play --players 5     # you and four bot players
 scripts/star_seed headless --ticks 600 # the same peers in one process, no view
 scripts/star_seed replay runs/*        # each stored world's final state
+scripts/star_seed world_gen --seed 3   # the world options, the starts, and a map
+scripts/star_seed play --terrain hills --caves worms   # the world gen options (any action)
 scripts/star_seed play --config mine.json  # your own numbers (any action)
 scripts/build_native                   # the hot geometry in Rust (optional: needs cargo)
 pytest tests                           # (conftest finds fancy_types beside it)
 ```
 
-The game's numbers are in [`game_config.json`](src/star_seed/game_config.json):
+**World gen.** `world.terrain` is `salt_flat` (the default) or `hills`
+(the old rolling land, ridged mountains where it's high); `world.caves`
+is `none` (the default: the land is whole) or `worms` (tunnels through
+the stone). Each terrain's shape is its own section (`world.salt_flat`,
+`world.hills`), and the starts' `world.spawn`. `--terrain`, `--caves` and
+`--players` set them on any action, over a `--config`; `world_gen`
+prints what's in use, where each player starts, and the land round them
+from above, without starting a game.
+
+The game's numbers are in [`config/game_config.json`](config/game_config.json)
+(in the project's folder, not the package's source):
 the world's shape, how pieces break, bodies' sizes, the economy, the
 rules' reaches, the bots' brains and paths, the strategies, your
 ship's controls and the timings. `--config FILE` merges a file onto it
@@ -42,8 +60,8 @@ sections are **shared**: every peer must use the same, so their hash
 is part of each peer's recipe, and a game under other shared numbers
 keeps its own store (and `replay` needs the same `--config`). The rest
 are each peer's own. `play` hands its config to its peers. Say
-`{"plans": {"players": 4}}` for four players, on ports `first_port` to
-`first_port + 4`. `play` checks those ports first and starts nothing if
+`{"plans": {"players": 4}}` for four players (you and three), on ports
+`first_port` to `first_port + 3`. `play` checks those ports first and starts nothing if
 one is taken (most often by a `play` still running): stop that one, or
 set `runtime.first_port`.
 
@@ -64,9 +82,10 @@ circles round, the **wheel** goes nearer or further, and **WASD** or
 colony's next bot. The cutaway opens the ground a little ahead of
 you, or round what you follow.
 
-The **map** is the shown replica from above: the land by height and
-material, everything carved out of it (bright), towers, buildings,
-lines, bots and ships, and your camera's view. **Click** something on
+The **map** is the shown replica from above, round your camera (the
+world has no edge): the land by height and material, everything carved
+out of it (bright), the far land dim, towers, buildings, lines, bots and
+ships, and your camera's view. **Click** something on
 it to follow it, or the land to look at it from there; **drag** to fly
 over.
 
@@ -85,10 +104,11 @@ height, power, bank of goods, strategy and step, and what its next
 level needs), **X** underground: carved, cutaway or off. **G** the
 graphics panel, **1–7** cycle its options: shape (smooth, soft, faceted),
 edges (outline, all, none), bloom, fog, scanlines, resolution, and
-**cosmic liminal** (off by default): the old neon grid sea, now level
-with the plain and drawn only past the world's edge, so the plain
-carries on as grid to the horizon. They're kept in the browser's local
-storage.
+**cosmic liminal** (on by default): the land past the loaded chunks, out
+to `runtime.far_radius` chunks, drawn from a coarse sample of it as a
+neon grid draped over its mountains (warmer the higher), and past that a
+grid sea level with the plain to the horizon. They're kept in the
+browser's local storage.
 
 Underground, **carved** (the default) shows what's been taken out of
 the world, glowing through the ground: every tunnel, stair and pit the
@@ -135,22 +155,40 @@ the ground hides show as glowing ghosts.
   honeycomb, finer, and no cell at any level crosses a slab's plane.
   Striking a piece splits it, down to `MAX_LEVEL`, where it is gathered.
   A blast removes what's inside a sphere and splits what its edge cuts.
-- **Generation** (`world.py`, `noise.py`), from the seed alone: fBm and
-  ridged value noise for height, rounded to whole units, so the land is
-  level terraces. Nothing is lower than the sea's level, so what was sea
-  is a level plain. Then erosion passes over the heights: a height most
-  of its neighbours are above fills in (first), and one nearly all are
-  below wears down. Then worm caves, crystal clusters, patches of bloom
-  in the top layer of the land (never deeper, so it's only found on the
-  surface), light spires and a bedrock floor. Last, settling passes over
-  the cells at the land's top: a gap walled in on all but one face fills
-  in, and a piece of land touching at most one solid face falls away, so
-  there are no lone spikes or pits. The noise is
-  integer-hashed (splitmix64), so every machine builds the same world.
+- **Generation** (`world.py`, `noise.py`), from the seed alone. The
+  salt flat is level at the sea's level, with ridged mountain ranges
+  where a broad noise is high, and mesas (a flat top, steep sides; one
+  at most in each square of `mesa_cell` columns); the hills are fBm and
+  ridged noise. Heights are rounded to whole units, so the land is level
+  terraces, and nothing is lower than the sea's level. Then erosion
+  passes over the heights: a height most of its neighbours are above
+  fills in (first), and one nearly all are below wears down. Then caves
+  if asked (worms), crystal clusters, patches of bloom in the top layer
+  of the land (never deeper, so it's only found on the surface), light
+  spires and a bedrock floor. Last, settling passes over the cells at the
+  land's top: a gap walled in on all but one face fills in, and a piece
+  of land touching at most one solid face falls away, so there are no
+  lone spikes or pits. Without caves the land has next to no holes. The
+  noise is integer-hashed (splitmix64), so every machine builds the same
+  world.
+- **No edge, a chunk at a time.** The world has a floor and a top, but
+  goes on across (to about ±130,000 columns, where the native marks'
+  keys run out). It's made a chunk (16 × 16 columns) at a time, when
+  something first asks of it, and each stage works out a chunk from the
+  seed alone, over the chunk and a margin round it, so a chunk comes out
+  the same whatever order chunks are made in, on every peer: heights are
+  eroded over a margin as wide as erosion's news travels; each chunk's
+  features are its own, and a chunk's cells wait for every feature that
+  could reach them; settling runs over a margin a cell a pass wider (and
+  skips level land with no cave near, which it leaves as it is). A
+  chunk's materials are worked out a column at a time. A bot looking for
+  ore indexes the chunks round it as it looks. `world_gen` and the far
+  land use the heights before erosion, which need nothing made.
 - **Bodies move between the cells, not on them** (`motion.py`). A bot
   or ship has a free position and a radius. It's free where its centre
   and ten probes at its radius are out of solid pieces at the finest
-  level they're broken to, out of towers and buildings, and in the world.
+  level they're broken to, out of towers and buildings, and between the
+  world's floor and its top.
   A bot is nearly a slab across (radius 0.42), so it needs a hole
   about a cube big to pass. **Bots walk:** something solid (or a tower
   or building) must be just under their feet, or they fall, straight
@@ -205,8 +243,10 @@ the ground hides show as glowing ghosts.
 - **The bots' brains** (`bots.py`). Each pulse of decisions the colony
   hands out jobs: one builder for the step's building or line, couriers
   to carry power to a factory or tower that's short and not fed by a
-  panel, or to a flat bot, and fits for add-ons in the bank. The rest
-  gather. A bot that's low on power, too low to be sure of getting
+  panel, or to a flat bot, and fits for add-ons in the bank. A courier
+  sets out once it's loaded, or once what it can spare covers what its
+  target's short of (so bots that can't charge up still feed a factory).
+  The rest gather. A bot that's low on power, too low to be sure of getting
   back, goes to charge at the nearest panel or at the tower (which keeps
   enough for its next bot or level), or waits there. Plain rock and
   soil come away whole, bloom splits once, crystal twice; bedrock never
@@ -250,6 +290,15 @@ the ground hides show as glowing ghosts.
   still load.
 
 ### Drawing it
+
+- **Chunks load round what there is** (`render.py`). A peer draws the
+  chunks within `runtime.load_radius` of every tower, bot and ship, and
+  of the page's camera (the page posts it to `/view`), the nearest first,
+  `runtime.loads_per_frame` a frame (one takes about 100 ms: made, then
+  its surfaces found). A loaded chunk stays loaded. Past them, out to
+  `runtime.far_radius`, each chunk is sampled every four columns
+  (`far` in a frame, sent once), and the page draws those as the liminal
+  grid.
 
 - **Surfaces update incrementally** (`render.py`). A mark changes only
   its level-0 cell and the faces of the cells across its faces, so only

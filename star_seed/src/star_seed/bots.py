@@ -60,6 +60,7 @@ from .economy import (
     bot_capacity,
 )
 from .effects import (
+    TOWER_SUFFIX,
     BotId,
     Effect,
     GameState,
@@ -123,7 +124,7 @@ from .plans import (
     step_cost,
     wanted_resources,
 )
-from .world import BLOOM, CRYSTAL, Material, World, bucket_of
+from .world import BLOOM, CRYSTAL, Material, World, bucket_of, height_at, ores_in_bucket
 from .config import BOTS, ECONOMY, MOTION, RULES
 
 """How far (in columns) from its tower a colony builds."""
@@ -349,6 +350,30 @@ def needs_power(state: GameState, owner: Owner, step: Step | None) -> list[Holde
     return needy
 
 
+def power_short(state: GameState, target: HolderId) -> Power:
+    """How much a holder that needs power (see needs_power) is short of not
+    needing it."""
+    if target in state["buildings"]:
+        have = state["buildings"][target]["power"]
+        return ECONOMY.factory_power * BOTS.factory_short_pulses - have
+    if target in state["bots"]:
+        return BOTS.flat - state["bots"][target]["power"]
+    tower = state["towers"][target.removesuffix(TOWER_SUFFIX)]
+    return max(ECONOMY.bot_power, level_power(tower["levels"])) - tower["power"]
+
+
+def is_loaded_for(state: GameState, bot: BotId, target: HolderId) -> bool:
+    """Whether a courier holds enough to set out: BOTS.courier_loaded of
+    its capacity, or what it can spare covers what the target's short of
+    (so a colony whose bots can't charge up still feeds its factory)."""
+    found = state["bots"][bot]
+    capacity = bot_capacity(found)
+    spare = found["power"] - int(capacity * BOTS.courier_keeps)
+    return found["power"] >= capacity * BOTS.courier_loaded or spare >= max(
+        1, power_short(state, target)
+    )
+
+
 def assign_jobs(
     world: World,
     state: GameState,
@@ -397,12 +422,11 @@ def nearest_ore(
 ) -> Cell | None:
     """The nearest cell of `ore` in BOTS.sight with pieces left to take (not
     a foundation's)."""
-    buckets = world.ore_buckets.get(ore, {})
     bx, by, bz = bucket_of(here)
     nearby = [
         cell
         for dx, dy, dz in itertools.product((-1, 0, 1), repeat=3)
-        for cell in buckets.get((bx + dx, by + dy, bz + dz), ())
+        for cell in ores_in_bucket(world, ore, (bx + dx, by + dy, bz + dz))
     ]
     nearby.sort(key=lambda c: math.dist(centre_of(c), here))
     for cell in nearby:
@@ -793,7 +817,7 @@ def do_job(
         return go_to_holder(world, state, paths, bot, here, job.target, "build", act)
     if job.kind == COURIER:
         capacity = bot_capacity(found)
-        if found["power"] < capacity * BOTS.courier_loaded:
+        if not is_loaded_for(state, bot, job.target):
             return go_charge(world, state, paths, bot, here, owner, exclude=job.target)
         amount = found["power"] - int(capacity * BOTS.courier_keeps)
         act = share_effect(bot, job.target, amount)
@@ -840,13 +864,15 @@ def decide_bot_effect(
 def find_start_cube(
     world: World, state: GameState, column: tuple[int, int]
 ) -> tuple[int, int, int]:
-    """The lowest open cube resting on the land at a column, or nearby."""
+    """The lowest open cube resting on the land at a column, or nearby
+    (from the land's top up: not in a cave under it)."""
     x0, z0 = column
     for radius in range(0, BOTS.start_search):
         for dx in range(-radius, radius + 1):
             for dz in range(-radius, radius + 1):
                 x, z = x0 + dx, z0 + dz
-                for y in range(world.spec.sea_level + 1, world.spec.height - 1):
+                ground = height_at(world, 2 * x + 1, 2 * z + 1)
+                for y in range(max(1, ground - 1), world.spec.height - 1):
                     centre = (x + 0.5, y + 0.5, z + 0.5)
                     below = (x + 0.5, y - 0.5, z + 0.5)
                     if is_bot_free(world, state, centre) and not is_bot_free(

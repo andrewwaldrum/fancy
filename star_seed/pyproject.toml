@@ -13,7 +13,7 @@ dependencies = ["fancy-types"]
 star_seed = "star_seed.__main__:main"
 
 [tool.setuptools.package-data]
-star_seed = ["web/*.html", "game_config.json", "libstar_core.*"]
+star_seed = ["web/*.html", "libstar_core.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

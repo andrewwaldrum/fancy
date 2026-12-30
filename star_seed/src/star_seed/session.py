@@ -20,21 +20,15 @@ from .net import (
     keep_keyframes,
     pull_from,
 )
-from .peer import Peer, PeerName, make_peer, start_peer, step_peer
+from .peer import Peer, make_peer, start_peer, step_peer
+from .players import (
+    YOU,
+    PeerName,
+    peer_names,
+    player_names,  # noqa: F401 - taken from here too
+)
 from .world import World, WorldSpec, generate_world
 from .config import PLANS, RUNTIME
-
-YOU: PeerName = "you"
-
-
-def player_names() -> tuple[PeerName, ...]:
-    """The automated players: player-1 to player-N, N from PLANS.players."""
-    return tuple(f"player-{number}" for number in range(1, PLANS.players + 1))
-
-
-def peer_names() -> tuple[PeerName, ...]:
-    """Every peer of a game: you, then the players."""
-    return (YOU, *player_names())
 
 
 def strategy_for(name: PeerName) -> str:

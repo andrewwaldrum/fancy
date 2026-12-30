@@ -2,12 +2,24 @@
   "_about": "star_seed's numbers. Sections marked shared change the game itself (the world made from a seed, and the rules every peer replays): every peer must use the same, and they're part of each peer's recipe, so a game under other shared numbers keeps its own store. The rest are each peer's own (its bots' brains, its controls, its timings). A custom config (--config FILE) need only hold what it changes: objects merge key by key onto these.",
 
   "world": {
-    "_about": "shared: how a world is made from its seed.",
-    "width": 128,
+    "_about": "shared: how a world is made from its seed. It has no edge across (x and z): chunks are made as they're needed, the same whichever comes first. terrain is salt_flat (a level plain at sea_level with mountains, mesas and spires rising from it) or hills (rolling land, ridged mountains where it's high); caves is none or worms.",
     "height": 32,
-    "depth": 128,
     "sea_level": 9,
-    "terrain": {
+    "terrain": "salt_flat",
+    "caves": "none",
+    "salt_flat": {
+      "range_scale": 70.0,
+      "ranges_from": 0.56,
+      "range_sharpness": 5.0,
+      "ridges_scale": 14.0,
+      "peaks": 18.0,
+      "mesa_cell": 48,
+      "mesa_chance": 0.4,
+      "mesa_radius": [3.0, 5.0],
+      "mesa_height": [3, 5],
+      "mesa_steepness": 1.5
+    },
+    "hills": {
       "continent_scale": 40.0,
       "hills_scale": 14.0,
       "ridges_scale": 18.0,
@@ -16,15 +28,17 @@
       "hills": 5.0,
       "ridges": 17.0,
       "mountains_from": 0.45,
-      "mountain_sharpness": 3.5,
-      "below_top": 2.0
+      "mountain_sharpness": 3.5
     },
+    "below_top": 2.0,
     "soil_depth": 2.0,
-    "worms_per_chunk": 2,
-    "worm_steps": 36,
-    "worm_radius": [1.1, 1.2],
-    "worm_turn": 0.9,
-    "worm_pitch": 0.6,
+    "worms": {
+      "per_chunk": 2,
+      "steps": 36,
+      "radius": [1.1, 1.2],
+      "turn": 0.9,
+      "pitch": 0.6
+    },
     "crystals_per_chunk": 7,
     "crystal_radius": [0.9, 1.1],
     "crystal_depth_bias": 0.7,
@@ -37,8 +51,14 @@
     "erosion_passes": 4,
     "fill_above": 5,
     "wear_below": 7,
-    "settle_passes": 2,
-    "settle_band": [-2, 2]
+    "settle_passes": 3,
+    "settle_band": [-2, 2],
+    "spawn": {
+      "spread": 40.0,
+      "min_distance": 36.0,
+      "flat_within": 3,
+      "tries": 64
+    }
   },
 
   "breaking": {
@@ -147,7 +167,7 @@
     "climb_cost": 1.5,
     "fall_cost": 0.25,
     "most_fall": 8,
-    "plan_budget": 800,
+    "plan_budget": 1600,
     "greed": 1.5,
     "arrived": 1.5,
     "give_up_turns": 4,
@@ -157,8 +177,8 @@
   },
 
   "plans": {
-    "_about": "each peer's: how many automated players (player-1 to player-N), the build orders, and who plays which (anyone not named plays the default).",
-    "players": 2,
+    "_about": "each peer's: how many players there are, you among them (the rest, player-1 to player-(N-1), are automated), the build orders, and who plays which (anyone not named plays the default).",
+    "players": 3,
     "default_strategy": "grid",
     "strategies": {
       "grid": "bots:2 factory:1 solar:2 lines bots:3 solar:4 lines tower",
@@ -195,6 +215,10 @@
     "checkpoint_every": 256,
     "marks_kept": 4,
     "first_port": 8090,
-    "report_every": 100
+    "report_every": 100,
+    "load_radius": 3,
+    "far_radius": 14,
+    "loads_per_frame": 1,
+    "far_per_frame": 48
   }
 }

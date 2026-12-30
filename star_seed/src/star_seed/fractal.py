@@ -46,6 +46,7 @@ from .honeycomb import (
     is_even,
     lineage_keys_of,
     pyramid,
+    root_of,
     tet,
     volume_of,
 )
@@ -333,12 +334,21 @@ def surface_code(cell: Cell, material: Material, faces: int) -> int:
 
 
 def exposed_faces_of(world: World, marks: Marks, cell: Cell) -> int:
-    """A bit per face that's against air, gone, or broken cells."""
+    """A bit per face that's against air, gone, or broken cells (not
+    against what's under the world's floor: nothing sees it from below)."""
     faces = 0
     for i, neighbour in enumerate(face_neighbours_of(cell)):
-        if not is_solid(world, marks, neighbour):
+        if not is_solid(world, marks, neighbour) and not is_under_floor(neighbour):
             faces |= 1 << i
     return faces
+
+
+def is_under_floor(cell: Cell) -> bool:
+    """Whether a cell is below the world's floor: its root is under it, or
+    a pyramid on its plane."""
+    root = root_of(cell) if cell.level else cell
+    y = root.point[1]
+    return y < 0 or (y == 0 and root.kind != TET)
 
 
 def surface_of_root(world: World, marks: Marks, root: Cell) -> list[SurfaceCell]:

@@ -70,9 +70,15 @@ from star_seed.honeycomb import (
 from star_seed.motion import is_free, slide
 from star_seed.net import Remote, batch_since, certified_clock, pull_from
 from star_seed.noise import hash_ints, hash_unit
-from star_seed.peer import make_peer, queue_input, start_peer, step_peer
+from star_seed.peer import make_peer, queue_input, start_column, start_peer, step_peer
 from star_seed.process import PeerGame, PeerServer
-from star_seed.render import Surfaces, entity_frame, frame_json, refresh_surfaces
+from star_seed.render import (
+    Sent,
+    Surfaces,
+    entity_frame,
+    frame_json,
+    refresh_surfaces,
+)
 from star_seed.session import (
     player_names,
     YOU,
@@ -98,7 +104,9 @@ from star_seed.world import (
     erode,
     height_at,
     is_carved,
-    surface_band,
+    band_cells,
+    columns_of_chunk,
+    index_chunk,
     AIR,
     BEDROCK,
     BLOOM,
@@ -108,11 +116,12 @@ from star_seed.world import (
     level0_cells_of_chunk,
     base_material,
     generate_world,
-    start_column,
 )
 from star_seed.config import BREAKING, CONTROLS, ECONOMY, MOTION
 
-SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
+SMALL = WorldSpec(7, height=24, sea_level=8)
+CHUNKS = [(0, 0), (0, 1), (1, 0), (1, 1)]
+"""The chunks the tests below look at (the world goes on past them)."""
 
 
 def stock_tower(state, owner, levels):
@@ -131,12 +140,15 @@ def world():
 
 
 def crystal_cell(world):
+    """Some cell of crystal, from the ore index (its chunks indexed first)."""
+    for chunk in CHUNKS:
+        index_chunk(world, chunk)
     return next(iter(world.ore_buckets[CRYSTAL].values()))[0]
 
 
 def solid_cell(world, level=0):
     """Some solid level-0 cell (or its first descendant at `level`)."""
-    for x in range(world.spec.width):
+    for x in range(32):
         cell = tet(0, (x, 2, x))
         if base_material(world, cell) != AIR:
             while cell.level < level:
@@ -277,23 +289,24 @@ def test_the_same_spec_makes_the_same_world(world):
     assert [base_material(again, c) for c in cells] == [
         base_material(world, c) for c in cells
     ]
-    other = generate_world(WorldSpec(8, width=32, height=24, depth=32, sea_level=8))
+    other = generate_world(WorldSpec(8, height=24, sea_level=8))
     assert other.crystal_cubes != world.crystal_cubes
 
 
 def test_the_world_has_land_sky_and_crystal(world):
     assert base_material(world, tet(0, (5, 0, 5))) != AIR  # bedrock
     assert base_material(world, tet(0, (5, 23, 5))) == AIR  # sky
-    assert world.ore_buckets[CRYSTAL]
-    crystal = next(iter(world.ore_buckets[CRYSTAL].values()))[0]
+    crystal = crystal_cell(world)
     assert base_material(world, crystal) == CRYSTAL
 
 
 def test_the_land_is_whole_heights_never_below_the_plain(world):
-    heights = [h for row in world.levels for h in row]
+    heights = [
+        height_at(world, x2, z2) for x2 in range(-64, 64) for z2 in range(-64, 64)
+    ]
     assert all(isinstance(h, int) and h >= SMALL.sea_level for h in heights)
-    assert SMALL.sea_level in heights  # what was sea is a plain
-    assert height_at(world, -5, 10**6) == world.levels[0][-1]  # beyond: the edge's
+    assert SMALL.sea_level in heights  # the salt flat
+    assert height_at(world, -5, 10**6) >= SMALL.sea_level  # no edge: land goes on
 
 
 def test_erosion_fills_pits_first_and_wears_spikes():
@@ -302,21 +315,21 @@ def test_erosion_fills_pits_first_and_wears_spikes():
     pit[4][4] = 7
     spike = [row[:] for row in flat]
     spike[4][4] = 14
-    assert erode(pit, 9)[4][4] == 8
-    assert erode(spike, 9)[4][4] == 13
-    assert erode(flat, 9) == flat
+    assert erode(pit, 9, 0)[4][4] == 8
+    assert erode(spike, 9, 0)[4][4] == 13
+    assert erode(pit, 9, 1) is None  # not a cell's column: left as it is
+    assert erode(flat, 9, 0) is None  # nothing changes, pass after pass
     low = [[9] * 9 for _ in range(9)]
     low[4][4] = 10
-    assert (
-        erode(low, 9)[4][4] == 9 and erode(low, 10)[4][4] == 10
-    )  # never under the floor
+    assert erode(low, 9, 0)[4][4] == 9
+    assert erode(low, 10, 0) is None  # never under the floor
 
 
 def test_level_ground_is_the_tops_of_inverted_pyramids(world):
     """Where the land is level, all that shows of it is squares, facing up."""
     level = SMALL.sea_level
     found = 0
-    for chunk in world.chunks:
+    for chunk in CHUNKS:
         for code, x, y, z in surface_of_chunk(world, {}, chunk):
             kind = KINDS[code & 3]
             columns = [
@@ -341,16 +354,18 @@ def test_level_ground_is_the_tops_of_inverted_pyramids(world):
 def test_settling_leaves_no_loose_pieces_at_the_top(world):
     loose = [
         cell
-        for cell in surface_band(world)
+        for chunk in CHUNKS
+        for cell in band_cells(world, columns_of_chunk(chunk))
         if base_material(world, cell) in SETTLED
         and sum(base_material(world, n) != AIR for n in face_neighbours_of(cell)) == 0
     ]
     assert loose == []
 
 
-def test_peers_start_in_different_places():
-    columns = {start_column(SMALL, name) for name in (YOU, *player_names())}
-    assert len(columns) == 3
+def test_peers_start_apart(world):
+    columns = [start_column(world, name) for name in (YOU, *player_names())]
+    assert len(set(columns)) == 3
+    assert min(math.dist(a, b) for a in columns for b in columns if a != b) >= 36
 
 
 # ===================================================================
@@ -508,7 +523,8 @@ def test_ships_slide_along_what_they_bump(world):
     for _ in range(80):  # down until the land stops it
         fallen = slide(world, state, fallen, (0.1, -0.4, 0.0), MOTION.ship_radius, 24)
     assert fallen[0] > above[0]  # still sliding across
-    assert solid_leaf_at(world, {}, (fallen[0], fallen[1] - 0.6, fallen[2]))
+    under = fallen[1] - MOTION.ship_radius - 0.4  # within a step's fall of it
+    assert solid_leaf_at(world, {}, (fallen[0], under, fallen[2]))
     assert is_free(world, state, fallen, MOTION.ship_radius, 24)
 
 
@@ -670,19 +686,19 @@ def test_inputs_wait_for_the_tick(world):
 
 def test_surfaces_are_sent_once_and_again_when_they_change(world):
     surfaces = Surfaces(world)
-    assert refresh_surfaces(surfaces, {}) == set(world.chunks)
-    sent = {}
+    assert refresh_surfaces(surfaces, {}, CHUNKS, budget=9) == set(CHUNKS)
+    sent = Sent()
     first = json.loads(frame_json(surfaces, sent, '{"tick":1}'))
     assert first["tick"] == 1
-    assert set(first["chunks"]) == {f"{x},{z}" for x, z in world.chunks}
+    assert set(first["chunks"]) == {f"{x},{z}" for x, z in CHUNKS}
     assert all(len(cells) % 4 == 0 and cells for cells in first["chunks"].values())
     assert set(first["carved"]) == set(first["chunks"])  # nothing carved yet
     assert all(cells == [] for cells in first["carved"].values())
     again = json.loads(frame_json(surfaces, sent, "{}"))
-    assert again == {"chunks": {}, "carved": {}}
+    assert again == {"chunks": {}, "carved": {}, "far": {}}
     marks = {}
     blast_sphere(world, marks, (5.0, 4.0, 5.0), 2.6)
-    assert refresh_surfaces(surfaces, marks) == {(0, 0)}
+    assert refresh_surfaces(surfaces, marks, CHUNKS) == {(0, 0)}
     changed = json.loads(frame_json(surfaces, sent, "{}"))
     assert set(changed["chunks"]) == set(changed["carved"]) == {"0,0"}
     assert changed["carved"]["0,0"]
@@ -691,11 +707,11 @@ def test_surfaces_are_sent_once_and_again_when_they_change(world):
 def test_incremental_surfaces_match_a_full_recompute(world):
     surfaces = Surfaces(world)
     marks = {}
-    refresh_surfaces(surfaces, marks)
+    refresh_surfaces(surfaces, marks, CHUNKS, budget=9)
     for centre in ((15.5, 5.0, 15.0), (8.0, 6.0, 20.0), (16.2, 4.0, 17.0)):
         blast_sphere(world, marks, centre, 2.6)
-        refresh_surfaces(surfaces, marks)
-    for chunk in world.chunks:
+        refresh_surfaces(surfaces, marks, CHUNKS)
+    for chunk in CHUNKS:
         flat = json.loads(surfaces.cells[chunk])
         shown = sorted(tuple(flat[i : i + 4]) for i in range(0, len(flat), 4))
         assert shown == sorted(surface_of_chunk(world, marks, chunk))
@@ -734,11 +750,11 @@ def test_carved_surfaces_are_the_changes_from_the_seed(world):
 def test_incremental_carving_matches_a_full_recompute(world):
     surfaces = Surfaces(world)
     marks = {}
-    refresh_surfaces(surfaces, marks)
+    refresh_surfaces(surfaces, marks, CHUNKS, budget=9)
     for centre in ((15.5, 5.0, 15.0), (16.2, 4.0, 17.0)):
         blast_sphere(world, marks, centre, 2.6)
-        refresh_surfaces(surfaces, marks)
-    for chunk in world.chunks:
+        refresh_surfaces(surfaces, marks, CHUNKS)
+    for chunk in CHUNKS:
         flat = json.loads(surfaces.carved[chunk])
         shown = sorted(tuple(flat[i : i + 4]) for i in range(0, len(flat), 4))
         full = [

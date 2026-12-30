@@ -143,7 +143,7 @@ def look_at(world: World, state: dict, survey: Survey, cube: Cube) -> bool | Non
     spec = world.spec
     x, y, z = cube
     centre = (x + 0.5, y + 0.5, z + 0.5)
-    if not (0 <= x < spec.width and 0 <= y < spec.height and 0 <= z < spec.depth):
+    if not 0 <= y < spec.height:
         found: bool | None = None
     elif any(is_in_box(centre, box, 0.0) for box in survey.boxes):
         found = None

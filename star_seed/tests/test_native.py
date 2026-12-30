@@ -40,7 +40,7 @@ pytestmark = pytest.mark.skipif(
     native.LIB is None, reason="the native library isn't built (scripts/build_native)"
 )
 
-SMALL = WorldSpec(7, width=32, height=24, depth=32, sea_level=8)
+SMALL = WorldSpec(7, height=24, sea_level=8)
 CODES = ("EMPTY", "LEAF", "INSIDE", "SPLIT")
 
 
@@ -70,22 +70,33 @@ def played():
     return session.world, session.peers["you"].ledger.state
 
 
+SPAN = 24
+"""Columns either side of the origin the points are over: across chunk
+borders, on both sides of zero (the world has no edge)."""
+FAR = (10_007.0, -20_011.0)
+"""A place far out, where chunks are made fresh."""
+
+
 def points_about(rng: random.Random, spec: WorldSpec, count: int) -> list:
-    """Points over the world and a little past it, with many on the
-    lattice's planes and corners (where rounding would show)."""
+    """Points over the world and under and over it, with many on the
+    lattice's planes and corners (where rounding would show), and some far
+    out."""
     points = []
     for i in range(count):
         if i % 3 == 0:  # on eighths: faces, edges and corners of pieces
-            p = tuple(
-                rng.randrange(-16, 8 * s + 16) / 8
-                for s in (spec.width, spec.height, spec.depth)
+            p = (
+                rng.randrange(-8 * SPAN, 8 * SPAN) / 8,
+                rng.randrange(-16, 8 * spec.height + 16) / 8,
+                rng.randrange(-8 * SPAN, 8 * SPAN) / 8,
             )
         else:
             p = (
-                rng.uniform(-1, spec.width + 1),
+                rng.uniform(-SPAN, SPAN),
                 rng.uniform(-1, spec.height + 2),
-                rng.uniform(-1, spec.depth + 1),
+                rng.uniform(-SPAN, SPAN),
             )
+        if i % 50 == 1:
+            p = (FAR[0] + p[0] / 4, p[1], FAR[1] + p[2] / 4)
         points.append(p)
     return points
 
@@ -265,9 +276,9 @@ def bodies(world, rng: random.Random, count: int) -> list:
     return [
         (
             (
-                rng.uniform(0.3, spec.width - 0.3),
+                rng.uniform(-SPAN, SPAN),
                 rng.uniform(0.3, spec.height),
-                rng.uniform(0.3, spec.depth - 0.3),
+                rng.uniform(-SPAN, SPAN),
             ),
             rng.choice([0.42, 0.45, 0.3, 0.05]),
         )

@@ -5,10 +5,12 @@ python -m star_seed play --seed 3        another world (its own store)
 python -m star_seed peer NAME --port P --peer NAME=URL ...   one peer
 python -m star_seed headless --ticks 600 the peers in one process, no view
 python -m star_seed replay runs/*        each stored world's final state
+python -m star_seed world_gen --seed 3   a world's options, starts and map
 
-Each takes --config FILE: settings merged onto game_config.json (see
-config.py). Its shared sections (the world, the rules) must be every
-peer's, so `play` gives its peers its own.
+Each takes --config FILE: settings merged onto config/game_config.json
+(see config.py), and the world gen options --terrain and --caves over
+that. Its shared sections (the world, the rules) must be every peer's,
+so `play` gives its peers its own.
 """
 
 from __future__ import annotations
@@ -25,14 +27,22 @@ from .session import (
     YOU,
     certified_hash,
     peer_names,
-    player_names,
     start_session,
     step_session,
     strategy_for,
 )
 from .store import Recipe, StoreError, replay_stores, store_of, stores_by_world
 from .world import WorldSpec
-from .config import ECONOMY, RUNTIME, ConfigError, use_config_file
+from .world_gen import WorldGenOptions, cli_flags_of, overrides_of, world_gen_report
+from .config import (
+    CAVES,
+    ECONOMY,
+    PLANS,
+    TERRAINS,
+    RUNTIME,
+    ConfigError,
+    use_config_file,
+)
 
 RUNS = Path("runs")
 
@@ -41,9 +51,9 @@ def recipe_of(seed: int, name: str) -> Recipe:
     return Recipe(name, WorldSpec(seed), name == YOU, strategy=strategy_for(name))
 
 
-def play(seed: int, config: Path | None) -> int:
-    """You and the players (PLANS.players), each its own process, linked
-    over HTTP. Nothing starts if a port is taken."""
+def play(seed: int, config: Path | None, options: WorldGenOptions) -> int:
+    """You and the players (PLANS.players, you among them), each its own
+    process, linked over HTTP. Nothing starts if a port is taken."""
     from .process import ports_in_use
 
     names = peer_names()
@@ -64,6 +74,7 @@ def play(seed: int, config: Path | None) -> int:
         argv += ["--port", str(ports[name]), "--seed", str(seed)]
         if config is not None:
             argv += ["--config", str(config.resolve())]
+        argv += cli_flags_of(options) + ["--players", str(PLANS.players)]
         for other in names:
             if other != name:
                 argv += ["--peer", f"{other}={urls[other]}"]
@@ -103,7 +114,7 @@ def report_line(session) -> str:
     colonies = "  ".join(
         f"{n}: {len(bots_of(state, n))} bots "
         f"tower {state['towers'].get(n, {}).get('levels', 0)}/{ECONOMY.tower_goal}"
-        for n in player_names()
+        for n in peer_names()
     )
     if state["winner"]:
         colonies += f"  WINNER {state['winner']}"
@@ -173,27 +184,51 @@ def build_parser() -> argparse.ArgumentParser:
     sub = actions.add_parser("replay", help="a stored game's final state")
     sub.add_argument("stores", nargs="+", type=Path)
     add_config_argument(sub)
+    sub = actions.add_parser(
+        "world_gen", help="a world's options, where each player starts, and its map"
+    )
+    sub.add_argument("--seed", type=int, default=7)
+    sub.add_argument("--span", type=int, default=160, help="columns across the map")
+    sub.add_argument("--width", type=int, default=96, help="characters across the map")
+    add_config_argument(sub)
     return parser
 
 
 def add_config_argument(parser: argparse.ArgumentParser) -> None:
+    """--config, and the world gen options over it."""
     parser.add_argument(
         "--config",
         type=Path,
         default=None,
-        help="a JSON file of settings, merged onto game_config.json",
+        help="a JSON file of settings, merged onto config/game_config.json",
     )
+    parser.add_argument("--terrain", choices=TERRAINS, help="world.terrain")
+    parser.add_argument("--caves", choices=CAVES, help="world.caves")
+    parser.add_argument("--players", type=int, help="plans.players: you and the bots")
+
+
+def world_gen_options_of(args: argparse.Namespace) -> WorldGenOptions:
+    return WorldGenOptions(args.terrain, args.caves)
+
+
+def overrides_of_args(args: argparse.Namespace) -> dict:
+    overrides = overrides_of(world_gen_options_of(args))
+    if args.players is not None:
+        overrides["plans"] = {"players": args.players}
+    return overrides
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        use_config_file(args.config)
+        use_config_file(args.config, overrides_of_args(args))
     except ConfigError as error:
         print(f"star_seed: {error}", file=sys.stderr)
         return 1
     if args.action == "play":
-        return play(args.seed, args.config)
+        return play(args.seed, args.config, world_gen_options_of(args))
+    elif args.action == "world_gen":
+        print(world_gen_report(args.seed, args.span, args.width))
     elif args.action == "peer":
         run_one_peer(args)
     elif args.action == "headless":

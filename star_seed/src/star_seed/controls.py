@@ -51,7 +51,7 @@ def find_ray_hit(
 ) -> Position | None:
     """Where a ray first meets a solid piece, or the sea.
 
-    None if it meets nothing within CONTROLS.ray_length, or leaves the world.
+    None if it meets nothing within CONTROLS.ray_length.
     """
     spec = world.spec
     length = math.sqrt(sum(d * d for d in direction)) or 1.0
@@ -59,8 +59,6 @@ def find_ray_hit(
     point = origin
     for _ in range(int(CONTROLS.ray_length / CONTROLS.ray_step)):
         point = tuple(p + s for p, s in zip(point, step))  # type: ignore[assignment]
-        if not (0 <= point[0] < spec.width and 0 <= point[2] < spec.depth):
-            return None
         if point[1] <= spec.sea_level:
             return point
         if solid_leaf_at(world, state["cells"], point) is not None:

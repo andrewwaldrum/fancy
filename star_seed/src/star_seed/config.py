@@ -1,6 +1,7 @@
 """Config: star_seed's numbers, read once at startup.
 
-The defaults are `game_config.json`, beside this file. A custom config
+The defaults are `config/game_config.json`, in the project's folder (not
+the package's source). A custom config
 (the CLI's `--config FILE`) need only hold what it changes: it's merged
 onto the defaults, objects key by key, and a key the defaults don't have
 is an error (a typo would otherwise change nothing, silently).
@@ -29,7 +30,7 @@ from typing import Any, get_type_hints
 
 from fancy_types.hashing import json_hash, short_of
 
-DEFAULT_CONFIG = Path(__file__).parent / "game_config.json"
+DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "config" / "game_config.json"
 
 Good = str
 Cost = dict[Good, int]
@@ -48,8 +49,33 @@ class ConfigError(ValueError):
 # region sections
 
 
+TERRAINS = ("salt_flat", "hills")
+CAVES = ("none", "worms")
+
+
 @dataclass
-class Terrain:
+class SaltFlatTerrain:
+    """A level plain at the sea's level, and what rises from it: ridged
+    mountain ranges where a broad noise is high, and mesas, one at most in
+    each square of `mesa_cell` columns (scales are in columns, heights in
+    slabs)."""
+
+    range_scale: float
+    ranges_from: float
+    """Where the ranges' noise is above this, mountains rise."""
+    range_sharpness: float
+    ridges_scale: float
+    peaks: float
+    mesa_cell: int
+    mesa_chance: float
+    mesa_radius: Span
+    mesa_height: Count
+    mesa_steepness: float
+    """How many slabs a mesa's side drops a column."""
+
+
+@dataclass
+class HillsTerrain:
     """The land's height: hills everywhere, ridged mountains where the
     continental noise is high (scales are in columns, heights in slabs)."""
 
@@ -62,25 +88,48 @@ class Terrain:
     ridges: float
     mountains_from: float
     mountain_sharpness: float
-    below_top: float
-    """How far under the world's top the land stays."""
+
+
+@dataclass
+class WormsConfig:
+    """Worm caves: wandering tunnels, `per_chunk` of them from each chunk."""
+
+    per_chunk: int
+    steps: int
+    radius: Span
+    turn: float
+    """How far a worm's heading wanders a step (radians, at most)."""
+    pitch: float
+    """How steep a worm goes, at most (radians)."""
+
+
+@dataclass
+class SpawnConfig:
+    """Where the players start: each picked from the seed in turn, within
+    `spread` columns of the origin (wider after each `tries` misses), at
+    least `min_distance` from every earlier one, and on level land
+    `flat_within` columns round if it can be."""
+
+    spread: float
+    min_distance: float
+    flat_within: int
+    tries: int
 
 
 @dataclass
 class WorldConfig:
-    width: int
     height: int
-    depth: int
     sea_level: int
-    terrain: Terrain
+    terrain: str
+    """One of TERRAINS."""
+    caves: str
+    """One of CAVES."""
+    salt_flat: SaltFlatTerrain
+    hills: HillsTerrain
+    below_top: float
+    """How far under the world's top the land stays."""
     soil_depth: float
-    worms_per_chunk: int
-    worm_steps: int
-    worm_radius: Span
-    worm_turn: float
-    """How far a worm's heading wanders a step (radians, at most)."""
-    worm_pitch: float
-    """How steep a worm goes, at most (radians)."""
+    worms: WormsConfig
     crystals_per_chunk: int
     crystal_radius: Span
     crystal_depth_bias: float
@@ -102,6 +151,7 @@ class WorldConfig:
     settle_passes: int
     settle_band: tuple[int, int]
     """Heights about the land's top that settling passes over."""
+    spawn: SpawnConfig
 
 
 @dataclass
@@ -284,8 +334,8 @@ class PathsConfig:
 @dataclass
 class PlansConfig:
     players: int
-    """How many automated players a game has, besides you: player-1 to
-    player-N, each a colony and a peer of its own."""
+    """How many players a game has, you among them: you, then player-1 to
+    player-(N-1), automated. Each is a colony and a peer of its own."""
     default_strategy: str
     strategies: dict[str, str]
     strategy_of: dict[str, str]
@@ -319,6 +369,14 @@ class RuntimeConfig:
     marks_kept: int
     first_port: int
     report_every: int
+    load_radius: int
+    """Chunks round each body, tower and view that a peer's page draws whole."""
+    far_radius: int
+    """Chunks round each that it draws as the liminal grid, from a coarse
+    sample of the land."""
+    loads_per_frame: int
+    """The most chunks made whole in a frame (the nearest first)."""
+    far_per_frame: int
 
 
 @dataclass
@@ -427,8 +485,9 @@ def config_of_data(data: dict) -> GameConfig:
     return config
 
 
-def load_config(path: Path | None = None) -> GameConfig:
-    """The defaults, with a custom config file merged on (if given).
+def load_config(path: Path | None = None, overrides: dict | None = None) -> GameConfig:
+    """The defaults, with a custom config file merged on (if given), and
+    then `overrides` (config data, as from the CLI's world gen options).
 
     Raises:
         ConfigError: If the file is unreadable, malformed, names a setting
@@ -441,6 +500,8 @@ def load_config(path: Path | None = None) -> GameConfig:
         except (OSError, ValueError) as error:
             raise ConfigError(f"{path}: {error}") from None
         data = merged(data, custom, "config")
+    if overrides:
+        data = merged(data, overrides, "config")
     return config_of_data(data)
 
 
@@ -459,8 +520,19 @@ def check_config(config: GameConfig) -> None:
         problems.append("a ship's speed and climb fit in rules.ship_move")
     if math.hypot(config.bots.bot_speed, motion.climb) > rules.bot_move:
         problems.append("a bot's step and climb fit in rules.bot_move")
-    if config.world.settle_band[0] > config.world.settle_band[1]:
+    world = config.world
+    if world.settle_band[0] > world.settle_band[1]:
         problems.append("world.settle_band is (low, high)")
+    if world.terrain not in TERRAINS:
+        problems.append(f"world.terrain is one of {', '.join(TERRAINS)}")
+    if world.caves not in CAVES:
+        problems.append(f"world.caves is one of {', '.join(CAVES)}")
+    if not 2 <= world.sea_level < world.height - world.below_top:
+        problems.append("world.sea_level is over the bedrock and under the top")
+    if world.salt_flat.mesa_cell < 8 or world.salt_flat.mesa_steepness <= 0:
+        problems.append("world.salt_flat.mesa_cell is 8 at least, its steepness over 0")
+    if world.spawn.min_distance < 0 or world.spawn.spread <= 0 or world.spawn.tries < 1:
+        problems.append("world.spawn spreads over 0, apart at least 0, a try at least")
     if (
         not 0 <= config.breaking.rock_level <= 2
         or not 0 <= config.breaking.bloom_level <= 2
@@ -473,11 +545,16 @@ def check_config(config: GameConfig) -> None:
     if any(strategy not in plans.strategies for strategy in plans.strategy_of.values()):
         problems.append("plans.strategy_of names only plans.strategies")
     if plans.players < 1:
-        problems.append("plans.players is at least 1")
-    if not 0 < config.runtime.first_port <= 65535 - plans.players:
+        problems.append("plans.players is at least 1 (you)")
+    if not 0 < config.runtime.first_port <= 65536 - plans.players:
         problems.append("runtime.first_port leaves a port for you and each player")
-    if config.runtime.ticks_per_second < 1 or config.runtime.bot_step_every < 1:
+    runtime = config.runtime
+    if runtime.ticks_per_second < 1 or runtime.bot_step_every < 1:
         problems.append("ticks and bot steps are at least 1")
+    if runtime.load_radius < 0 or runtime.far_radius < runtime.load_radius:
+        problems.append("runtime.load_radius is 0 at least, far_radius as far")
+    if runtime.loads_per_frame < 1 or runtime.far_per_frame < 1:
+        problems.append("runtime makes a chunk a frame at least, and a far one")
     if problems:
         raise ConfigError("config: " + "; ".join(problems))
 
@@ -509,9 +586,10 @@ def install_config(config: GameConfig) -> None:
             setattr(target, item.name, copy.deepcopy(getattr(source, item.name)))
 
 
-def use_config_file(path: Path | None) -> None:
-    """Loads a custom config (or none: the defaults) and puts it in use."""
-    install_config(load_config(path))
+def use_config_file(path: Path | None, overrides: dict | None = None) -> None:
+    """Loads a custom config (or none: the defaults), with overrides, and
+    puts it in use."""
+    install_config(load_config(path, overrides))
 
 
 def section_data(section: Any) -> Any:
