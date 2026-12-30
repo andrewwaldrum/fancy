@@ -25,16 +25,19 @@ Separate projects in one checkout. Run each one's commands from its own folder. 
 
 | folder | what | needs |
 |---|---|---|
-| `.` (`src/fancy`) | Stores, and `ff`, a version control tool on them | nothing |
 | `fancy_types` | conflict-free data types, on a Rust core | the core built |
-| `conflux` | `cit` (version control) and `pedigree` | `fancy_types` |
+| `ff` | version control (command `cit` for now) | `fancy_types` |
+| `pedigree` | a hash per Python definition, and tags on them | `fancy_types`, `ff` |
+| `ii` | issue tracking, an `ff` plugin | `fancy_types`, `ff` |
 | `star_seed` | the game, its peers synced by `fancy_types` | `fancy_types` |
+
+`ff`, `pedigree` and `ii` were one project, conflux: their code still shares the `conflux` namespace package (`conflux.vcs`, `conflux.pedigree`) until the renames in `PLAN.md`.
 
 `az` is a git submodule with its own CLAUDE.md. `cc-copy`, `ff_playground` and `runs` are ignored by git: don't read or edit them as source.
 
 ## Commands
-- One test file, from the project's folder: `pytest -q tests/test_store.py`
-- `.`, `fancy_types`, `conflux`: `pytest -q` (seconds each)
+- One test file, from the project's folder: `pytest -q tests/test_vcs_cli.py`
+- `fancy_types`, `ff`, `pedigree`, `ii`: `pytest -q` (seconds each)
 - `star_seed`: `pytest -q tests` (over a minute; name one file while working)
 - Rust, in `fancy_types`: `cargo test`, `cargo clippy --workspace`, `cargo fmt`
 - Build the core, in `fancy_types`: `scripts/build_core` (for the venv's Python)
@@ -43,6 +46,6 @@ Separate projects in one checkout. Run each one's commands from its own folder. 
 
 ## Gotchas
 - Python loads a built copy of the Rust. After changing Rust, build it again before running Python, or the tests check the old code.
-- A change to `fancy_types` can break `conflux` and `star_seed`: run their tests too.
+- A change to `fancy_types` can break `ff`, `pedigree`, `ii` and `star_seed`: run their tests too. A change to `ff` can break `pedigree` and `ii`.
 - Name a content address `hash`, not `digest`.
 - Hashes and stores have no backwards compatibility: make old ones again, don't write migrations.

@@ -4,7 +4,8 @@
 #   example_workflow              work in a new temporary folder
 #   example_workflow ~/tmp/tour   work in a folder of your choosing (it must not exist)
 
-PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
+# This project's scripts, and ff's beside it (ez_cit, cc_snapshot.py).
+PATH="$(cd "$(dirname "$0")" && pwd):$(cd "$(dirname "$0")/../../ff/scripts" && pwd):$PATH"
 
 # Every step runs on the checkout's venv (ez_python): a pedigree pins the
 # standard library at the version that's running, so one Python for all.
@@ -25,7 +26,7 @@ function unit_tests()
 {
     # The snapshot's code, not the checkout's the venv has installed: the
     # plugin and the tests both import the code being tested.
-    PYTHONPATH=conflux/src:fancy_types/src ez_python -m pytest -q --pedigree fancy_types/tests
+    PYTHONPATH=ff/src:pedigree/src:ii/src:fancy_types/src ez_python -m pytest -q --pedigree fancy_types/tests
 }
 
 function pause_until_keypress_or_timeout()
@@ -39,7 +40,7 @@ function example_workflow_snapshot()
 {
     local _work="$1"
     echo_notice "snapshot" "copy this git repository into a new cit repository"
-    ez_python "$(dirname "$0")/cc_snapshot.py" --dest "$_work"
+    ez_python "$(dirname "$0")/../../ff/scripts/cc_snapshot.py" --dest "$_work"
 }
 
 function example_workflow_state()
@@ -55,7 +56,7 @@ function example_workflow_pedigree()
     pedigree init &&
         cit add domains.jsonl &&
         cit commit -m "declare the pedigree store" &&
-        pedigree record conflux fancy_types &&
+        pedigree record ff pedigree ii fancy_types &&
         pedigree tag Dev.Good
 }
 
@@ -76,7 +77,7 @@ function example_workflow_change()
 function example_workflow_impact()
 {
     echo_notice "impact" "what moved, and why; tags stay with the old code"
-    pedigree record conflux fancy_types &&
+    pedigree record ff pedigree ii fancy_types &&
         pedigree status
 }
 
@@ -116,7 +117,7 @@ function example_workflow_merge()
 function example_workflow_final()
 {
     echo_notice "final" "what the merge moved, the tests, the tags, and a quality workbook"
-    pedigree diff HEAD~1 HEAD conflux fancy_types &&
+    pedigree diff HEAD~1 HEAD ff pedigree ii fancy_types &&
         unit_tests &&
         pedigree status &&
         cit -C .pp log &&

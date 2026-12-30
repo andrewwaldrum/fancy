@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# ez_python - run the checkout's python: the venv at its root, where conflux and fancy_types are installed.
+#
+#   ez_python -m conflux.vcs status
+#   ez_python -c 'import conflux'
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." & pwd)" || return 1
+
+function _ez_python()
+{
+    if [[ ! -x "$ROOT/.venv/bin/python" ]]; 
+    then
+        echo "ez_python: no venv at $ROOT/.venv (run scripts/setup_python)" >&2
+        return 1
+    fi
+    "$ROOT/.venv/bin/python" "$@"
+}
+
+_ez_python "$@"

@@ -1,4 +1,4 @@
-# Source this from conflux (`source init.sh`): the checkout's venv, which
+# Source this from ff (`source init.sh`): the checkout's venv, which
 # gives `python`, `cit`, `ii` and `pedigree`, and this project's scripts.
 source "$(cd .. && pwd)/.venv/bin/activate"
 export PATH=$(pwd)/scripts:$PATH

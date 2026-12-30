@@ -1,38 +1,38 @@
 # Domains.  
-I've added domains: a project is now described by a set of named domains, each with a value, and cc config turns any revision into a list of equations like numpy=1.26.4. All 251 tests pass, 21 of them new, and the example still runs.
+I've added domains: a project is now described by a set of named domains, each with a value, and ff config turns any revision into a list of equations like numpy=1.26.4. All 251 tests pass, 21 of them new, and the example still runs.
 
 The four kinds of domain
 
 kind	what it is	its value
 folder	a path in the work tree	computed: the content hash of the files under it
-submodule	a nested cc repository at a path	the commit it's pinned to
+submodule	a nested ff repository at a path	the commit it's pinned to
 external	a dependency, with an optional source like pypi	the version, e.g. 1.26.4
 meta	project metadata or anything else	any JSON
-A configuration is the set of equations for a revision (the work tree, the index, or any commit). It has its own id that depends only on the equations, so the same equations always give the same id however you got there. cc config --json prints the project as the dict of domains and values you described.
+A configuration is the set of equations for a revision (the work tree, the index, or any commit). It has its own id that depends only on the equations, so the same equations always give the same id however you got there. ff config --json prints the project as the dict of domains and values you described.
 
 Commands
 
 
-cc domain add project meta --value '{"name": "demo", "version": "0.1.0"}'
-cc domain add src folder --path src
-cc domain add numpy external --source pypi --value 1.26.4
-cc domain add lib submodule --path vendor/lib && cc domain pin lib
-cc domain                    # list
-cc domain set|rm NAME ...
-cc config [REV] [--json]
+ff domain add project meta --value '{"name": "demo", "version": "0.1.0"}'
+ff domain add src folder --path src
+ff domain add numpy external --source pypi --value 1.26.4
+ff domain add lib submodule --path vendor/lib && ff domain pin lib
+ff domain                    # list
+ff domain set|rm NAME ...
+ff config [REV] [--json]
 Design choices to check, since later work builds on them:
 
 Folder values are computed, not stored. A folder's value is the hash of its files, so it can't drift from the files. In testing, editing docs changed only docs and the configuration id.
-Declarations live in a tracked file, domains.jsonl, with one JSON object per line. One dict-shaped JSON file would break when concurrent edits merge line by line. This way, edits to different domains merge cleanly. Two people setting the same domain shows up as a visible conflict (numpy=1.26.5 | 2.0.0) until cc domain set picks one, instead of quietly choosing a winner.
-Domain edits only change the file. You commit them like any other edit. They're journaled, so cc undo works on them.
+Declarations live in a tracked file, domains.jsonl, with one JSON object per line. One dict-shaped JSON file would break when concurrent edits merge line by line. This way, edits to different domains merge cleanly. Two people setting the same domain shows up as a visible conflict (numpy=1.26.5 | 2.0.0) until ff domain set picks one, instead of quietly choosing a winner.
+Domain edits only change the file. You commit them like any other edit. They're journaled, so ff undo works on them.
 Submodules work like git's:
 The parent now skips any nested repository's files.
-cc config notes when a submodule has moved off its pin or is missing.
+ff config notes when a submodule has moved off its pin or is missing.
 The pin is only the commit id. Nothing fetches or clones the submodule yet.
 The project's metadata is just a meta domain (project). I didn't make it built in or create it automatically.
 Not done yet: pedigree and dependency tracking. Every value is already a hash or a pinned version, so a pedigree can later record where each equation came from. Folder values could use the change history and blame we already have. Externals are only declared: nothing checks that numpy=1.26.4 is what's actually installed.
 
-cc config is the project configuration, not the repository's own settings in .cc/config.json. If that name will be confusing, it's easy to rename.
+ff config is the project configuration, not the repository's own settings in .ff/config.json. If that name will be confusing, it's easy to rename.
 ------------------------
 Binary files are expensive. A 10 MB binary takes about 650 MB of memory and grows to a 107 MB repository. Binaries are stored as base64 inside every change, and each rewrite is stored whole.
 Large text costs about 16× its size in memory. At that rate, --preset full with a 500 MB text file would need roughly 8 GB of RAM. Try standard or --large-size 100MB before running full.

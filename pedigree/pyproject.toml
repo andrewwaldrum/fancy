@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pedigree"
+version = "0.1.0"
+description = "A hash for every definition in some Python code, which changes when anything it depends on does; built on fancy_types."
+requires-python = ">=3.10"
+# ff: source_control (git and cit behind one interface) and the .pp store as a cit store.
+dependencies = ["fancy-types", "ff"]
+
+[project.scripts]
+pedigree = "conflux.pedigree.cli:main"
+
+[project.entry-points.pytest11]
+pedigree = "conflux.pedigree.pytest_plugin"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = true   # conflux is shared with ff and ii, for now
+
+[tool.pytest.ini_options]
+markers = ["performance: a timing with a bound; scripts/test_performance runs these"]
+addopts = "-m 'not performance'"
+testpaths = ["tests"]
+pythonpath = ["src", "../ff/src", "../ii/src", "../fancy_types/src"]
+
+[tool.black]
+line-length = 88
+target-version = ["py310"]

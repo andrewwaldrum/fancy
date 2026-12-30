@@ -3,31 +3,29 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "conflux"
-description = "cit, a version control system whose merges never conflict, and pedigree; built on fancy_types."
+name = "ff"
+version = "0.1.0"
+description = "A git-style version control system whose merges never conflict; built on fancy_types."
 requires-python = ">=3.10"
+# Not ii, though its issues plugin is still built in (registry.BUILTIN): that
+# would be a cycle. Install both for now; see ../PLAN.md.
 dependencies = ["fancy-types"]
-dynamic = ["version"]
 
 [project.scripts]
 cit = "conflux.vcs.cli:main"
-ii = "conflux.vcs.ii:main"
-pedigree = "conflux.pedigree.cli:main"
 
-[project.entry-points.pytest11]
-pedigree = "conflux.pedigree.pytest_plugin"
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = true   # conflux and conflux.vcs are shared with pedigree and ii, for now
 
 [tool.setuptools.package-data]
 "conflux.vcs" = ["shell/*"]
-
-[tool.setuptools.dynamic]
-version = { attr = "conflux.__version__" }
 
 [tool.pytest.ini_options]
 markers = ["performance: a timing with a bound; scripts/test_performance runs these"]
 addopts = "-m 'not performance'"
 testpaths = ["tests"]
-pythonpath = ["src", "../fancy_types/src"]
+pythonpath = ["src", "../ii/src", "../fancy_types/src"]
 
 [tool.black]
 line-length = 88

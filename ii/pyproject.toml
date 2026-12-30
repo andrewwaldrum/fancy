@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ii"
+version = "0.1.0"
+description = "An issue tracker in Markdown files, kept in a version-controlled store of its own; built on ff."
+requires-python = ">=3.10"
+dependencies = ["fancy-types", "ff"]
+
+[project.scripts]
+ii = "conflux.vcs.ii:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = true   # its modules sit in ff's conflux.vcs, for now
+
+[tool.pytest.ini_options]
+markers = ["performance: a timing with a bound; scripts/test_performance runs these"]
+addopts = "-m 'not performance'"
+testpaths = ["tests"]
+# ../ff/tests: test_issues uses ff's Sandbox (test_vcs_cli)
+pythonpath = ["src", "../ff/src", "../ff/tests", "../fancy_types/src"]
+
+[tool.black]
+line-length = 88
+target-version = ["py310"]

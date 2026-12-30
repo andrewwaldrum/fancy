@@ -1,102 +1,31 @@
-# conflux
+# ff
 
-`cit`, a git-style version control system whose merges never conflict, and
-`pedigree`, a hash for every definition in some Python code. Both are built
-on the conflict-free data types in [fancy_types](../fancy_types/README.md)
-(`Change`, `Versioned`, `Value`, `Domains`, ...), its one dependency.
-Standalone otherwise: it does not depend on fancy.
+A git-style version control system whose merges never conflict, built on
+the conflict-free data types in [fancy_types](../fancy_types/README.md).
+Its command is still `cit` and its code still `conflux.vcs`, until the
+renames in [PLAN.md](../PLAN.md). Two tools plug into it:
+[pedigree](../pedigree/README.md) and the issue tracker
+[ii](../ii/README.md).
 
 ```
-conflux/
-  src/conflux/source_control/ git and cit behind one interface (SourceControl)
-  src/conflux/pedigree/       pedigree: a hash per definition in Python code
-  src/conflux/vcs/            cit: objects, files CRDT, history, repo, commands, cli
-  examples/                runnable examples
-  tests/                   unittest suite
+ff/
+  src/conflux/vcs/             cit: objects, files CRDT, history, repo, commands, cli
+  src/conflux/source_control/  git and cit behind one interface (SourceControl)
+  examples/                    runnable examples, and example plugins
+  benchmarks/                  performance benchmarks and their reports
+  scripts/                     cc_snapshot.py (a git repository as a cit one), ez_cit
+  tests/                       unittest suite
 ```
 
 Run from this directory, in the checkout's venv (`source init.sh` activates it):
 
 ```sh
 python examples/cc_example.py
-pytest
+pytest -q
 ```
 
 Squashing and keyframes (making a history smaller) are fancy_types'; see
 its README.
-
-## pedigree
-
-`pedigree` gives every module, class, function, method, and module-level
-value in some Python code a hash that moves when it, or anything it
-depends on, changes, however indirectly; and boolean tags on those hashes
-that hold while nothing under them changes.
-
-```sh
-pedigree list                          # every definition here: hash, file:line, name
-pedigree diff main                     # what moved from main to the work tree, and why
-pedigree diff HEAD~3 HEAD src          # between revisions (git or cit), under src
-pedigree record src tests              # save into .pp; show what moved
-pedigree show conflux.vcs.repo.Repo   # its pedigree, tags, and pins
-pedigree tag Dev.Good --at v1.0        # everything as it was at a revision
-pedigree find Dev.Good                 # what has a tag now
-pedigree workbook --out quality.csv    # tags as CSV: edit it in a spreadsheet ...
-pedigree ingest quality.csv            # ... then read it back: changed cells become events
-pedigree init                          # make .pp a cit store
-pytest --pedigree    # tag Tested.Unit per test
-```
-
-Revisions are read from the nearest repository's objects (git's
-`ls-tree`/`cat-file`, or cit's commits, instances, and blobs); nothing is
-checked out.
-
-- **Versions** (`Domains`): a definition's own version is its code as
-  parsed (formatting, comments, and docstrings don't count); a package's
-  is its release ("python" is the standard library at the running version).
-- **Pedigree** (a `Dependent` per definition): its content plus the
-  pedigree of everything it pins. Pins are hashed by version, not name, so
-  code that only moves keeps its pedigree, moves nothing else, and is
-  reported as `moved from`. Definitions in a cycle share a component hash.
-- **Store**: `.pp` at the project root (or the nearest `.pp`, `--pp DIR`,
-  or `$PEDIGREE_PP`). `pedigree.jsonl` and `domains.jsonl` are the
-  snapshot; `events/<ab>/<hash>.jsonl` is append-only, one event per line
-  ("Tested.Unit" true, by whom, when, a note). Tags are booleans, not
-  levels: the latest event for a tag decides. After `pedigree init`, `.pp`
-  is a cit store like `.ii`: each write is committed there, and `cit serve`
-  syncs it.
-
-- **Tested.Unit, per test**: with the pytest plugin, each passing test
-  tags itself and everything it reaches; each failing one clears the tag on
-  all it reaches (a definition under both is cleared). A `-k` run changes
-  only what it ran. It records the `pedigree_paths` ini option (default:
-  the folder pytest runs from) first, so tags land on the code as tested.
-- **Workbooks**: `pedigree workbook` writes one row per definition (name,
-  kind, where, pedigree, note) and one column per tag: 1 set, 0 cleared,
-  blank never set. Edit cells, add a tag column, fill in notes; `pedigree
-  ingest` turns each changed cell into an event on that row's pedigree,
-  the code as it was when written (`--check` shows them first). Blank
-  cells change nothing.
-
-Scripts in `scripts/`:
-
-```sh
-scripts/example_workflow           # a tour: snapshot, pedigree, change, branch, merge
-scripts/pedigree_unit -k sync      # pytest with the plugin: Tested.Unit per test
-scripts/pedigree_good HEAD src     # tag every definition at a revision Dev.Good
-scripts/pedigree_diff main         # what moved between revisions (or the work tree)
-scripts/pedigree_log 5 src         # what moved at each of the last 5 git commits
-scripts/pedigree_tree v1.0 src     # every pedigree at a revision
-scripts/ez_cit status              # cit, pedigree, python from this src
-scripts/ez_pedigree status         # (`source init.sh` puts scripts/ on PATH)
-scripts/echo_notice step "what"    # "[step] what", in colour on a terminal
-scripts/replace_once FILE OLD NEW  # replace the first OLD, literally
-```
-
-Revisions are read through `conflux.source_control`: `find_source_control`
-gives the nearest repository as a `GitUtil` or a `CitUtil`, which answer the
-same questions (`list_files(rev)`, `read_blobs`, `read_files(rev)`,
-`list_work_files`, `head_commit`, `current_branch`, `is_dirty(paths)`), so
-pedigree, `cc_snapshot.py`, and the benchmarks never call git themselves.
 
 ## cit
 
@@ -278,45 +207,6 @@ into a subfolder, `cc-copy` by default, and commits them there with cit:
 ```sh
 python scripts/cc_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
 ```
-
-### Issues: `ii` (or `cit issues`)
-
-```sh
-ii init                          # .ii: the tracker, a cit repository of its own
-ii new Parser crashes            # .ii/items/i-3f9a2c.md  <- edit it
-ii new -t requirement Validated  # .ii/items/r-1a2b3c.md  (templates: .ii/templates/)
-ii                               # unfinished items, each line starting with its file
-ii list src/parser               # the ones about that path
-ii show i-3f                     # its file, then children, blockers, branches, commits
-ii close i-3f                    # status: closed
-ii start i-3f                    # branch i-3f9a2c-parser-crashes, made current
-cit commit -m "guard" --issue i-3f9a2c   # <TAB> offers unfinished issues
-ii check                         # links to nothing, cycles, merge leftovers
-ii export [FILE] | ii import FILE
-ii log | ii sync origin | ii remote add origin ../shared/.ii   # any cit command, in .ii
-```
-
-Items are files: change one by editing it. The header is `key: value`
-lines, then a blank line and the body. Kinds and statuses are whatever the
-templates and your edits say. Links go one per line:
-
-```
-title: Parser crashes on empty input
-kind: issue
-status: open
-parent: r-1a2b3c          a requirement, or a parent issue
-depends: i-77aa00         finished first ("waits on" until it is)
-ref: path:src/parser.py   also commit:REV, branch:NAME, domain:NAME
-label: bug
-```
-
-Your edits are committed in `.ii` the next time `ii` runs, or by `cit serve`.
-`.ii` is the project's `store` domain: the project's commits skip it, and it
-has its own history and remotes. Links on separate lines merge cleanly
-between clones. A field set in both keeps both lines, and `ii check` reports
-it. A clone of the project doesn't carry `.ii`: give the domain a `--source`
-and `ii init` clones it. `.ii/tracker.json` can change which keys are links,
-and which statuses count as done.
 
 ### Plugins and completion
 

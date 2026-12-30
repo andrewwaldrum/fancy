@@ -22,13 +22,6 @@ class BashTests(unittest.TestCase):
                 done = subprocess.run(["bash", "-n", str(script)], capture_output=True)
                 self.assertEqual(done.returncode, 0, done.stderr.decode())
 
-    def test_usage_errors(self):
-        for name in ("pedigree_diff", "pedigree_tree", "pedigree_good"):
-            with self.subTest(name):
-                done = subprocess.run([str(SCRIPTS / name)], capture_output=True)
-                self.assertEqual(done.returncode, 1)
-                self.assertIn(f"{name}: usage", done.stderr.decode())
-
 
 class SnapshotCountdownTests(unittest.TestCase):
     def setUp(self):

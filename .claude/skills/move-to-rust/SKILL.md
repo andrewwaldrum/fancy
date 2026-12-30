@@ -13,5 +13,5 @@ Read `fancy_types/docs/design.md` first (Principles, and "What moved to Rust"). 
 3. **Core.** Write it in `crates/fancy_core` with no Python in it, and tests for edge cases, limits and malformed input. If it hashes anything, use an existing recipe or add a new one with corpus cases.
 4. **Binding.** Bind it in `crates/fancy_py`, thinly. Run `scripts/build_core`.
 5. **Python.** Call the core and delete the Python it replaces. A rule lives in one place, so don't keep the old version as a fallback.
-6. **Check.** Follow the `test-fancy` skill: `fancy_types`, `conflux` and `star_seed` all have to pass.
+6. **Check.** Follow the `test-fancy` skill: `fancy_types`, `ff`, `pedigree`, `ii` and `star_seed` all have to pass.
 7. **Record.** Take "after" numbers, then update the module table in `docs/design.md`, the numbers in `docs/baseline.md` and the file list in `README.md`.
