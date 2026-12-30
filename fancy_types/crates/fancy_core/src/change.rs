@@ -39,7 +39,7 @@ impl Change {
     /// every change of it and whatever those covered (so a replica that
     /// never took an earlier squash among them drops its originals too).
     /// None for an empty run.
-    pub fn combining(replica: &str, payload: &[u8], run: &[Change]) -> Option<Change> {
+    pub fn combine_run(replica: &str, payload: &[u8], run: &[Change]) -> Option<Change> {
         let clock = run.iter().map(Change::clock).max()?;
         let covers = run
             .iter()
@@ -48,15 +48,15 @@ impl Change {
         Some(Change::new(clock, replica, payload, covers))
     }
 
-    /// The body a change is hashed and kept by (`recipe::change_body`).
+    /// The body a change is hashed and kept by (`recipe::encode_change_body`).
     pub fn body(&self) -> Vec<u8> {
-        recipe::change_body(self.clock(), self.replica(), self.covers(), self.payload())
+        recipe::encode_change_body(self.clock(), self.replica(), self.covers(), self.payload())
     }
 
     /// The change a body stands for; None if it isn't one.
     pub fn of_body(body: &[u8]) -> Option<Change> {
         let split = body.iter().position(|&b| b == b'\n')?;
-        let header = recipe::value_of_json(std::str::from_utf8(&body[..split]).ok()?).ok()?;
+        let header = recipe::serde_value_of_json(std::str::from_utf8(&body[..split]).ok()?).ok()?;
         let [clock, replica, covers] = header.as_array()?.as_slice() else {
             return None;
         };
@@ -133,7 +133,7 @@ pub struct ClockOrder {
 }
 
 impl ClockOrder {
-    pub fn of(change: &Change) -> ClockOrder {
+    pub fn of_change(change: &Change) -> ClockOrder {
         ClockOrder {
             clock: change.clock(),
             replica: change.replica().into(),
@@ -154,17 +154,17 @@ mod tests {
 
     #[test]
     fn combining_covers_the_run_and_what_it_covered() {
-        assert!(Change::combining("squash", b"", &[]).is_none());
+        assert!(Change::combine_run("squash", b"", &[]).is_none());
         let old = Change::new(1, "a", b"x", vec![]);
-        let squash = Change::combining("squash", b"1", std::slice::from_ref(&old)).unwrap();
+        let squash = Change::combine_run("squash", b"1", std::slice::from_ref(&old)).unwrap();
         let late = Change::new(7, "b", b"y", vec![]);
-        let again = Change::combining("squash", b"2", &[late.clone(), squash.clone()]).unwrap();
+        let again = Change::combine_run("squash", b"2", &[late.clone(), squash.clone()]).unwrap();
         assert_eq!(again.clock(), 7);
         assert_eq!(again.covers().len(), 3);
         for hash in [old.hash(), squash.hash(), late.hash()] {
             assert!(again.covers().contains(&hash));
         }
-        let reversed = Change::combining("squash", b"2", &[squash, late]).unwrap();
+        let reversed = Change::combine_run("squash", b"2", &[squash, late]).unwrap();
         assert_eq!(again, reversed, "the run's order doesn't matter");
     }
 
@@ -177,7 +177,7 @@ mod tests {
         ] {
             assert_eq!(Change::of_body(&change.body()), Some(change.clone()));
             assert_eq!(
-                recipe::hash_of(recipe::Recipe::Fb1, recipe::CHANGE, &change.body()),
+                recipe::hash_of_body(recipe::Recipe::Fb1, recipe::CHANGE, &change.body()),
                 change.hash()
             );
         }

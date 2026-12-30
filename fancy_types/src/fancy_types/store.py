@@ -5,16 +5,16 @@ calls, and copying, caching or moving content between stores needs no
 invalidation. Names that point at hashes (a replica's head, the latest
 keyframe) are the only mutable state; refs change them by compare-and-swap.
 
-    Store   put(body, kind) -> hash       content: immutable, by hash
+    Store   put_object(body, kind) -> hash    content: immutable, by hash
             put_value(value, kind) -> hash
-            put_change(change) -> hash    (a change's own hash)
-            get(hash) -> (kind, body) | None
-            has(hash), hashes()
-            retain(keep) -> dropped        the one way anything leaves
+            put_change(change) -> hash        (a change's own hash)
+            get_object(hash) -> (kind, body) | None
+            has_object(hash), hashes()
+            retain_objects(keep) -> dropped   the one way anything leaves
 
-    Refs    read(name) -> hash | None     names: the only mutable state
-            swap(name, expected, new) -> bool
-            names()
+    Refs    read_ref(name) -> hash | None     names: the only mutable state
+            swap_ref(name, expected, new) -> bool
+            list_names()
 
 The default is git-like: `repository(root)` keeps objects packed, many to
 a file (`<root>/packs/<n>.pack`, appended to and indexed in memory), and
@@ -22,32 +22,32 @@ refs in `<root>/refs/<name>`; with no root, both are in memory. How the
 objects lie on disk is a function you pass, `repository(root, dir_store)`,
 so the data and its layout stay apart:
 
-    memory_store()          in memory
-    pack_store(root)        packed: a put is one append, not a file (the
-                            default)
-    dir_store(root)         one file per object, as git keeps loose ones:
-                            `<root>/objects/<recipe>/<2 hex>/<62 hex>`
+    memory_store()                in memory
+    pack_store(root)              packed: a put is one append, not a file
+                                  (the default)
+    dir_store(root)               one file per object, as git keeps loose
+                                  ones: `<root>/objects/<recipe>/<2 hex>/<62 hex>`
 
 Anything more is composed from functions and stores:
 
-    cached(store, budget)   a hydration cache in memory, bounded by bytes
-    layered(fast, slow)     read through fast to slow, write to both
-    placed(choose, stores)  `choose(meta) -> index` picks each object's store
-    kept(keep, store)       `keep(meta) -> bool` keeps an object in memory
+    cached_store(store, budget)   a hydration cache in memory, by bytes
+    layered_store(fast, slow)     read through fast to slow, write to both
+    placed_store(choose, stores)  `choose(meta) -> index` picks each one's store
+    kept_store(keep, store)       `keep(meta) -> bool` keeps an object in memory
 
 Each takes the core's stores or your own: any object with the methods of
 `StoreLike` (a database, an object store, a wrapper that compresses).
 What you give back is checked against the hash asked for.
 
-Nothing leaves a store unless `retain(keep)` drops it: `keep(meta)` sees
+Nothing leaves a store unless `retain_objects(keep)` drops it: `keep(meta)` sees
 each object's kind, size and (for a change) clock and replica. A pack
 store writes what it keeps to a new pack and removes the old ones, so
 retaining also packs a store's files together.
 
 Example:
     >>> store = memory_store()
-    >>> hash = store.put(b"hello")
-    >>> store.get(hash)
+    >>> hash = store.put_object(b"hello")
+    >>> store.get_object(hash)
     ('blob', b'hello')
 """
 
@@ -62,15 +62,15 @@ from fancy_types._core import (
     Meta,
     Refs,
     Store,
-    cached,
+    cached_store,
     dir_refs,
     dir_store,
-    kept,
-    layered,
+    kept_store,
+    layered_store,
     memory_refs,
     memory_store,
     pack_store,
-    placed,
+    placed_store,
 )
 
 __all__ = [
@@ -81,15 +81,15 @@ __all__ = [
     "StoreAt",
     "RefsLike",
     "StoreLike",
-    "cached",
+    "cached_store",
     "dir_refs",
     "dir_store",
-    "kept",
-    "layered",
+    "kept_store",
+    "layered_store",
     "memory_refs",
     "memory_store",
     "pack_store",
-    "placed",
+    "placed_store",
     "repository",
 ]
 
@@ -104,13 +104,13 @@ class StoreLike(Protocol):
     keep both. Exceptions you raise reach the caller unchanged.
     """
 
-    def put(self, hash: str, kind: str, body: bytes) -> None:
+    def put_object(self, hash: str, kind: str, body: bytes) -> None:
         """Keeps an object; putting one already held does nothing."""
 
-    def get(self, hash: str) -> tuple[str, bytes] | None:
+    def get_object(self, hash: str) -> tuple[str, bytes] | None:
         """The object under a hash, or None."""
 
-    def has(self, hash: str) -> bool: ...
+    def has_object(self, hash: str) -> bool: ...
 
     def hashes(self) -> Iterable[str]:
         """Every hash held, in any order."""
@@ -120,15 +120,15 @@ class RefsLike(Protocol):
     """What refs of your own provide, for a Repository's `refs` (see
     at_rest.py). Exceptions you raise reach the caller unchanged."""
 
-    def read(self, name: str) -> str | None:
+    def read_ref(self, name: str) -> str | None:
         """The hash a name points at, or None."""
 
-    def swap(self, name: str, expected: str | None, new: str | None) -> bool:
+    def swap_ref(self, name: str, expected: str | None, new: str | None) -> bool:
         """Points `name` at `new` (None removes it) if it points at
         `expected` now (None: if it isn't there). False, and nothing
         changed, if not."""
 
-    def names(self) -> Iterable[str]:
+    def list_names(self) -> Iterable[str]:
         """Every name, sorted."""
 
 

@@ -18,6 +18,8 @@ fancy-gen-data = "fancy.gen_data:main"
 version = { attr = "fancy.__version__" }
 
 [tool.pytest.ini_options]
+markers = ["performance: a timing with a bound; scripts/test_performance runs these"]
+addopts = "-m 'not performance'"
 testpaths = ["tests"]
 pythonpath = ["src"]
 

@@ -35,10 +35,10 @@ pub fn outcome_of(case: &Map<String, Value>) -> Result<Outcome, String> {
     if let Some(text) = case.get("json") {
         let text = text.as_str().ok_or("json must be text")?;
         let kind = kind_of()?;
-        return Ok(match recipe::value_of_json(text) {
+        return Ok(match recipe::serde_value_of_json(text) {
             Ok(value) => {
                 let body = recipe::canonical_json(&value);
-                let hash = recipe::hash_of(recipe::Recipe::Fj1, kind, &body);
+                let hash = recipe::hash_of_body(recipe::Recipe::Fj1, kind, &body);
                 Outcome::Made { body, hash }
             }
             Err(error) => Outcome::Refused(error.to_string()),
@@ -69,8 +69,8 @@ pub fn outcome_of(case: &Map<String, Value>) -> Result<Outcome, String> {
                 None => return Err("covers must be text".into()),
             }
         }
-        let body = recipe::change_body(clock, replica, &hashes, &payload);
-        let hash = recipe::hash_of(recipe::Recipe::Fb1, recipe::CHANGE, &body);
+        let body = recipe::encode_change_body(clock, replica, &hashes, &payload);
+        let hash = recipe::hash_of_body(recipe::Recipe::Fb1, recipe::CHANGE, &body);
         return Ok(Outcome::Made { body, hash });
     }
     Err("a case needs json, hex or change".into())

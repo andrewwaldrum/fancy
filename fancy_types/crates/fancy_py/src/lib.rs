@@ -118,8 +118,8 @@ fn canonical_json<'py>(
 /// The canonical JSON of JSON text, read the way the reference reads it.
 #[pyfunction]
 fn canonical_of_text<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyBytes>> {
-    let value =
-        recipe::value_of_json(text).map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let value = recipe::serde_value_of_json(text)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
     Ok(PyBytes::new(py, &recipe::canonical_json(&value)))
 }
 
@@ -166,14 +166,14 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(store::memory_store, module)?)?;
     module.add_function(wrap_pyfunction!(store::dir_store, module)?)?;
     module.add_function(wrap_pyfunction!(store::pack_store, module)?)?;
-    module.add_function(wrap_pyfunction!(store::cached, module)?)?;
-    module.add_function(wrap_pyfunction!(store::layered, module)?)?;
-    module.add_function(wrap_pyfunction!(store::placed, module)?)?;
-    module.add_function(wrap_pyfunction!(store::kept, module)?)?;
+    module.add_function(wrap_pyfunction!(store::cached_store, module)?)?;
+    module.add_function(wrap_pyfunction!(store::layered_store, module)?)?;
+    module.add_function(wrap_pyfunction!(store::placed_store, module)?)?;
+    module.add_function(wrap_pyfunction!(store::kept_store, module)?)?;
     module.add_function(wrap_pyfunction!(store::memory_refs, module)?)?;
     module.add_function(wrap_pyfunction!(store::read_head, module)?)?;
     module.add_function(wrap_pyfunction!(store::head_history, module)?)?;
-    module.add_function(wrap_pyfunction!(store::changes_at_rest, module)?)?;
+    module.add_function(wrap_pyfunction!(store::changes_of_head, module)?)?;
     module.add_function(wrap_pyfunction!(store::dir_refs, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_json, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_of_text, module)?)?;
@@ -183,20 +183,20 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(recipe_of, module)?)?;
     module.add_function(wrap_pyfunction!(log::required_changes, module)?)?;
     module.add_function(wrap_pyfunction!(value::apply_edit, module)?)?;
-    module.add_function(wrap_pyfunction!(dependent::hash_of, module)?)?;
-    module.add_function(wrap_pyfunction!(dependent::components, module)?)?;
+    module.add_function(wrap_pyfunction!(dependent::hash_of_node, module)?)?;
+    module.add_function(wrap_pyfunction!(dependent::find_components, module)?)?;
     module.add_function(wrap_pyfunction!(dependent::component_hash, module)?)?;
-    module.add_function(wrap_pyfunction!(dependent::plan, module)?)?;
-    module.add_function(wrap_pyfunction!(domains::check_path, module)?)?;
+    module.add_function(wrap_pyfunction!(dependent::plan_updates, module)?)?;
+    module.add_function(wrap_pyfunction!(domains::check_domain_path, module)?)?;
     module.add_function(wrap_pyfunction!(domains::check_domain, module)?)?;
     module.add_function(wrap_pyfunction!(domains::domain_line, module)?)?;
     module.add_function(wrap_pyfunction!(domains::parse_domains, module)?)?;
     module.add_function(wrap_pyfunction!(domains::dump_domains, module)?)?;
     module.add_function(wrap_pyfunction!(domains::configure, module)?)?;
     module.add_function(wrap_pyfunction!(domains::configuration_id, module)?)?;
-    module.add_function(wrap_pyfunction!(domains::parse_value, module)?)?;
+    module.add_function(wrap_pyfunction!(domains::parse_declared_value, module)?)?;
     module.add_function(wrap_pyfunction!(horizon::horizon_of, module)?)?;
-    module.add_function(wrap_pyfunction!(horizon::snap_to, module)?)?;
+    module.add_function(wrap_pyfunction!(horizon::snap_clock, module)?)?;
     module.add_function(wrap_pyfunction!(horizon::agreed_clock, module)?)?;
     module.add_function(wrap_pyfunction!(horizon::diverged_clocks, module)?)?;
     Ok(())

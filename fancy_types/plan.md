@@ -126,3 +126,131 @@ the refs and the log, which are all core objects already.
 
 1, 2, 3, 4. Steps 1 and 2 are core work with measurements; 3 and 4 are mostly
 deletions and can go together. Each ends with all three suites passing.
+
+## Part 3: names in the Rust core
+
+Status: done. All suites pass (star_seed's two config failures are the
+user's `game_config.json` edits); clippy is clean; `scripts/test_performance`
+passes.
+
+Changed from the table while doing it:
+
+- `Change.of_body` and `change.body()` stay (`x_of`, and the read it pairs
+  with). `value::canonical_of` and `step_value` stay too.
+- `Versioned.value` and `Value.value` stay: a plain read. Python's own
+  container names (`append`, `add`) stay.
+- `Log::active`/`active_through`/`undone` became `applied_changes`,
+  `applied_changes_through` and `undone_hashes`, the names Python used
+  (`Versioned.applied`), rather than `find_*`.
+- `Versioned.write` and `Value.write` are `write_edit` (they write an edit;
+  the core log's `write_change` writes a payload).
+- The rest: `Versioned` `trace_changes`, `squash_changes`, `make_keyframe`,
+  `pull_changes`, `pull_required_changes`, `sync_changes`,
+  `sync_required_changes`; `Memo.remember_result`; the core log's
+  `missing_hashes`, `lacking_changes`, `lacking_changes_from`,
+  `get_changes`, `current_state`, `find_required`; `ValueLog`'s
+  `copy_state`, `state_type_name`, `state_length`, `is_state_truthy`,
+  `state_item`, `has_state_key`, `has_same_state`.
+- The clashes became `x_of`: `recipe::hash_of_body` against
+  `dependent::hash_of_node`, and `recipe::serde_value_of_json` against
+  `value::value_of_json`.
+- rest: `take_head`, `load_log`, `save_log`, `settle_log`, `head_history`,
+  `changes_of_head`, `hash_head`, `put_log_changes`,
+  `changes_missing_from_log` (Rust, the Python log methods and
+  `at_rest`). The private `take_head` became `take_read_head`.
+- Not renamed: conflux's and star_seed's own APIs (conflux commands,
+  star_seed's `Ledger.write/merge/rebase`), and `change.ordered` and
+  `replay`.
+
+### The rules used
+
+1. A function or method that does something is `verb_object`; on a type or
+   in a module, the type or module is the subject (`log.merge_changes`,
+   `rest::save_log`, `store.put_object`).
+2. A boolean is `is_...` or `has_...`.
+3. Kept as they are:
+   - a read of what a thing holds is a noun (`change.clock()`,
+     `log.changes()`, `log.hashes()`, `log.len()`), as Rust does;
+   - `new`, `x_of(y)` ("the x of y": `hash_of`, `domain_of`, `horizon_of`),
+     and std trait methods (`fmt`, `eq`, `from_str`);
+   - type names that are nouns (`Change`, `Hash`, `Log`, `Value`, `Head`).
+4. One name per thing: where Rust and the binding differ now, both take
+   the clearer one. Two functions never share a name across modules.
+
+### Renames
+
+| where | now | becomes | why |
+|---|---|---|---|
+| store `Store` | `put` / `get` / `has` | `put_object` / `get_object` / `has_object` | says what is put; matches `put_change`, `get_change` |
+| store `Store` | `retain` | `retain_objects` | |
+| store | `checked` | `check_object_hash` | adjective, said nothing |
+| store `Meta` | `of` | `of_object` | |
+| compose | `Cached`, `Layered`, `Placed`, `Kept` | `CachedStore`, `LayeredStore`, `PlacedStore`, `KeptStore` | like `DirStore`, `PackStore`; Python `cached()` etc. become `cached_store()` etc., like `dir_store()` |
+| compose | `Choose`, `Keep` | `ChooseStore`, `KeepObject` | |
+| compose `KeptStore` | `resident` | `resident_count` | like `pack_count` |
+| pack | `HEADER` | `PACK_HEADER` | |
+| refs `Refs` | `read` / `swap` / `names` | `read_ref` / `swap_ref` / `list_names` | Python's `RefsLike` too |
+| change `Change` | `combining` | `combine_run` | |
+| change `Change` | `body` / `of_body` | `encode_body` / `decode_body` | `body` hides that it builds bytes |
+| change `ClockOrder` | `of` | `of_change` | |
+| log `Log` | `write` / `write_checked` | `write_change` / `write_change_checked` | |
+| log `Log` | `merge` | `merge_changes` | |
+| log `Log` | `see` | `see_clock` | it moves the clock past one seen elsewhere |
+| log `Log` | `retire` | `retire_change` | |
+| log `Log` | `replace` | `replace_run` | |
+| log `Log` | `rebase` | `rebase_onto` | |
+| log `Log` | `get` / `holds` | `get_change` / `has_change` | |
+| log `Log` | `undone` / `active` / `active_through` | `find_undone` / `find_active` / `find_active_through` | computed, not held |
+| log `Log` | `retired_at` | `retired_with_clocks` | |
+| log `Log` | `value` | `state` | the binding says `state` already, and `state_through` |
+| log `Rules` | `key` / `undoes` / `step` / `snapshot` | `order_key` / `hash_undone_by` / `step_state` / `snapshot_state` | Python rules people write change too |
+| recipe | `hash_of` | `hash_body` | clashed with `dependent::hash_of` |
+| recipe | `value_of_json` | `parse_recipe_json` | clashed with `value::value_of_json` |
+| recipe | `change_body` | `encode_change_body` | |
+| value | `value_of_json` | `parse_value_json` | |
+| value | `canonical_of` | `encode_canonical` | |
+| value | `step_value` | `step_value_state` | `step_state` for Value, by rule 1 |
+| dependent | `components` | `find_components` | |
+| dependent | `cyclic` | `is_cyclic` | |
+| dependent | `plan` | `plan_updates` | |
+| dependent | `Spec` / `Current` | `NodeSpec` / `CurrentHashes` | |
+| domains | `check` / `check_path` | `check_domain` / `check_domain_path` | `check_domain` is the binding's name |
+| domains | `parse` / `dump` | `parse_domains` / `dump_domains` | the binding's names |
+| domains | `to_line` | `domain_line` | the binding's name |
+| domains | `by_name` | `group_by_name` | |
+| domains | `parse_value` | `parse_declared_value` | |
+| domains `Equation` | `conflict` | `is_conflict` | |
+| horizon | `snap_to` | `snap_clock` | |
+| required | `required` / `required_values` | `find_required` / `find_required_values` | |
+| rest | `take` / `load` / `save` / `settle` | `take_saved` / `load_log` / `save_log` / `settle_log` | |
+| rest | `head_hash` | `hash_head` | |
+| rest | `put_changes` | `put_log_changes` | |
+| rest | `changes_to_take` | `changes_missing_from_log` | |
+| rest | `history` | `head_history` | the binding's name |
+| rest | `changes_at_rest` | `changes_of_head` | |
+| corpus | `check_case` / `fill_case` / `cases_of` | stay | already `verb_object` / `x_of` |
+
+Private helpers get the same treatment as they are touched (`touch` →
+`touch_hash`, `refresh` → `refresh_packs`, `visit` → `visit_node`).
+
+### What it costs
+
+The renames reach Python: by rule "names match across Rust and Python",
+`Store`, `Refs`, `Change`, the core functions and the Python `Rules` methods
+change name, and so do their callers in fancy_types, conflux and star_seed.
+A rough count of call sites: `.put(` 70, `.merge(` 67, `.hashes(` 79,
+`.read(` 74, `.swap(` 25, `.rebase(` 27. Many share a name with dict and
+file methods, so each rename is done by hand, one at a time, with the
+suites run after each module.
+
+### Decided
+
+- The Python classes people hold follow too (`Value.merge` →
+  `Value.merge_changes`, `Value.rebase` → `Value.rebase_onto`).
+- `x_of(y)` stays: "the x of y" reads well.
+
+### Order
+
+store and refs, compose, change, log and `Rules`, recipe and value,
+dependent, domains, horizon, required, rest. Each step: rename in Rust, the
+binding, and the Python callers; `cargo test`, `build_core`, then all suites.

@@ -116,20 +116,20 @@ JSON never contains a raw newline, so the split is unambiguous.
 |---|---|---|
 | `recipe` | `fj1`, `fb1`, hashes, kinds | 0 |
 | `change` | `Change`, clock order | 1 |
-| `log` | the log under `Versioned`: storing, merging, retiring, rebasing, keyframes, the cached state; `write_checked` (a change that can't step is never written) | 1 |
-| `value` | the persistent value, its canonical JSON, `Value`'s edits, `ValueRules`, `payload_to_write` (negative indices written as positions) | 2 |
-| `required` | `required` for any rules, and for Value rules by region | 2 |
-| `horizon` | `horizon_of`, `snap_to`, `agreed_clock`, `diverged_clocks` | 2 |
-| `dependent` | `hash_of`, `components`, `component_hash`, `plan` | 2 |
-| `domains` | names, paths, `check`, the line format, `parse`, `dump`, `configure`, `configuration_id`, `parse_value` | 2 |
-| `rest` | heads; `save`, `load`, `take`, `settle`, `changes_at_rest` for any log, through a `StateCodec` | 3 |
+| `log` | the log under `Versioned`: storing, merging, retiring, rebasing, keyframes, the cached state; `write_change_checked` (a change that can't step is never written) | 1 |
+| `value` | the persistent value, its canonical JSON, `Value`'s edits, `ValueRules`, `edit_to_write` (negative indices written as positions) | 2 |
+| `required` | `find_required` for any rules, and `find_required_values` for Value rules by region | 2 |
+| `horizon` | `horizon_of`, `snap_clock`, `agreed_clock`, `diverged_clocks` | 2 |
+| `dependent` | `hash_of_node`, `find_components`, `component_hash`, `plan_updates` | 2 |
+| `domains` | names, paths, `check_domain`, the line format (`domain_line`), `parse_domains`, `dump_domains`, `configure`, `configuration_id`, `parse_declared_value` | 2 |
+| `rest` | heads; `save_log`, `load_log`, `take_head`, `settle_log`, `changes_of_head` for any log, through a `StateCodec` | 3 |
 
 Still Python, on purpose: what is mostly Python objects or extension
 points. `squash`'s `Run` and `combine_with` (a user's `diff`); `Memo`;
 `StateCodec` and refs or stores of your own (`RefsLike`, `StoreLike`);
 the classes people hold (`Value`, `Dependent` and its `become`,
 `Domains`) and the dataclasses the core reads by attribute (`Domain`,
-`Equation`, `KindRule`, `Spec`); the domain kind registry
+`Equation`, `KindRule`, `NodeSpec`); the domain kind registry
 (`register_kind`, each kind's `show`) and the list edits (`add`,
 `assign`, `remove`). Two checks stay on `Value`'s methods, since the
 edits allow more: `+=` takes ints only, and `set_in` and `delete_in` need
@@ -156,7 +156,7 @@ only the nodes on its path that are shared.
   decoded from their payload and applied in Rust, checkpoints and keyframes
   are clones, and nothing crosses into Python per change. A subclass picks
   its log by `_make_log`; `Dependent` and `Domains` inherit it.
-- **Python sees plain values.** `log.current()` is the state converted once
+- **Python sees plain values.** `log.current_state()` is the state converted once
   per write and shared until the next (read it, don't change it); `.value`
   and `v[key]` are new copies. `len`, `bool`, `in` on a dict, and indexing
   read the native value without converting it.
@@ -166,7 +166,7 @@ only the nodes on its path that are shared.
 - **Payloads are canonical JSON** (`encode_edit`), so the same edit is the
   same change everywhere.
 - **Every edit is checked before it's written** (`ValueLog.write_edit`,
-  which `Value.write` and every edit method use): it's applied to the
+  which `Value.write_edit` and every edit method use): it's applied to the
   current state, and one that fails raises and leaves no change, so a bad
   edit can't sit in the log until the next read. The step is the one the
   next read would have made, so a write costs no more. A negative list
@@ -189,7 +189,7 @@ No backwards compatibility, so these are new rules, not regressions:
 - Domain names and kinds can't end in a newline (Python's `$` allowed one).
   Domain files split on `"\n"` only, and a value's candidates are distinct
   by their canonical JSON (`1` and `1.0` are two candidates).
-- `hash_of` and `plan` give the same hashes as before.
+- `hash_of_node` and `plan_updates` give the same hashes as before.
 
 ### The log (phase 1)
 
@@ -215,7 +215,7 @@ snapshot(state)        -> a copy later steps can't change (deepcopy)
   `Value`'s edits are the core's, one copy (`value::apply_edit`, and
   `fancy_types.value.apply_edit` binds it).
 - **The log is public.** `Versioned.log` is the core log, and
-  `log.current()` its own state, not a copy; anything kept from it must be
+  `log.current_state()` its own state, not a copy; anything kept from it must be
   copied, since later steps change it. `.value` is a fresh copy.
   `at_rest` saves and loads through it.
 - **Still Python:** the `Memo` (results kept by state key and change hash),
@@ -223,7 +223,7 @@ snapshot(state)        -> a copy later steps can't change (deepcopy)
 
 ### required and squash (phase 2)
 
-`required` keeps each offered change, in apply order, unless the target is
+`find_required` keeps each offered change, in apply order, unless the target is
 reached without it: the result is irredundant. That rule is the reference,
 and the core computes it two ways (`fancy_core::required`):
 
@@ -242,12 +242,13 @@ and the core computes it two ways (`fancy_core::required`):
 
 Random runs check both against the rule as written (a full replay per
 change). `drop_redundant` and `Versioned.required_changes` and
-`minimal_changes` call the log's `required`; `change.required` (with a
-`view`, for conflux) calls the generic one. A `Run` carries `required`, so a
+`minimal_changes` call the log's `find_required`; `change.find_required`
+(with a `view`, for conflux) calls the generic one. A `Run` carries `required`, so a
 squash method uses whichever the log has.
 
-`Versioned.pull`, `pull_required`, `sync` and `sync_required` compare the
-two logs natively (`lacking_from`): no hash strings are made. `missing_hashes`,
+`Versioned.pull_changes`, `pull_required_changes`, `sync_changes` and
+`sync_required_changes` compare the two logs natively
+(`lacking_changes_from`): no hash strings are made. `missing_hashes`,
 `hashes` and `get_changes` remain, for syncing across a network.
 
 ### The functions users pass
@@ -262,10 +263,10 @@ The extension points stay functions, at three levels of effort:
 3. **Compiled rules:** a Rust implementation of `log::Rules`, with no
    crossing into Python. `value::ValueRules` is the first, and `Value` is
    built on it (with a Python `key` when the order is a callable).
-   `required::required_values` is the matching compiled `required`.
+   `required::find_required_values` is the matching compiled `find_required`.
 
-In Rust the rules are a trait (`Rules`: `key`, `undoes`, `step`,
-`snapshot`), and comparisons are closures (`required::Same`). The Python
+In Rust the rules are a trait (`Rules`: `order_key`, `hash_undone_by`,
+`step_state`, `snapshot_state`), and comparisons are closures (`required::Same`). The Python
 bindings wrap callables in the same trait (`PyRules`), so a policy can
 start as a lambda and become compiled code. A crate outside fancy_types
 providing rules to Python (star_seed's) needs its own binding module for
@@ -296,23 +297,23 @@ replica's head, a branch, the latest keyframe). So storage splits into two
 interfaces:
 
 ```
-Store   put(hash, object)             # content: immutable, by hash
-        get(hash) -> object | None
-        has(hash) -> bool
+Store   put_object(hash, object)      # content: immutable, by hash
+        get_object(hash) -> object | None
+        has_object(hash) -> bool
         hashes() -> [hash]
 
-Refs    read(name) -> hash | None     # names: the only mutable state
-        swap(name, expected, new) -> bool   # compare-and-swap; new None removes
-        names() -> [name]
+Refs    read_ref(name) -> hash | None # names: the only mutable state
+        swap_ref(name, expected, new) -> bool  # compare-and-swap; new None removes
+        list_names() -> [name]
 ```
 
 An object is a kind and a body, kept as `kind ‖ 0 ‖ body`: with its recipe
 in front, exactly the bytes its hash hashes, so every copy can be checked
 (the directory store checks each read; a store you supply is checked by the
-binding). A store never hashes: `put_object(store, recipe, kind, body)` names
+binding). A store never hashes: `store::put_object(store, recipe, kind, body)` names
 the object and puts it, refusing fj1 bodies that aren't canonical JSON, and
 `put_change` keeps a change as an `fb1` object of kind `change`, named by
-its own hash. From Python, `Store.put(body, kind)`, `put_value(value,
+its own hash. From Python, `Store.put_object(body, kind)`, `put_value(value,
 kind)` and `put_change(change)` do the naming (`fancy_types/store.py`).
 
 A ref name is parts split by `/`, each of ASCII letters, digits, `.`, `_`
@@ -346,7 +347,7 @@ layer that loads what is asked for.
   too. A damaged record (a recipe byte that isn't one) is an error; a
   damaged body is found when it's read, as every object is checked against
   its hash.
-- **Dropping** is `retain(keep)`, on every store: `keep(meta)` sees each
+- **Dropping** is `retain_objects(keep)`, on every store: `keep(meta)` sees each
   object's kind, size, and a change's clock and replica, and what it's false
   of goes. A pack store writes what it keeps to a new pack, syncs it, and
   removes the old ones, so retaining also packs a store's files together.
@@ -358,8 +359,8 @@ layer that loads what is asked for.
   `<root>/objects/<recipe>/<2 hex>/<62 hex>`, written to a temporary file
   and renamed into place.
 - **In Rust** each sits in its own module: `store` (the trait, objects,
-  `Meta`, the memory store), `pack`, `loose`, `compose` (`Cached`,
-  `Layered`, `Placed`, `Kept`), `refs`, and `rest` (logs at rest). Python's
+  `Meta`, the memory store), `pack`, `loose`, `compose` (`CachedStore`,
+  `LayeredStore`, `PlacedStore`, `KeptStore`), `refs`, and `rest` (logs at rest). Python's
   `fancy_types.store` gathers them in one place.
 - **Refs** are swapped the way git does it: a lock file, a re-read to check
   the expected hash, then a rename.
@@ -373,7 +374,7 @@ layer that loads what is asked for.
 - **Cost** (phase 3, `tests/test_store.py`): putting 10,000 changes takes
   about 2 ms in memory, 61 ms packed and 1.7 s loose (a file each);
   reading them back takes 9 ms, 19 ms and 230 ms, or 10 ms through
-  `cached`. In Rust, 10,000 small objects put in 78 ms, a fresh store
+  `cached_store`. In Rust, 10,000 small objects put in 78 ms, a fresh store
   indexes them in 0.5 ms, and keeping half of them takes 26 ms.
 
 ### More, composed with functions
@@ -381,10 +382,10 @@ layer that loads what is asked for.
 Nothing beyond the default is an option; it is a function or a store you
 pass:
 
-- `layered(fast, slow)`: read through the fast store, write to both;
-- `placed(choose, stores)`: `choose(meta) -> store` decides where each item
+- `layered_store(fast, slow)`: read through the fast store, write to both;
+- `placed_store(choose, stores)`: `choose(meta) -> store` decides where each item
   goes;
-- `kept(keep, store)`: `keep(meta) -> bool` decides what stays resident;
+- `kept_store(keep, store)`: `keep(meta) -> bool` decides what stays resident;
 - wrappers for compression or encryption, each a store over a store;
 - databases (SQLite, Postgres, an object store) as stores you supply: an
   object with the methods above, or four functions.
@@ -399,24 +400,24 @@ A `Versioned` goes at rest by functions (`fancy_types/at_rest.py`, over
 
 - `write_through(log, store)` puts every change the log holds, and from
   then on each one it takes: written, merged, squashed in or loaded.
-- `save(log, home, name)` puts the changes, the log's start state (kind
+- `save_log(log, home, name)` puts the changes, the log's start state (kind
   `log-state`) and a **head** (kind `head`: clock, base, the changes in
   apply order, retired hashes, the state's hash, and the head it
   replaced), then swaps the ref `name` to it. It first takes whatever head
   the ref names, so two replicas saving under one name merge there, and if
   another save swaps first it takes that one too and goes again. A save
   with nothing new leaves the ref alone.
-- `load(log, home, name)` takes what the ref's head holds: it rebases onto
+- `load_log(log, home, name)` takes what the ref's head holds: it rebases onto
   the head's keyframe if that's newer, then merges its changes, retires
   what it retired, and moves the clock.
-- `settle(log, home, name, clock)` saves, rebases onto the keyframe at
+- `settle_log(log, home, name, clock)` saves, rebases onto the keyframe at
   `clock`, and saves again: the folded changes leave memory and stay at
-  rest, listed by the head before. `history` walks the heads back;
-  `changes_at_rest` reads a head's changes when something asks.
+  rest, listed by the head before. `head_history` walks the heads back;
+  `changes_of_head` reads a head's changes when something asks.
 
 The functions are `fancy_core::rest`'s, on any log; Python's are one
-call each, on `versioned.log`. A Python refs object (`RefsLike`: `read`,
-`swap`, `names`) works as a store of your own does, and what it raises
+call each, on `versioned.log`. A Python refs object (`RefsLike`: `read_ref`,
+`swap_ref`, `list_names`) works as a store of your own does, and what it raises
 reaches the caller.
 
 States are kept as JSON: as they are by default (no codec; a Value's is

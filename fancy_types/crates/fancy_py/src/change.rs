@@ -45,13 +45,13 @@ impl PyChange {
     /// clock, covering each of them and whatever they covered. None for an
     /// empty run.
     #[staticmethod]
-    fn combining(
+    fn combine_run(
         replica: &str,
         payload: &[u8],
         run: &Bound<'_, PyAny>,
     ) -> PyResult<Option<PyChange>> {
         let run = crate::log::changes_from(run)?;
-        Ok(Change::combining(replica, payload, &run).map(PyChange::of))
+        Ok(Change::combine_run(replica, payload, &run).map(PyChange::of))
     }
 
     #[getter]

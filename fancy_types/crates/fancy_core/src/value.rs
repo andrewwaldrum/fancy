@@ -260,7 +260,11 @@ fn write_canonical(value: &Value, out: &mut Vec<u8>, depth: usize) -> Result<(),
 
 /// The hash of a value of some kind (recipe fj1).
 pub fn hash_of_value(kind: Kind, value: &Value) -> Result<Hash, EditError> {
-    Ok(recipe::hash_of(Recipe::Fj1, kind, &canonical_of(value)?))
+    Ok(recipe::hash_of_body(
+        Recipe::Fj1,
+        kind,
+        &canonical_of(value)?,
+    ))
 }
 
 // endregion
@@ -608,19 +612,19 @@ impl Rules for ValueRules {
     type Key = ClockOrder;
     type Error = EditError;
 
-    fn key(&self, change: &Change) -> Result<ClockOrder, EditError> {
-        Ok(ClockOrder::of(change))
+    fn order_key(&self, change: &Change) -> Result<ClockOrder, EditError> {
+        Ok(ClockOrder::of_change(change))
     }
 
-    fn undoes(&self, _change: &Change) -> Result<Option<Hash>, EditError> {
+    fn hash_undone_by(&self, _change: &Change) -> Result<Option<Hash>, EditError> {
         Ok(None)
     }
 
-    fn step(&self, state: Value, change: &Change) -> Result<Value, EditError> {
+    fn step_state(&self, state: Value, change: &Change) -> Result<Value, EditError> {
         step_value(state, change)
     }
 
-    fn snapshot(&self, state: &Value) -> Result<Value, EditError> {
+    fn snapshot_state(&self, state: &Value) -> Result<Value, EditError> {
         Ok(state.clone())
     }
 }
@@ -760,16 +764,18 @@ mod tests {
         use crate::log::Log;
         let mut alice = Log::new(ValueRules, json("{}"));
         let mut bob = Log::new(ValueRules, json("{}"));
-        alice.write("alice", br#"["set_in",["a"],1]"#).unwrap();
-        let kept = alice.value().unwrap().clone();
-        bob.write("bob", br#"["set_in",["b"],2]"#).unwrap();
-        bob.write("bob", br#"["set_in",["a"],3]"#).unwrap();
+        alice
+            .write_change("alice", br#"["set_in",["a"],1]"#)
+            .unwrap();
+        let kept = alice.state().unwrap().clone();
+        bob.write_change("bob", br#"["set_in",["b"],2]"#).unwrap();
+        bob.write_change("bob", br#"["set_in",["a"],3]"#).unwrap();
         let from_alice: Vec<Change> = alice.changes().cloned().collect();
         let from_bob: Vec<Change> = bob.changes().cloned().collect();
-        alice.merge(from_bob).unwrap();
-        bob.merge(from_alice).unwrap();
-        assert_eq!(alice.value().unwrap(), bob.value().unwrap());
-        assert_eq!(text(alice.value().unwrap()), r#"{"a":3,"b":2}"#);
+        alice.merge_changes(from_bob).unwrap();
+        bob.merge_changes(from_alice).unwrap();
+        assert_eq!(alice.state().unwrap(), bob.state().unwrap());
+        assert_eq!(text(alice.state().unwrap()), r#"{"a":3,"b":2}"#);
         assert_eq!(text(&kept), r#"{"a":1}"#);
     }
 
@@ -777,9 +783,9 @@ mod tests {
     fn a_bad_payload_fails_the_read() {
         use crate::log::Log;
         let mut log = Log::new(ValueRules, json("[]"));
-        log.write("a", b"not json").unwrap();
+        log.write_change("a", b"not json").unwrap();
         assert_eq!(
-            log.value().unwrap_err(),
+            log.state().unwrap_err(),
             crate::log::LogError::Rule(EditError::new(
                 Problem::Value,
                 "not JSON: expected ident at line 1 column 2".to_string()
@@ -788,6 +794,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "performance: scripts/test_performance runs it, in release"]
     fn big_maps_edit_and_compare_in_log_time() {
         let mut map = OrdMap::new();
         for i in 0..200_000 {
@@ -882,6 +889,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "performance: scripts/test_performance runs it, in release"]
     fn a_long_path_is_read_once() {
         let depth = 2_000;
         let mut state = Value::List(Vector::new());

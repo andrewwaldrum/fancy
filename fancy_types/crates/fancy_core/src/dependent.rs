@@ -20,16 +20,19 @@ pub type Pins = BTreeMap<Name, String>;
 
 /// A node's content and pins, as plain data.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Spec {
+pub struct NodeSpec {
     pub content: Option<String>,
     pub depends: Pins,
 }
 
-pub type Nodes = BTreeMap<Name, Spec>;
+pub type Nodes = BTreeMap<Name, NodeSpec>;
 
 /// The hash of content and pins: `{"content": content, "depends": the
 /// pinned versions, sorted}`, as a value. A pin that's None is gone.
-pub fn hash_of<'a>(content: Option<&str>, pins: impl IntoIterator<Item = Option<&'a str>>) -> Hash {
+pub fn hash_of_node<'a>(
+    content: Option<&str>,
+    pins: impl IntoIterator<Item = Option<&'a str>>,
+) -> Hash {
     let mut versions: Vec<&str> = pins.into_iter().flatten().collect();
     versions.sort_unstable();
     // The canonical JSON, written directly: keys in order, strings escaped
@@ -48,12 +51,12 @@ pub fn hash_of<'a>(content: Option<&str>, pins: impl IntoIterator<Item = Option<
         serde_json::to_writer(&mut out, version).expect("a string writes");
     }
     out.extend_from_slice(b"]}");
-    recipe::hash_of(Recipe::Fj1, recipe::VALUE, &out)
+    recipe::hash_of_body(Recipe::Fj1, recipe::VALUE, &out)
 }
 
-impl Spec {
+impl NodeSpec {
     pub fn hash(&self) -> Hash {
-        hash_of(
+        hash_of_node(
             self.content.as_deref(),
             self.depends.values().map(|pin| Some(pin.as_str())),
         )
@@ -95,7 +98,7 @@ impl Tarjan {
 /// The nodes grouped into strongly connected components (a cycle, or one
 /// node), each after the components it uses: Tarjan's algorithm without
 /// recursion, roots and uses visited in name order, members sorted.
-pub fn components(nodes: &Nodes) -> Vec<Vec<Name>> {
+pub fn find_components(nodes: &Nodes) -> Vec<Vec<Name>> {
     let names: Vec<&Name> = nodes.keys().collect();
     let place: BTreeMap<&str, usize> = names
         .iter()
@@ -161,20 +164,20 @@ pub fn components(nodes: &Nodes) -> Vec<Vec<Name>> {
 
 /// Whether a component is a cycle: more than one member, or one that
 /// pins itself.
-pub fn cyclic(nodes: &Nodes, members: &[Name]) -> bool {
+pub fn is_cyclic(nodes: &Nodes, members: &[Name]) -> bool {
     members.len() > 1 || nodes[&members[0]].depends.contains_key(&members[0])
 }
 
 /// Every name, each after the ones it uses (cycles kept together).
 pub fn dependency_order(nodes: &Nodes) -> Vec<Name> {
-    components(nodes).into_iter().flatten().collect()
+    find_components(nodes).into_iter().flatten().collect()
 }
 
 /// Versions known so far: a name mapped to None is gone.
-pub type Current = BTreeMap<Name, Option<String>>;
+pub type CurrentHashes = BTreeMap<Name, Option<String>>;
 
 /// The version a pin should have: `current`'s, if it names it.
-fn pin_now<'a>(current: &'a Current, name: &str, pin: &'a str) -> Option<&'a str> {
+fn pin_now<'a>(current: &'a CurrentHashes, name: &str, pin: &'a str) -> Option<&'a str> {
     match current.get(name) {
         Some(known) => known.as_deref(),
         None => Some(pin),
@@ -182,7 +185,7 @@ fn pin_now<'a>(current: &'a Current, name: &str, pin: &'a str) -> Option<&'a str
 }
 
 /// One hash for a cycle: every member's content and outside pins.
-pub fn component_hash(nodes: &Nodes, members: &[Name], current: &Current) -> Hash {
+pub fn component_hash(nodes: &Nodes, members: &[Name], current: &CurrentHashes) -> Hash {
     let inside: HashSet<&str> = members.iter().map(String::as_str).collect();
     let mut hashes: Vec<String> = members
         .iter()
@@ -193,7 +196,7 @@ pub fn component_hash(nodes: &Nodes, members: &[Name], current: &Current) -> Has
                 .iter()
                 .filter(|(used, _)| !inside.contains(used.as_str()))
                 .map(|(used, pin)| pin_now(current, used, pin));
-            hash_of(spec.content.as_deref(), outside).to_string()
+            hash_of_node(spec.content.as_deref(), outside).to_string()
         })
         .collect();
     hashes.sort();
@@ -205,11 +208,11 @@ pub fn component_hash(nodes: &Nodes, members: &[Name], current: &Current) -> Has
 /// component hash); each pin on an `external` name is set to that version,
 /// or dropped if it's None. Pins on names in neither are kept. In plan
 /// order: each after what it uses.
-pub fn plan(nodes: &Nodes, external: &Current) -> Vec<(Name, Spec)> {
+pub fn plan_updates(nodes: &Nodes, external: &CurrentHashes) -> Vec<(Name, NodeSpec)> {
     let mut current = external.clone();
     let mut planned = Vec::new();
-    for members in components(nodes) {
-        let is_cycle = cyclic(nodes, &members);
+    for members in find_components(nodes) {
+        let is_cycle = is_cyclic(nodes, &members);
         let shared = if is_cycle {
             component_hash(nodes, &members, &current).to_string()
         } else {
@@ -232,7 +235,7 @@ pub fn plan(nodes: &Nodes, external: &Current) -> Vec<(Name, Spec)> {
                 .collect();
             planned.push((
                 name.clone(),
-                Spec {
+                NodeSpec {
                     content: spec.content.clone(),
                     depends,
                 },
@@ -250,8 +253,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn node(content: &str, depends: &[(&str, &str)]) -> Spec {
-        Spec {
+    fn node(content: &str, depends: &[(&str, &str)]) -> NodeSpec {
+        NodeSpec {
             content: Some(content.to_string()),
             depends: depends
                 .iter()
@@ -260,7 +263,7 @@ mod tests {
         }
     }
 
-    fn nodes(pairs: &[(&str, Spec)]) -> Nodes {
+    fn nodes(pairs: &[(&str, NodeSpec)]) -> Nodes {
         pairs
             .iter()
             .map(|(n, s)| (n.to_string(), s.clone()))
@@ -276,12 +279,12 @@ mod tests {
             ("d", node("D", &[("d", "?")])),
         ]);
         assert_eq!(
-            components(&graph),
+            find_components(&graph),
             vec![vec!["c"], vec!["a", "b"], vec!["d"]]
         );
-        assert!(cyclic(&graph, &["a".into(), "b".into()]));
-        assert!(cyclic(&graph, &["d".into()]));
-        assert!(!cyclic(&graph, &["c".into()]));
+        assert!(is_cyclic(&graph, &["a".into(), "b".into()]));
+        assert!(is_cyclic(&graph, &["d".into()]));
+        assert!(!is_cyclic(&graph, &["c".into()]));
         assert_eq!(dependency_order(&graph), ["c", "a", "b", "d"]);
     }
 
@@ -293,13 +296,13 @@ mod tests {
             ("x", node("X", &[("y", "?")])),
             ("y", node("Y", &[("x", "?"), ("gone", "1")])),
         ]);
-        let external: Current = [
+        let external: CurrentHashes = [
             ("numpy".to_string(), Some("1.26".to_string())),
             ("gone".to_string(), None),
         ]
         .into();
-        let planned: Nodes = plan(&graph, &external).into_iter().collect();
-        let order: Vec<Name> = plan(&graph, &external)
+        let planned: Nodes = plan_updates(&graph, &external).into_iter().collect();
+        let order: Vec<Name> = plan_updates(&graph, &external)
             .into_iter()
             .map(|(name, _)| name)
             .collect();
@@ -308,25 +311,39 @@ mod tests {
         assert_eq!(planned["f"].depends["numpy"], "1.26");
         assert_eq!(planned["x"].depends["y"], planned["y"].depends["x"]);
         assert!(!planned["y"].depends.contains_key("gone"));
-        let again: Nodes = plan(&planned, &external).into_iter().collect();
+        let again: Nodes = plan_updates(&planned, &external).into_iter().collect();
         assert_eq!(again, planned);
     }
 
-    #[test]
-    fn a_long_chain_needs_no_recursion() {
-        let graph: Nodes = (0..100_000)
+    /// A chain of `length` nodes, each pinning the next.
+    fn chain_of(length: usize) -> Nodes {
+        (0..length)
             .map(|i| {
                 (
                     format!("n{i:06}"),
                     node("c", &[(&format!("n{:06}", i + 1), "?")]),
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn a_long_chain_needs_no_recursion() {
+        // Deep enough to overflow a test thread's stack if a walk recursed.
+        let graph = chain_of(20_000);
+        let order = find_components(&graph);
+        assert_eq!(order.len(), 20_000);
+        assert_eq!(order[0], vec!["n019999"]);
+        assert_eq!(plan_updates(&graph, &CurrentHashes::new()).len(), 20_000);
+    }
+
+    #[test]
+    #[ignore = "performance: scripts/test_performance runs it, in release"]
+    fn planning_a_long_chain_is_quick() {
+        let graph = chain_of(100_000);
         let started = std::time::Instant::now();
-        let order = components(&graph);
-        assert_eq!(order.len(), 100_000);
-        assert_eq!(order[0], vec!["n099999"]);
-        plan(&graph, &Current::new());
+        assert_eq!(find_components(&graph).len(), 100_000);
+        plan_updates(&graph, &CurrentHashes::new());
         assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
     }
 
@@ -343,15 +360,15 @@ mod tests {
                 recipe::VALUE,
                 &json!({"content": content, "depends": sorted}),
             );
-            assert_eq!(hash_of(content, pins), expected);
+            assert_eq!(hash_of_node(content, pins), expected);
         }
     }
 
     #[test]
     fn empty() {
-        assert!(components(&Nodes::new()).is_empty());
-        assert!(plan(&Nodes::new(), &Current::new()).is_empty());
-        let hash = hash_of(None, []);
+        assert!(find_components(&Nodes::new()).is_empty());
+        assert!(plan_updates(&Nodes::new(), &CurrentHashes::new()).is_empty());
+        let hash = hash_of_node(None, []);
         assert_eq!(
             hash,
             recipe::hash_value(recipe::VALUE, &json!({"content": null, "depends": []}))

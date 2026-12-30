@@ -31,13 +31,15 @@ class ActiveTests(unittest.TestCase):
 
     def setUp(self):
         self.log = log_of()
-        self.changes = [self.log.write(("add", n), replica="r") for n in range(1, 5)]
+        self.changes = [
+            self.log.write_edit(("add", n), replica="r") for n in range(1, 5)
+        ]
 
     def undo(self, target):
-        return self.log.write(("undo", target), replica="r")
+        return self.log.write_edit(("undo", target), replica="r")
 
     def added(self):
-        return [eval(c.payload.decode())[1] for c in self.log.applied()]
+        return [eval(c.payload.decode())[1] for c in self.log.applied_changes()]
 
     def test_no_undos(self):
         self.assertEqual(self.added(), [1, 2, 3, 4])
@@ -50,34 +52,34 @@ class ActiveTests(unittest.TestCase):
         first = self.undo(self.changes[1])
         second = self.undo(first)
         self.assertEqual(self.added(), [1, 2, 3, 4])
-        self.assertEqual(self.log.undone(), {first})
+        self.assertEqual(self.log.undone_hashes(), {first})
         self.undo(second)
         self.assertEqual(self.added(), [1, 3, 4])
 
     def test_undo_of_a_later_change_is_ignored(self):
         early = Change(0, "r", repr(("undo", self.changes[2])).encode())
-        self.log.merge([early])
+        self.log.merge_changes([early])
         self.assertEqual(self.added(), [1, 2, 3, 4])
 
 
 class VersionedUndoTests(unittest.TestCase):
     def test_value_skips_undone(self):
         log = log_of()
-        log.write(("add", 1), replica="a")
-        two = log.write(("add", 2), replica="a")
-        log.write(("add", 3), replica="a")
-        undo = log.write(("undo", two), replica="a")
+        log.write_edit(("add", 1), replica="a")
+        two = log.write_edit(("add", 2), replica="a")
+        log.write_edit(("add", 3), replica="a")
+        undo = log.write_edit(("undo", two), replica="a")
         self.assertEqual(log.value, [1, 3])
-        self.assertEqual(log.undone(), {two})
-        log.write(("undo", undo), replica="a")
+        self.assertEqual(log.undone_hashes(), {two})
+        log.write_edit(("undo", undo), replica="a")
         self.assertEqual(log.value, [1, 2, 3])
 
     def test_undos_merge_between_replicas(self):
         a, b = log_of(), log_of()
-        one = a.write(("add", 1), replica="a")
-        b.merge(a.changes())
-        b.write(("undo", one), replica="b")
-        a.sync(b)
+        one = a.write_edit(("add", 1), replica="a")
+        b.merge_changes(a.changes())
+        b.write_edit(("undo", one), replica="b")
+        a.sync_changes(b)
         self.assertEqual(a.value, b.value)
         self.assertEqual(a.value, [])
 
@@ -85,7 +87,7 @@ class VersionedUndoTests(unittest.TestCase):
         calls = []
         log = log_of(calls, memo=Memo(key=tuple))
         for n in range(3):
-            log.write(("add", n), replica="a")
+            log.write_edit(("add", n), replica="a")
         self.assertEqual(log.value, [0, 1, 2])
         self.assertEqual(log.value, [0, 1, 2])
         self.assertEqual(len(calls), 3)
@@ -93,39 +95,39 @@ class VersionedUndoTests(unittest.TestCase):
     def test_written_results_are_not_recomputed(self):
         calls = []
         log = log_of(calls, memo=Memo(key=tuple))
-        one = log.write(("add", 1), replica="a")
-        log.memo.remember([], one, [1])
-        two = log.write(("add", 2), replica="a")
-        log.memo.remember([1], two, [1, 2])
+        one = log.write_edit(("add", 1), replica="a")
+        log.memo.remember_result([], one, [1])
+        two = log.write_edit(("add", 2), replica="a")
+        log.memo.remember_result([1], two, [1, 2])
         self.assertEqual(log.value, [1, 2])
         self.assertEqual(calls, [])
 
     def test_undo_reruns_only_what_follows(self):
         calls = []
         log = log_of(calls, memo=Memo(key=tuple))
-        hashes = [log.write(("add", n), replica="a") for n in range(4)]
+        hashes = [log.write_edit(("add", n), replica="a") for n in range(4)]
         _ = log.value
         calls.clear()
-        log.write(("undo", hashes[1]), replica="a")
+        log.write_edit(("undo", hashes[1]), replica="a")
         self.assertEqual(log.value, [0, 2, 3])
         self.assertEqual(calls, [("add", 2), ("add", 3)])
 
     def test_results_carry_over(self):
         calls = []
         log = log_of(calls, memo=Memo(key=tuple))
-        log.write(("add", 1), replica="a")
+        log.write_edit(("add", 1), replica="a")
         _ = log.value
         copy = log_of(calls, memo=Memo(tuple, dict(log.memo.results)))
-        copy.merge(log.changes())
+        copy.merge_changes(log.changes())
         self.assertEqual(copy.value, [1])
         self.assertEqual(len(calls), 1)
 
     def test_trace(self):
         log = log_of()
-        log.write(("add", 1), replica="a")
-        log.write(("add", 2), replica="a")
+        log.write_edit(("add", 1), replica="a")
+        log.write_edit(("add", 2), replica="a")
         self.assertEqual(
-            [(b, a) for _, b, a in log.trace()], [([], [1]), ([1], [1, 2])]
+            [(b, a) for _, b, a in log.trace_changes()], [([], [1]), ([1], [1, 2])]
         )
 
 

@@ -36,7 +36,7 @@ def domain_line(domain: dom.Domain) -> str:
 
 
 def list_domains(repo: Repo) -> None:
-    for _, found in sorted(dom.by_name(cmd.read_domains(repo)).items()):
+    for _, found in sorted(dom.group_by_name(cmd.read_domains(repo)).items()):
         for domain in found:
             print(domain_line(domain) + ("  (conflict)" if len(found) > 1 else ""))
 
@@ -46,12 +46,12 @@ def edit_for(ctx: Context):
     a = ctx.args
     name, arg = a.name, a.arg
     if a.action == "add":
-        value = dom.parse_value(a.value) if a.value is not None else None
+        value = dom.parse_declared_value(a.value) if a.value is not None else None
         path = (ctx.path(a.path) or ".") if a.path else None
         new = dom.Domain(name, arg, path=path, source=a.source, value=value)
         return lambda ds: dom.add(ds, new)
     if a.action == "set":
-        return lambda ds: dom.assign(ds, name, dom.parse_value(arg))
+        return lambda ds: dom.assign(ds, name, dom.parse_declared_value(arg))
     if a.action == "pin":
         commit = cmd.pin_value(ctx.repo, name)
         return lambda ds: dom.assign(ds, name, commit)
@@ -88,7 +88,7 @@ def complete_arg(c: Completion) -> list[str]:
 def submodule_notes(repo: Repo, domains: list[dom.Domain]) -> dict[str, str]:
     """For the work tree: submodules whose repository moved off its pin."""
     notes = {}
-    for name, found in dom.by_name(domains).items():
+    for name, found in dom.group_by_name(domains).items():
         if found[0].kind != "submodule":
             continue
         nested = cmd.nested_repo(repo, found[0])
@@ -118,7 +118,7 @@ def run_config(ctx: Context) -> None:
     print(f"configuration {short_of(cid)}  ({where}, {len(configuration)} domains)")
     for equation in configuration:
         note = notes.get(equation.domain, "")
-        if equation.conflict:
+        if equation.is_conflict:
             note = f"conflict: cit domain set {equation.domain} VALUE"
         text = dom.equation_text(equation)
         print(f"{text:<40}  ({note})" if note else text)

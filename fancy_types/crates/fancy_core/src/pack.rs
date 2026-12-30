@@ -17,7 +17,7 @@
 //! next put starts a new pack. A pack past `PACK_LIMIT` bytes is full, and
 //! the next put starts a new one too.
 //!
-//! `retain` writes what it keeps to a new pack and removes the old ones.
+//! `retain_objects` writes what it keeps to a new pack and removes the old ones.
 //! It is the one way anything leaves.
 
 use std::collections::btree_map::Entry;
@@ -29,11 +29,11 @@ use std::sync::{Arc, Mutex};
 
 use crate::recipe::{ByHash, Hash, Recipe};
 use crate::store::{
-    KeepIf, Meta, Object, Store, StoreError, checked, io_error, lock, visible_names,
+    KeepIf, Meta, Object, Store, StoreError, check_object_hash, io_error, lock, visible_names,
 };
 
 /// What starts every pack: its format.
-pub const HEADER: &[u8; 8] = b"fpack 1\n";
+pub const PACK_HEADER: &[u8; 8] = b"fpack 1\n";
 
 /// A pack this many bytes long takes no more.
 pub const PACK_LIMIT: u64 = 1 << 26;
@@ -143,14 +143,14 @@ fn scan(
     read_at(&pack.file, start, &mut bytes).map_err(io_error(path))?;
     let mut at = 0;
     if start == 0 {
-        if bytes.len() < HEADER.len() {
+        if bytes.len() < PACK_HEADER.len() {
             pack.torn = true;
             return Ok(());
         }
-        if !bytes.starts_with(HEADER) {
+        if !bytes.starts_with(PACK_HEADER) {
             return Err(io_error(path)(io::Error::other("not a pack")));
         }
-        at = HEADER.len();
+        at = PACK_HEADER.len();
     }
     while let Some(head) = bytes.get(at..at + RECORD_HEAD) {
         let size = u32::from_le_bytes(head[..4].try_into().expect("4 bytes")) as usize;
@@ -306,11 +306,11 @@ impl PackStore {
             .create_new(true)
             .open(&path)
             .map_err(io_error(&path))?;
-        file.write_all(HEADER).map_err(io_error(&path))?;
+        file.write_all(PACK_HEADER).map_err(io_error(&path))?;
         let reading = file.try_clone().map_err(io_error(&path))?;
         let pack = Pack {
             file: Arc::new(reading),
-            scanned_to: HEADER.len() as u64,
+            scanned_to: PACK_HEADER.len() as u64,
             torn: false,
         };
         held.packs.insert(number, pack);
@@ -322,7 +322,7 @@ impl PackStore {
         let mut bytes = vec![0; place.len];
         read_at(file, place.offset, &mut bytes).map_err(io_error(&self.path_of(place.pack)))?;
         let object = Object::of_bytes(&bytes).ok_or(StoreError::Corrupt(*hash))?;
-        checked(hash, object)
+        check_object_hash(hash, object)
     }
 
     /// How many packs there are now.
@@ -332,7 +332,7 @@ impl PackStore {
 }
 
 impl Store for PackStore {
-    fn put(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
+    fn put_object(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
         let mut held = lock(&self.held);
         if held.index.contains_key(&hash) {
             return Ok(());
@@ -365,7 +365,7 @@ impl Store for PackStore {
         Ok(())
     }
 
-    fn get(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
+    fn get_object(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
         let (file, place) = {
             let mut held = lock(&self.held);
             if !held.index.contains_key(hash) {
@@ -379,7 +379,7 @@ impl Store for PackStore {
         self.read_place(&file, hash, place).map(Some)
     }
 
-    fn has(&self, hash: &Hash) -> Result<bool, StoreError> {
+    fn has_object(&self, hash: &Hash) -> Result<bool, StoreError> {
         let mut held = lock(&self.held);
         if !held.index.contains_key(hash) {
             self.refresh(&mut held)?;
@@ -396,7 +396,7 @@ impl Store for PackStore {
     /// Writes what `keep` keeps to a new pack, then removes the others. With
     /// nothing to drop and one whole pack, writes nothing. `keep` mustn't
     /// use this store.
-    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+    fn retain_objects(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
         let mut held = lock(&self.held);
         let _lock = self.take_lock(&mut held)?;
         self.refresh(&mut held)?;
@@ -405,7 +405,7 @@ impl Store for PackStore {
         let mut kept = Vec::new();
         for (hash, place) in places.iter() {
             let object = self.read_place(&held.packs[&place.pack].file, hash, *place)?;
-            if keep(&Meta::of(*hash, &object))? {
+            if keep(&Meta::of_object(*hash, &object))? {
                 kept.push((*hash, object));
             }
         }
@@ -420,7 +420,7 @@ impl Store for PackStore {
         let written = (|| {
             let file = File::create(&temporary)?;
             let mut out = BufWriter::new(&file);
-            out.write_all(HEADER)?;
+            out.write_all(PACK_HEADER)?;
             for (hash, object) in &kept {
                 out.write_all(&record_of(hash, object).map_err(io::Error::other)?)?;
             }
@@ -487,7 +487,7 @@ mod tests {
         let store = PackStore::new(&root);
         let hash = blob(&store, b"x");
         let bytes = fs::read(root.join("packs/1.pack")).unwrap();
-        let mut want = HEADER.to_vec();
+        let mut want = PACK_HEADER.to_vec();
         want.extend_from_slice(&(33u32 + 6).to_le_bytes());
         want.push(1); // fb1
         want.extend_from_slice(&hash.bytes);
@@ -501,14 +501,17 @@ mod tests {
         let root = scratch("two");
         let (a, b) = (PackStore::new(&root), PackStore::new(&root));
         let from_a = blob(&a, b"from a");
-        assert!(b.has(&from_a).unwrap(), "b reads what a appended");
+        assert!(b.has_object(&from_a).unwrap(), "b reads what a appended");
         let from_b = blob(&b, b"from b");
-        assert_eq!(a.get(&from_b).unwrap().unwrap().body.as_ref(), b"from b");
+        assert_eq!(
+            a.get_object(&from_b).unwrap().unwrap().body.as_ref(),
+            b"from b"
+        );
         blob(&a, b"from b"); // already there: not written again
         assert_eq!(a.hashes().unwrap().len(), 2);
         assert_eq!(a.pack_count().unwrap(), 1, "both append to one pack");
         let len = fs::metadata(root.join("packs/1.pack")).unwrap().len();
-        assert_eq!(len, (HEADER.len() + 2 * (37 + 5 + 6)) as u64);
+        assert_eq!(len, (PACK_HEADER.len() + 2 * (37 + 5 + 6)) as u64);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -527,8 +530,8 @@ mod tests {
         let after = blob(&store, b"after the crash");
         assert_eq!(store.pack_count().unwrap(), 2, "a new pack, after the cut");
         let again = PackStore::new(&root);
-        assert!(again.has(&whole).unwrap() && again.has(&after).unwrap());
-        assert_eq!(again.retain(&|_| Ok(true)).unwrap(), 0);
+        assert!(again.has_object(&whole).unwrap() && again.has_object(&after).unwrap());
+        assert_eq!(again.retain_objects(&|_| Ok(true)).unwrap(), 0);
         assert_eq!(again.pack_count().unwrap(), 1, "retain packs them together");
         assert_eq!(again.hashes().unwrap().len(), 2);
         fs::remove_dir_all(root).unwrap();
@@ -544,13 +547,13 @@ mod tests {
         let last = bytes.len() - 1;
         bytes[last] = b'X'; // the body
         fs::write(&pack, &bytes).unwrap();
-        assert_eq!(store.get(&hash), Err(StoreError::Corrupt(hash)));
+        assert_eq!(store.get_object(&hash), Err(StoreError::Corrupt(hash)));
         assert_eq!(
-            store.retain(&|_| Ok(true)),
+            store.retain_objects(&|_| Ok(true)),
             Err(StoreError::Corrupt(hash)),
             "retain won't carry damage forward"
         );
-        bytes[HEADER.len() + 4] = 9; // no such recipe
+        bytes[PACK_HEADER.len() + 4] = 9; // no such recipe
         fs::write(&pack, &bytes).unwrap();
         assert!(matches!(
             PackStore::new(&root).hashes(),
@@ -598,23 +601,30 @@ mod tests {
         }
         let other = blob(&store, b"not a change");
         let late = |meta: &Meta| Ok(meta.clock.is_none_or(|clock| clock >= 6));
-        assert_eq!(store.retain(&late).unwrap(), 6);
+        assert_eq!(store.retain_objects(&late).unwrap(), 6);
         assert_eq!(store.pack_count().unwrap(), 1);
         assert!(root.join("packs/2.pack").exists(), "a new pack");
-        assert!(store.has(&other).unwrap());
+        assert!(store.has_object(&other).unwrap());
         assert_eq!(get_change(&store, &changes[3].hash()).unwrap(), None);
         assert_eq!(
             get_change(&store, &changes[7].hash()).unwrap().as_ref(),
             Some(&changes[7])
         );
-        assert_eq!(store.retain(&late).unwrap(), 0, "nothing more to drop");
+        assert_eq!(
+            store.retain_objects(&late).unwrap(),
+            0,
+            "nothing more to drop"
+        );
         assert!(root.join("packs/2.pack").exists(), "and nothing rewritten");
         put_change(&store, &changes[3]).unwrap();
-        assert!(store.has(&changes[3].hash()).unwrap(), "it can come back");
-        let refused = store.retain(&|_| Err(StoreError::User("no".into())));
+        assert!(
+            store.has_object(&changes[3].hash()).unwrap(),
+            "it can come back"
+        );
+        let refused = store.retain_objects(&|_| Err(StoreError::User("no".into())));
         assert_eq!(refused, Err(StoreError::User("no".into())));
         assert_eq!(store.hashes().unwrap().len(), 6, "a refusal drops nothing");
-        assert_eq!(store.retain(&|_| Ok(false)).unwrap(), 6);
+        assert_eq!(store.retain_objects(&|_| Ok(false)).unwrap(), 6);
         assert!(store.hashes().unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
@@ -625,11 +635,11 @@ mod tests {
         let (a, b) = (PackStore::new(&root), PackStore::new(&root));
         let gone = blob(&a, b"gone");
         let stays = blob(&a, b"stays");
-        assert!(b.has(&gone).unwrap());
-        b.retain(&|meta| Ok(meta.hash == stays)).unwrap();
+        assert!(b.has_object(&gone).unwrap());
+        b.retain_objects(&|meta| Ok(meta.hash == stays)).unwrap();
         let next = blob(&a, b"next"); // a's pack is gone: it finds b's
         assert_eq!(a.pack_count().unwrap(), 1);
-        assert!(b.has(&next).unwrap() && a.has(&stays).unwrap());
+        assert!(b.has_object(&next).unwrap() && a.has_object(&stays).unwrap());
         let mut held = a.hashes().unwrap();
         held.sort();
         let mut want = vec![stays, next];
@@ -648,7 +658,7 @@ mod tests {
         let three = blob(&store, b"after");
         assert_eq!(store.pack_count().unwrap(), 2);
         for hash in [one, two, three] {
-            assert!(PackStore::new(&root).get(&hash).unwrap().is_some());
+            assert!(PackStore::new(&root).get_object(&hash).unwrap().is_some());
         }
         fs::remove_dir_all(root).unwrap();
     }
@@ -675,12 +685,13 @@ mod tests {
         let fresh = PackStore::new(&root);
         assert_eq!(fresh.hashes().unwrap().len(), 8 * 100 + 200);
         for hash in fresh.hashes().unwrap() {
-            assert!(fresh.get(&hash).unwrap().is_some());
+            assert!(fresh.get_object(&hash).unwrap().is_some());
         }
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
+    #[ignore = "performance: scripts/test_performance runs it, in release"]
     fn many_objects_in_packs() {
         let root = scratch("many");
         let store = PackStore::new(&root);
@@ -695,11 +706,13 @@ mod tests {
         let opened = start.elapsed();
         let start = std::time::Instant::now();
         for hash in &hashes {
-            assert!(fresh.get(hash).unwrap().is_some());
+            assert!(fresh.get_object(hash).unwrap().is_some());
         }
         let got = start.elapsed();
         let start = std::time::Instant::now();
-        fresh.retain(&|meta| Ok(meta.hash.bytes[0] < 128)).unwrap();
+        fresh
+            .retain_objects(&|meta| Ok(meta.hash.bytes[0] < 128))
+            .unwrap();
         let retained = start.elapsed();
         eprintln!(
             "pack store, 10k objects: put {put:?}, open {opened:?}, get {got:?}, \

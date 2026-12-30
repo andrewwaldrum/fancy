@@ -6,6 +6,7 @@ import json
 import time
 import unittest
 import weakref
+import pytest
 
 from fancy_types import Value, Versioned, _core
 from fancy_types.change import Change, ordered
@@ -28,13 +29,13 @@ class CachedStateTests(unittest.TestCase):
     def test_each_write_is_applied_once(self):
         log, calls = counting_log()
         for _ in range(500):
-            log.write(1, replica="a")
+            log.write_edit(1, replica="a")
             self.assertGreater(log.value, 0)
         self.assertEqual((log.value, calls["apply"]), (500, 500))
 
     def test_reads_without_writes_apply_nothing(self):
         log, calls = counting_log()
-        log.write(1, replica="a")
+        log.write_edit(1, replica="a")
         log.value
         before = calls["apply"]
         for _ in range(10):
@@ -44,10 +45,10 @@ class CachedStateTests(unittest.TestCase):
     def test_a_late_change_replays_from_a_checkpoint(self):
         log, calls = counting_log()
         for _ in range(1000):
-            log.write(1, replica="b")
+            log.write_edit(1, replica="b")
         self.assertEqual(log.value, 1000)
         before = calls["apply"]
-        log.merge([Change(995, "a", b"7")])  # sorts before b's change at 995
+        log.merge_changes([Change(995, "a", b"7")])  # sorts before b's change at 995
         self.assertEqual(log.value, 1007)
         replayed = calls["apply"] - before
         self.assertLessEqual(replayed, 64 + 6)
@@ -61,11 +62,13 @@ class CachedStateTests(unittest.TestCase):
             [], encode=str.encode, decode=bytes.decode, apply=append_in_place
         )
         for word in ["a", "b", "c"]:
-            log.write(word, replica="r")
+            log.write_edit(word, replica="r")
         self.assertEqual(log.value, ["a", "b", "c"])
-        log.merge([Change(1, "a", b"z")])  # sorts first: a replay from the start
+        log.merge_changes(
+            [Change(1, "a", b"z")]
+        )  # sorts first: a replay from the start
         self.assertEqual(log.value, ["z", "a", "b", "c"])
-        self.assertEqual(log.keyframe(1).state, ["z", "a"])  # both at clock 1
+        self.assertEqual(log.make_keyframe(1).state, ["z", "a"])  # both at clock 1
         self.assertEqual(log.value, ["z", "a", "b", "c"])
 
     def test_reading_never_aliases_the_cache(self):
@@ -81,13 +84,13 @@ class CachedStateTests(unittest.TestCase):
             return state + edit
 
         log, _ = counting_log(apply=picky)
-        log.write(1, replica="a")
-        hash = log.write(13, replica="a")
+        log.write_edit(1, replica="a")
+        hash = log.write_edit(13, replica="a")
         with self.assertRaises(ValueError):
             log.value
         with self.assertRaises(ValueError):
             log.value
-        log.log.retire(hash, 2)
+        log.log.retire_change(hash, 2)
         self.assertEqual(log.value, 1)
 
 
@@ -96,15 +99,15 @@ class SortKeyTests(unittest.TestCase):
         order = lambda change: (-change.clock, change.replica)  # noqa: E731
         log, _ = counting_log(order=order)
         changes = [Change(c, r, b"1") for c in range(1, 20) for r in "abc"]
-        log.merge(changes)
+        log.merge_changes(changes)
         expected = ordered({c.hash(): c for c in changes}, order)
         self.assertEqual(log.changes(), expected)
 
     def test_keys_that_cant_compare_raise(self):
         log, _ = counting_log(order=lambda c: c.clock if c.replica == "a" else "x")
-        log.merge([Change(1, "a", b"1")])
+        log.merge_changes([Change(1, "a", b"1")])
         with self.assertRaises(TypeError):
-            log.merge([Change(2, "b", b"1")])
+            log.merge_changes([Change(2, "b", b"1")])
 
     def test_a_failing_key_raises_and_keeps_nothing(self):
         def key(change):
@@ -114,7 +117,7 @@ class SortKeyTests(unittest.TestCase):
 
         log, _ = counting_log(order=key)
         with self.assertRaises(KeyError):
-            log.merge([Change(1, "bad", b"1")])
+            log.merge_changes([Change(1, "bad", b"1")])
         self.assertEqual(log.hashes(), set())
 
 
@@ -127,15 +130,15 @@ class UndoTests(unittest.TestCase):
             apply=lambda s, e: s + e,
             undoes=lambda e: e[1] if isinstance(e, list) else None,
         )
-        log.write(5, replica="a")
-        log.write(["undo", "nonsense"], replica="a")
-        self.assertEqual((log.value, len(log.applied())), (5, 1))
+        log.write_edit(5, replica="a")
+        log.write_edit(["undo", "nonsense"], replica="a")
+        self.assertEqual((log.value, len(log.applied_changes())), (5, 1))
 
 
 class LifetimeTests(unittest.TestCase):
     def test_a_dropped_versioned_is_collected(self):
         log, _ = counting_log()
-        log.write(1, replica="a")
+        log.write_edit(1, replica="a")
         gone = weakref.ref(log)
         del log
         gc.collect()
@@ -181,21 +184,21 @@ class PullTests(unittest.TestCase):
 
     def test_lacking_from_skips_held_and_retired(self):
         a, b = self.counter(), self.counter()
-        shared = b.write("b", b"1")
-        a.merge([shared])
-        gone = b.write("b", b"2")
-        kept = b.write("b", b"3")
-        a.retire(gone.hash(), gone.clock)
-        self.assertEqual(a.lacking_from(b), [kept])
-        self.assertEqual(a.lacking_from(a), [])
-        self.assertEqual(self.counter().lacking_from(self.counter()), [])
+        shared = b.write_change("b", b"1")
+        a.merge_changes([shared])
+        gone = b.write_change("b", b"2")
+        kept = b.write_change("b", b"3")
+        a.retire_change(gone.hash(), gone.clock)
+        self.assertEqual(a.lacking_changes_from(b), [kept])
+        self.assertEqual(a.lacking_changes_from(a), [])
+        self.assertEqual(self.counter().lacking_changes_from(self.counter()), [])
 
     def test_lacking_from_crosses_log_kinds(self):
         values = _core.ValueLog({})
-        change = values.write("v", b'["set_in",["a"],1]')
-        self.assertEqual(self.counter().lacking_from(values), [change])
+        change = values.write_change("v", b'["set_in",["a"],1]')
+        self.assertEqual(self.counter().lacking_changes_from(values), [change])
         with self.assertRaises(TypeError):
-            values.lacking_from([change])
+            values.lacking_changes_from([change])
 
     def test_see_changes(self):
         log = self.counter()
@@ -203,34 +206,34 @@ class PullTests(unittest.TestCase):
         self.assertEqual(log.clock, 0)
         log.see_changes([Change(7, "x", b""), Change(3, "y", b"")])
         self.assertEqual(log.clock, 7)
-        self.assertGreater(log.write("a", b"").clock, 7)
+        self.assertGreater(log.write_change("a", b"").clock, 7)
 
 
 class SquashPartsTests(unittest.TestCase):
     """The pieces a squash takes from the core: the run's active changes,
     one change covering a run, and the swap of a run for its replacements."""
 
-    def test_combining_takes_the_latest_clock_and_every_cover(self):
+    def test_combine_run_takes_the_latest_clock_and_every_cover(self):
         a, b = Change(3, "a", b"1"), Change(9, "b", b"2")
-        first = Change.combining("squash", b"3", [a, b])
+        first = Change.combine_run("squash", b"3", [a, b])
         self.assertEqual((first.clock, first.replica), (9, "squash"))
         self.assertEqual(set(first.covers), {a.hash(), b.hash()})
         c = Change(4, "a", b"4")
-        second = Change.combining("squash", b"7", [c, first])
+        second = Change.combine_run("squash", b"7", [c, first])
         self.assertEqual(
             set(second.covers), {a.hash(), b.hash(), c.hash(), first.hash()}
         )
-        self.assertEqual(second, Change.combining("squash", b"7", [first, c]))
+        self.assertEqual(second, Change.combine_run("squash", b"7", [first, c]))
 
-    def test_combining_nothing_is_none(self):
-        self.assertIsNone(Change.combining("squash", b"", []))
-        self.assertIsNone(Change.combining("squash", b"", iter(())))
+    def test_combine_run_nothing_is_none(self):
+        self.assertIsNone(Change.combine_run("squash", b"", []))
+        self.assertIsNone(Change.combine_run("squash", b"", iter(())))
 
-    def test_combining_refuses_what_isnt_a_change(self):
+    def test_combine_run_refuses_what_isnt_a_change(self):
         with self.assertRaises(TypeError):
-            Change.combining("squash", b"", [Change(1, "a", b"1"), "nope"])
+            Change.combine_run("squash", b"", [Change(1, "a", b"1"), "nope"])
         with self.assertRaises(TypeError):
-            Change.combining("squash", b"", 5)
+            Change.combine_run("squash", b"", 5)
 
     def test_active_through_leaves_out_undos_and_later_changes(self):
         log = Versioned(
@@ -240,41 +243,42 @@ class SquashPartsTests(unittest.TestCase):
             apply=lambda s, e: s + e,
             undoes=lambda e: e if isinstance(e, str) else None,
         )
-        a = log.write(1, replica="r")
-        b = log.write(2, replica="r")
-        log.write(b, replica="r")
-        log.write(4, replica="r")
-        self.assertEqual([c.hash() for c in log.log.active_through(3)], [a])
-        self.assertEqual(len(log.log.active_through(None)), 2)
-        self.assertEqual(log.log.active_through(0), [])
+        a = log.write_edit(1, replica="r")
+        b = log.write_edit(2, replica="r")
+        log.write_edit(b, replica="r")
+        log.write_edit(4, replica="r")
+        self.assertEqual([c.hash() for c in log.log.applied_changes_through(3)], [a])
+        self.assertEqual(len(log.log.applied_changes_through(None)), 2)
+        self.assertEqual(log.log.applied_changes_through(0), [])
 
     def test_replace_keeps_replacements_and_retires_the_rest(self):
         log, _ = counting_log()
         for _ in range(10):
-            log.write(1, replica="r")
+            log.write_edit(1, replica="r")
         run = log.log.changes()
         kept = run[4]
-        combined = Change.combining("squash", b"9", [c for c in run if c != kept])
-        log.log.replace(run, [combined, kept])
+        combined = Change.combine_run("squash", b"9", [c for c in run if c != kept])
+        log.log.replace_run(run, [combined, kept])
         self.assertEqual(log.value, 10)
         self.assertEqual(len(log.log), 2)
-        log.merge(run)
+        log.merge_changes(run)
         self.assertEqual((log.value, len(log.log)), (10, 2))
 
     def test_replace_with_nothing_changes_nothing(self):
         log, _ = counting_log()
-        log.write(1, replica="r")
-        log.log.replace([], [])
+        log.write_edit(1, replica="r")
+        log.log.replace_run([], [])
         self.assertEqual((log.value, len(log.log)), (1, 1))
 
     def test_replace_refuses_what_isnt_a_change(self):
         log, _ = counting_log()
-        log.write(1, replica="r")
+        log.write_edit(1, replica="r")
         with self.assertRaises(TypeError):
-            log.log.replace([1], [])
+            log.log.replace_run([1], [])
         self.assertEqual(log.value, 1)
 
 
+@pytest.mark.performance
 class PerformanceTests(unittest.TestCase):
     """Not pass/fail on speed: prints the numbers, and fails only far from
     what the core should manage."""
@@ -292,11 +296,11 @@ class PerformanceTests(unittest.TestCase):
     def test_merging_late_changes_into_a_long_log(self):
         log, _ = counting_log()
         for _ in range(20_000):
-            log.write(1, replica="b")
+            log.write_edit(1, replica="b")
         log.value
         start = time.perf_counter()
         for clock in range(19_000, 20_000, 10):
-            log.merge([Change(clock, "a", b"1")])
+            log.merge_changes([Change(clock, "a", b"1")])
             log.value
         seconds = time.perf_counter() - start
         print(f"\n100 late merges into 20,000 changes: {seconds * 1e3:.0f} ms")

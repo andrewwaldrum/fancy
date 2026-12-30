@@ -44,33 +44,33 @@ class WriteTests(unittest.TestCase):
 
     def test_write_returns_the_change_hash(self):
         v = merge_dict()
-        hash = v.write({"color": "red"}, replica="a")
+        hash = v.write_edit({"color": "red"}, replica="a")
         self.assertEqual(v.hashes(), {hash})
         (change,) = v.get_changes([hash])
         self.assertEqual(change.hash(), hash)
 
     def test_writes_tick_the_clock(self):
         v = merge_dict()
-        first = v.write({"size": 2}, replica="a")
-        second = v.write({"size": 3}, replica="a")
+        first = v.write_edit({"size": 2}, replica="a")
+        second = v.write_edit({"size": 3}, replica="a")
         clocks = [c.clock for c in v.get_changes([first, second])]
         self.assertEqual(clocks, [1, 2])
 
     def test_later_writes_win(self):
         v = merge_dict()
-        v.write({"color": "red"}, replica="a")
-        v.write({"color": "blue"}, replica="a")
+        v.write_edit({"color": "red"}, replica="a")
+        v.write_edit({"color": "blue"}, replica="a")
         self.assertEqual(v.value["color"], "blue")
 
     def test_identical_edits_get_distinct_hashes(self):
         v = merge_dict()
-        v.write({"size": 2}, replica="a")
-        v.write({"size": 2}, replica="a")
+        v.write_edit({"size": 2}, replica="a")
+        v.write_edit({"size": 2}, replica="a")
         self.assertEqual(len(v.hashes()), 2)
 
     def test_hashes_returns_a_copy(self):
         v = merge_dict()
-        v.write({"size": 2}, replica="a")
+        v.write_edit({"size": 2}, replica="a")
         v.hashes().clear()
         self.assertEqual(len(v.hashes()), 1)
 
@@ -79,7 +79,7 @@ class WriteTests(unittest.TestCase):
         v = merge_dict()
         v.value["color"] = "mutated"
         self.assertEqual(v.value["color"], "gray")
-        v.write({"size": 2}, replica="a")
+        v.write_edit({"size": 2}, replica="a")
         v.value["color"] = "mutated"
         self.assertEqual(v.value, {"color": "gray", "size": 2})
 
@@ -87,8 +87,8 @@ class WriteTests(unittest.TestCase):
 class SyncTests(unittest.TestCase):
     def test_missing_hashes(self):
         a, b = merge_dict(), merge_dict()
-        mine = a.write({"size": 2}, replica="a")
-        theirs = b.write({"size": 3}, replica="b")
+        mine = a.write_edit({"size": 2}, replica="a")
+        theirs = b.write_edit({"size": 3}, replica="b")
         self.assertEqual(a.missing_hashes(b.hashes()), {theirs})
         self.assertEqual(a.missing_hashes([mine]), set())
         self.assertEqual(a.missing_hashes([]), set())
@@ -103,61 +103,61 @@ class SyncTests(unittest.TestCase):
     def test_concurrent_edits_converge(self):
         # The original demo: at equal clocks, replica "b" sorts after "a".
         alice, bob = merge_dict(), merge_dict()
-        alice.write({"color": "red"}, replica="alice")
-        bob.write({"color": "blue"}, replica="bob")
-        bob.write({"size": 2}, replica="bob")
-        alice.merge(bob.get_changes(alice.missing_hashes(bob.hashes())))
-        bob.merge(alice.get_changes(bob.missing_hashes(alice.hashes())))
+        alice.write_edit({"color": "red"}, replica="alice")
+        bob.write_edit({"color": "blue"}, replica="bob")
+        bob.write_edit({"size": 2}, replica="bob")
+        alice.merge_changes(bob.get_changes(alice.missing_hashes(bob.hashes())))
+        bob.merge_changes(alice.get_changes(bob.missing_hashes(alice.hashes())))
         self.assertEqual(alice.value, {"color": "blue", "size": 2})
         self.assertEqual(alice.value, bob.value)
         self.assertEqual(alice.hashes(), bob.hashes())
 
     def test_merge_is_idempotent(self):
         a, b = merge_dict(), merge_dict()
-        b.write({"size": 2}, replica="b")
+        b.write_edit({"size": 2}, replica="b")
         changes = b.get_changes(b.hashes())
-        a.merge(changes)
-        a.merge(changes)
+        a.merge_changes(changes)
+        a.merge_changes(changes)
         self.assertEqual(a.hashes(), b.hashes())
         self.assertEqual(a.value, b.value)
 
     def test_merge_advances_the_clock(self):
         a, b = merge_dict(), merge_dict()
         for size in range(5):
-            b.write({"size": size}, replica="b")
-        a.merge(b.get_changes(b.hashes()))
-        hash = a.write({"color": "red"}, replica="a")
+            b.write_edit({"size": size}, replica="b")
+        a.merge_changes(b.get_changes(b.hashes()))
+        hash = a.write_edit({"color": "red"}, replica="a")
         (change,) = a.get_changes([hash])
         self.assertEqual(change.clock, 6)
 
     def test_write_after_merge_wins_over_what_was_seen(self):
         a, b = merge_dict(), merge_dict()
         for _ in range(3):
-            b.write({"color": "blue"}, replica="b")
-        a.merge(b.get_changes(b.hashes()))
-        a.write({"color": "red"}, replica="a")
-        b.merge(a.get_changes(b.missing_hashes(a.hashes())))
+            b.write_edit({"color": "blue"}, replica="b")
+        a.merge_changes(b.get_changes(b.hashes()))
+        a.write_edit({"color": "red"}, replica="a")
+        b.merge_changes(a.get_changes(b.missing_hashes(a.hashes())))
         self.assertEqual(b.value["color"], "red")
 
     def test_arrival_order_does_not_matter(self):
         source = merge_dict()
         for i in range(12):
-            source.write({f"k{i % 4}": i}, replica=f"r{i % 3}")
+            source.write_edit({f"k{i % 4}": i}, replica=f"r{i % 3}")
         changes = source.get_changes(source.hashes())
         for seed in range(5):
             copy = merge_dict()
             for change in random.Random(seed).sample(changes, len(changes)):
-                copy.merge([change])
+                copy.merge_changes([change])
             self.assertEqual(copy.value, source.value, seed)
 
     def test_ties_break_by_hash(self):
         # Same clock and replica (two instances sharing a name): the order
         # still doesn't depend on who merged what first.
         a, b = merge_dict(), merge_dict()
-        a.write({"color": "red"}, replica="same")
-        b.write({"color": "blue"}, replica="same")
-        a.merge(b.get_changes(b.hashes()))
-        b.merge(a.get_changes(a.hashes()))
+        a.write_edit({"color": "red"}, replica="same")
+        b.write_edit({"color": "blue"}, replica="same")
+        a.merge_changes(b.get_changes(b.hashes()))
+        b.merge_changes(a.get_changes(a.hashes()))
         self.assertEqual(a.value, b.value)
 
 
@@ -179,19 +179,19 @@ class MemoTests(unittest.TestCase):
 
     def test_without_a_memo_every_replay_steps_again(self):
         log, ran = self.counting()
-        log.write(1, replica="a")
-        log.write(2, replica="a")
+        log.write_edit(1, replica="a")
+        log.write_edit(2, replica="a")
         self.assertEqual(log.value, 3)
-        log.trace()
+        log.trace_changes()
         self.assertEqual(len(ran), 4)
 
     def test_a_memo_steps_each_state_and_change_once(self):
         memo = Memo(key=lambda state: state)
         log, ran = self.counting(memo)
-        log.write(1, replica="a")
-        log.write(2, replica="a")
+        log.write_edit(1, replica="a")
+        log.write_edit(2, replica="a")
         self.assertEqual(log.value, 3)
-        log.trace()
+        log.trace_changes()
         self.assertEqual(ran, [1, 2])
         self.assertEqual(len(memo.results), 2)
 
@@ -199,18 +199,18 @@ class MemoTests(unittest.TestCase):
         memo = Memo(key=lambda state: state)
         log, ran = self.counting(memo)
         before = log.value
-        change = log.write(5, replica="a")
-        memo.remember(before, change, 50)  # carried out already: it made 50
+        change = log.write_edit(5, replica="a")
+        memo.remember_result(before, change, 50)  # carried out already: it made 50
         self.assertEqual(log.value, 50)
         self.assertEqual(ran, [])
 
     def test_results_carry_over_to_a_new_log(self):
         memo = Memo(key=lambda state: state)
         log, _ = self.counting(memo)
-        log.write(1, replica="a")
+        log.write_edit(1, replica="a")
         self.assertEqual(log.value, 1)
         again, ran = self.counting(Memo(memo.key, dict(memo.results)))
-        again.merge(log.changes())
+        again.merge_changes(log.changes())
         self.assertEqual((again.value, ran), (1, []))
 
     def test_an_apply_that_edits_in_place_cant_change_what_was_remembered(self):
@@ -223,13 +223,14 @@ class MemoTests(unittest.TestCase):
             [], encode=str.encode, decode=bytes.decode, apply=append, memo=memo
         )
         for edit in "xyz":
-            log.write(edit, replica="a")
+            log.write_edit(edit, replica="a")
         self.assertEqual(log.value, ["x", "y", "z"])
         self.assertEqual(
             sorted(memo.results.values()), [["x"], ["x", "y"], ["x", "y", "z"]]
         )
         self.assertEqual(
-            [after for _, _, after in log.trace()], [["x"], ["x", "y"], ["x", "y", "z"]]
+            [after for _, _, after in log.trace_changes()],
+            [["x"], ["x", "y"], ["x", "y", "z"]],
         )
 
 
@@ -238,9 +239,9 @@ class PublicLogTests(unittest.TestCase):
         log = Versioned(
             [], encode=str.encode, decode=bytes.decode, apply=lambda s, e: [*s, e]
         )
-        log.write("x", replica="a")
+        log.write_edit("x", replica="a")
         self.assertEqual(len(log.log), 1)
-        self.assertEqual(log.log.current(), ["x"])
+        self.assertEqual(log.log.current_state(), ["x"])
         self.assertIsNone(log.base)
 
     def test_base_is_read_from_the_log(self):
@@ -250,12 +251,12 @@ class PublicLogTests(unittest.TestCase):
             [], encode=str.encode, decode=bytes.decode, apply=lambda s, e: [*s, e]
         )
         for edit in "abc":
-            log.write(edit, replica="a")
-        log.rebase(log.keyframe(2))
+            log.write_edit(edit, replica="a")
+        log.rebase_onto(log.make_keyframe(2))
         self.assertEqual(log.base, Keyframe(2, ["a", "b"]))
         self.assertEqual(log.value, ["a", "b", "c"])
         with self.assertRaises(ValueError):
-            log.rebase(Keyframe(1, ["a"]))
+            log.rebase_onto(Keyframe(1, ["a"]))
 
 
 if __name__ == "__main__":

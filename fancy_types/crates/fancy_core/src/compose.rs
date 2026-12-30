@@ -1,6 +1,6 @@
-//! Stores over stores, each a `Store` itself: `Cached` (a hydration
-//! cache bounded by bytes), `Layered` (fast over slow), `Placed` (each
-//! object to the store a function chooses) and `Kept` (some objects held
+//! Stores over stores, each a `Store` itself: `CachedStore` (a hydration
+//! cache bounded by bytes), `LayeredStore` (fast over slow), `PlacedStore` (each
+//! object to the store a function chooses) and `KeptStore` (some objects held
 //! in memory).
 
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use crate::store::{KeepIf, Meta, Object, SharedStore, Store, StoreError, lock};
 /// A store read through a cache in memory, bounded by bytes: the objects
 /// read or put most recently, up to `budget` bytes. An object larger than
 /// the budget is never cached.
-pub struct Cached {
+pub struct CachedStore {
     store: SharedStore,
     budget: usize,
     held: Mutex<Recent>,
@@ -27,7 +27,7 @@ struct Recent {
 }
 
 impl Recent {
-    fn touch(&mut self, hash: &Hash) -> Option<Object> {
+    fn touch_hash(&mut self, hash: &Hash) -> Option<Object> {
         let (object, used) = self.objects.get_mut(hash)?;
         self.by_use.remove(used);
         self.uses += 1;
@@ -36,8 +36,8 @@ impl Recent {
         Some(object.clone())
     }
 
-    fn hold(&mut self, hash: Hash, object: &Object, budget: usize) {
-        if object.size() > budget || self.touch(&hash).is_some() {
+    fn hold_object(&mut self, hash: Hash, object: &Object, budget: usize) {
+        if object.size() > budget || self.touch_hash(&hash).is_some() {
             return;
         }
         self.uses += 1;
@@ -52,9 +52,9 @@ impl Recent {
     }
 }
 
-impl Cached {
-    pub fn new(store: SharedStore, budget: usize) -> Cached {
-        Cached {
+impl CachedStore {
+    pub fn new(store: SharedStore, budget: usize) -> CachedStore {
+        CachedStore {
             store,
             budget,
             held: Mutex::default(),
@@ -67,37 +67,37 @@ impl Cached {
     }
 }
 
-impl Store for Cached {
-    fn put(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
-        self.store.put(hash, object)?;
-        lock(&self.held).hold(hash, object, self.budget);
+impl Store for CachedStore {
+    fn put_object(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
+        self.store.put_object(hash, object)?;
+        lock(&self.held).hold_object(hash, object, self.budget);
         Ok(())
     }
 
-    fn get(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
-        if let Some(object) = lock(&self.held).touch(hash) {
+    fn get_object(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
+        if let Some(object) = lock(&self.held).touch_hash(hash) {
             return Ok(Some(object));
         }
-        let found = self.store.get(hash)?;
+        let found = self.store.get_object(hash)?;
         if let Some(object) = &found {
-            lock(&self.held).hold(*hash, object, self.budget);
+            lock(&self.held).hold_object(*hash, object, self.budget);
         }
         Ok(found)
     }
 
-    fn has(&self, hash: &Hash) -> Result<bool, StoreError> {
+    fn has_object(&self, hash: &Hash) -> Result<bool, StoreError> {
         if lock(&self.held).objects.contains_key(hash) {
             return Ok(true);
         }
-        self.store.has(hash)
+        self.store.has_object(hash)
     }
 
     fn hashes(&self) -> Result<Vec<Hash>, StoreError> {
         self.store.hashes()
     }
 
-    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
-        let dropped = self.store.retain(keep)?;
+    fn retain_objects(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+        let dropped = self.store.retain_objects(keep)?;
         *lock(&self.held) = Recent::default();
         Ok(dropped)
     }
@@ -117,36 +117,36 @@ fn union_of(stores: &[&SharedStore]) -> Result<Vec<Hash>, StoreError> {
 
 /// Reads through a fast store to a slow one, and writes to both. What's
 /// read from the slow one is put in the fast one.
-pub struct Layered {
+pub struct LayeredStore {
     fast: SharedStore,
     slow: SharedStore,
 }
 
-impl Layered {
-    pub fn new(fast: SharedStore, slow: SharedStore) -> Layered {
-        Layered { fast, slow }
+impl LayeredStore {
+    pub fn new(fast: SharedStore, slow: SharedStore) -> LayeredStore {
+        LayeredStore { fast, slow }
     }
 }
 
-impl Store for Layered {
-    fn put(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
-        self.slow.put(hash, object)?;
-        self.fast.put(hash, object)
+impl Store for LayeredStore {
+    fn put_object(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
+        self.slow.put_object(hash, object)?;
+        self.fast.put_object(hash, object)
     }
 
-    fn get(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
-        if let Some(object) = self.fast.get(hash)? {
+    fn get_object(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
+        if let Some(object) = self.fast.get_object(hash)? {
             return Ok(Some(object));
         }
-        let found = self.slow.get(hash)?;
+        let found = self.slow.get_object(hash)?;
         if let Some(object) = &found {
-            self.fast.put(*hash, object)?;
+            self.fast.put_object(*hash, object)?;
         }
         Ok(found)
     }
 
-    fn has(&self, hash: &Hash) -> Result<bool, StoreError> {
-        Ok(self.fast.has(hash)? || self.slow.has(hash)?)
+    fn has_object(&self, hash: &Hash) -> Result<bool, StoreError> {
+        Ok(self.fast.has_object(hash)? || self.slow.has_object(hash)?)
     }
 
     fn hashes(&self) -> Result<Vec<Hash>, StoreError> {
@@ -154,52 +154,52 @@ impl Store for Layered {
     }
 
     /// Drops from both; says how many went from the slow one.
-    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
-        self.fast.retain(keep)?;
-        self.slow.retain(keep)
+    fn retain_objects(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+        self.fast.retain_objects(keep)?;
+        self.slow.retain_objects(keep)
     }
 }
 
 /// Decides where an object goes from what it is: the index of a store.
-pub type Choose = Box<dyn Fn(&Meta) -> Result<usize, StoreError> + Send + Sync>;
+pub type ChooseStore = Box<dyn Fn(&Meta) -> Result<usize, StoreError> + Send + Sync>;
 
 /// Puts each object in the store `choose` picks for it, and reads from
 /// whichever holds it.
-pub struct Placed {
-    choose: Choose,
+pub struct PlacedStore {
+    choose: ChooseStore,
     stores: Vec<SharedStore>,
 }
 
-impl Placed {
-    pub fn new(choose: Choose, stores: Vec<SharedStore>) -> Placed {
-        Placed { choose, stores }
+impl PlacedStore {
+    pub fn new(choose: ChooseStore, stores: Vec<SharedStore>) -> PlacedStore {
+        PlacedStore { choose, stores }
     }
 }
 
-impl Store for Placed {
-    fn put(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
-        let index = (self.choose)(&Meta::of(hash, object))?;
+impl Store for PlacedStore {
+    fn put_object(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
+        let index = (self.choose)(&Meta::of_object(hash, object))?;
         let store = self.stores.get(index).ok_or_else(|| {
             StoreError::User(format!(
                 "placed: chose store {index}, of {}",
                 self.stores.len()
             ))
         })?;
-        store.put(hash, object)
+        store.put_object(hash, object)
     }
 
-    fn get(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
+    fn get_object(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
         for store in &self.stores {
-            if let Some(object) = store.get(hash)? {
+            if let Some(object) = store.get_object(hash)? {
                 return Ok(Some(object));
             }
         }
         Ok(None)
     }
 
-    fn has(&self, hash: &Hash) -> Result<bool, StoreError> {
+    fn has_object(&self, hash: &Hash) -> Result<bool, StoreError> {
         for store in &self.stores {
-            if store.has(hash)? {
+            if store.has_object(hash)? {
                 return Ok(true);
             }
         }
@@ -210,29 +210,29 @@ impl Store for Placed {
         union_of(&self.stores.iter().collect::<Vec<_>>())
     }
 
-    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+    fn retain_objects(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
         let mut dropped = 0;
         for store in &self.stores {
-            dropped += store.retain(keep)?;
+            dropped += store.retain_objects(keep)?;
         }
         Ok(dropped)
     }
 }
 
 /// Decides whether an object stays in memory.
-pub type Keep = Box<dyn Fn(&Meta) -> Result<bool, StoreError> + Send + Sync>;
+pub type KeepObject = Box<dyn Fn(&Meta) -> Result<bool, StoreError> + Send + Sync>;
 
 /// A store that also keeps in memory each object `keep` says to, from when
 /// it's put or first read. The rest are read from the store each time.
-pub struct Kept {
-    keep: Keep,
+pub struct KeptStore {
+    keep: KeepObject,
     store: SharedStore,
     resident: Mutex<ByHash<Object>>,
 }
 
-impl Kept {
-    pub fn new(keep: Keep, store: SharedStore) -> Kept {
-        Kept {
+impl KeptStore {
+    pub fn new(keep: KeepObject, store: SharedStore) -> KeptStore {
+        KeptStore {
             keep,
             store,
             resident: Mutex::default(),
@@ -240,52 +240,52 @@ impl Kept {
     }
 
     /// How many objects are in memory now.
-    pub fn resident(&self) -> usize {
+    pub fn resident_count(&self) -> usize {
         lock(&self.resident).len()
     }
 
     fn maybe_keep(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
-        if (self.keep)(&Meta::of(hash, object))? {
+        if (self.keep)(&Meta::of_object(hash, object))? {
             lock(&self.resident).insert(hash, object.clone());
         }
         Ok(())
     }
 }
 
-impl Store for Kept {
-    fn put(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
-        self.store.put(hash, object)?;
+impl Store for KeptStore {
+    fn put_object(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
+        self.store.put_object(hash, object)?;
         self.maybe_keep(hash, object)
     }
 
-    fn get(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
+    fn get_object(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
         if let Some(object) = lock(&self.resident).get(hash) {
             return Ok(Some(object.clone()));
         }
-        let found = self.store.get(hash)?;
+        let found = self.store.get_object(hash)?;
         if let Some(object) = &found {
             self.maybe_keep(*hash, object)?;
         }
         Ok(found)
     }
 
-    fn has(&self, hash: &Hash) -> Result<bool, StoreError> {
+    fn has_object(&self, hash: &Hash) -> Result<bool, StoreError> {
         if lock(&self.resident).contains_key(hash) {
             return Ok(true);
         }
-        self.store.has(hash)
+        self.store.has_object(hash)
     }
 
     fn hashes(&self) -> Result<Vec<Hash>, StoreError> {
         self.store.hashes()
     }
 
-    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
-        let dropped = self.store.retain(keep)?;
+    fn retain_objects(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+        let dropped = self.store.retain_objects(keep)?;
         let mut resident = lock(&self.resident);
         let mut gone = Vec::new();
         for (hash, object) in resident.iter() {
-            if !keep(&Meta::of(*hash, object))? {
+            if !keep(&Meta::of_object(*hash, object))? {
                 gone.push(*hash);
             }
         }
@@ -308,7 +308,7 @@ mod tests {
     #[test]
     fn the_cache_stays_in_its_budget() {
         let under = Arc::new(MemoryStore::new());
-        let cached = Cached::new(under.clone(), 100);
+        let cached = CachedStore::new(under.clone(), 100);
         let hashes: Vec<Hash> = (0..20)
             .map(|i| put_object(&cached, Recipe::Fb1, BLOB, &[i; 20]).unwrap())
             .collect();
@@ -319,20 +319,20 @@ mod tests {
             "everything is put through"
         );
         for hash in &hashes {
-            assert!(cached.get(hash).unwrap().is_some());
+            assert!(cached.get_object(hash).unwrap().is_some());
             assert!(cached.bytes_held() <= 100);
         }
         let big = put_object(&cached, Recipe::Fb1, BLOB, &[9; 500]).unwrap();
         assert!(cached.bytes_held() <= 100, "too big to cache");
-        assert!(cached.get(&big).unwrap().is_some());
-        every_store_keeps_what_its_given(&Cached::new(Arc::new(MemoryStore::new()), 0));
+        assert!(cached.get_object(&big).unwrap().is_some());
+        every_store_keeps_what_its_given(&CachedStore::new(Arc::new(MemoryStore::new()), 0));
     }
     #[test]
     fn the_cache_keeps_the_most_recent() {
-        let cached = Cached::new(Arc::new(MemoryStore::new()), 3 * 25);
+        let cached = CachedStore::new(Arc::new(MemoryStore::new()), 3 * 25);
         let [a, b, c, d] =
             [1u8, 2, 3, 4].map(|i| put_object(&cached, Recipe::Fb1, BLOB, &[i; 20]).unwrap());
-        cached.get(&a).unwrap(); // a is now newer than b
+        cached.get_object(&a).unwrap(); // a is now newer than b
         let _ = d;
         let held = lock(&cached.held);
         assert!(held.objects.contains_key(&a) && !held.objects.contains_key(&b));
@@ -343,14 +343,17 @@ mod tests {
         let fast = Arc::new(MemoryStore::new());
         let slow = Arc::new(MemoryStore::new());
         let deep = put_object(slow.as_ref(), Recipe::Fb1, BLOB, b"deep").unwrap();
-        let layered = Layered::new(fast.clone(), slow.clone());
-        assert!(!fast.has(&deep).unwrap());
-        assert!(layered.get(&deep).unwrap().is_some());
-        assert!(fast.has(&deep).unwrap(), "read through fills the fast one");
+        let layered = LayeredStore::new(fast.clone(), slow.clone());
+        assert!(!fast.has_object(&deep).unwrap());
+        assert!(layered.get_object(&deep).unwrap().is_some());
+        assert!(
+            fast.has_object(&deep).unwrap(),
+            "read through fills the fast one"
+        );
         let both = put_object(&layered, Recipe::Fb1, BLOB, b"both").unwrap();
-        assert!(fast.has(&both).unwrap() && slow.has(&both).unwrap());
+        assert!(fast.has_object(&both).unwrap() && slow.has_object(&both).unwrap());
         assert_eq!(layered.hashes().unwrap().len(), 2);
-        every_store_keeps_what_its_given(&Layered::new(
+        every_store_keeps_what_its_given(&LayeredStore::new(
             Arc::new(MemoryStore::new()),
             Arc::new(MemoryStore::new()),
         ));
@@ -359,14 +362,14 @@ mod tests {
     fn placed_puts_each_where_chosen() {
         let small = Arc::new(MemoryStore::new());
         let large = Arc::new(MemoryStore::new());
-        let choose: Choose = Box::new(|meta| Ok(usize::from(meta.size > 10)));
-        let placed = Placed::new(choose, vec![small.clone(), large.clone()]);
+        let choose: ChooseStore = Box::new(|meta| Ok(usize::from(meta.size > 10)));
+        let placed = PlacedStore::new(choose, vec![small.clone(), large.clone()]);
         let s = put_object(&placed, Recipe::Fb1, BLOB, b"tiny").unwrap();
         let l = put_object(&placed, Recipe::Fb1, BLOB, b"a body of some length").unwrap();
-        assert!(small.has(&s).unwrap() && !large.has(&s).unwrap());
-        assert!(large.has(&l).unwrap() && !small.has(&l).unwrap());
-        assert!(placed.get(&l).unwrap().is_some() && placed.has(&s).unwrap());
-        let wild = Placed::new(Box::new(|_| Ok(7)), vec![small]);
+        assert!(small.has_object(&s).unwrap() && !large.has_object(&s).unwrap());
+        assert!(large.has_object(&l).unwrap() && !small.has_object(&l).unwrap());
+        assert!(placed.get_object(&l).unwrap().is_some() && placed.has_object(&s).unwrap());
+        let wild = PlacedStore::new(Box::new(|_| Ok(7)), vec![small]);
         assert!(matches!(
             put_object(&wild, Recipe::Fb1, BLOB, b"x"),
             Err(StoreError::User(_))
@@ -376,11 +379,11 @@ mod tests {
     fn placement_sees_a_changes_clock_and_replica() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        let choose: Choose = Box::new(move |meta| {
+        let choose: ChooseStore = Box::new(move |meta| {
             lock(&log).push(meta.clone());
             Ok(0)
         });
-        let placed = Placed::new(choose, vec![Arc::new(MemoryStore::new())]);
+        let placed = PlacedStore::new(choose, vec![Arc::new(MemoryStore::new())]);
         let change = Change::new(12, "player-1", b"{}", vec![]);
         put_change(&placed, &change).unwrap();
         put_object(&placed, Recipe::Fb1, BLOB, b"x").unwrap();
@@ -396,16 +399,16 @@ mod tests {
     #[test]
     fn kept_keeps_in_memory_what_its_told_to() {
         let under = Arc::new(MemoryStore::new());
-        let kept = Kept::new(Box::new(|meta| Ok(meta.kind == "change")), under.clone());
+        let kept = KeptStore::new(Box::new(|meta| Ok(meta.kind == "change")), under.clone());
         put_object(&kept, Recipe::Fb1, BLOB, b"x").unwrap();
         let change = Change::new(1, "a", b"1", vec![]);
         put_change(&kept, &change).unwrap();
-        assert_eq!(kept.resident(), 1);
+        assert_eq!(kept.resident_count(), 1);
         let before = Change::new(0, "a", b"0", vec![]);
         put_change(under.as_ref(), &before).unwrap();
         assert!(get_change(&kept, &before.hash()).unwrap().is_some());
-        assert_eq!(kept.resident(), 2, "kept from when it's first read");
-        let failing = Kept::new(Box::new(|_| Err(StoreError::User("no".into()))), under);
+        assert_eq!(kept.resident_count(), 2, "kept from when it's first read");
+        let failing = KeptStore::new(Box::new(|_| Err(StoreError::User("no".into()))), under);
         assert!(put_object(&failing, Recipe::Fb1, BLOB, b"y").is_err());
     }
 }

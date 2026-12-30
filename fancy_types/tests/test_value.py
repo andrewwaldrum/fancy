@@ -3,6 +3,7 @@ it holds."""
 
 import random
 import unittest
+import pytest
 
 from fancy_types import Value
 from fancy_types.value import apply_edit
@@ -88,7 +89,7 @@ class RandomEditTests(unittest.TestCase):
                     continue
                 finally:
                     self.assertEqual(state, before, edit)
-                value.write(edit, replica="a")
+                value.write_edit(edit, replica="a")
                 state = after
             self.assertEqual(value.value, state)
         self.assertGreater(refused, 0, "some random edits don't fit")
@@ -334,7 +335,7 @@ class WriteTests(unittest.TestCase):
         for initial, edit, error in cases:
             v = Value(initial, replica="a")
             with self.assertRaises(error, msg=edit):
-                v.write(edit, replica="a")
+                v.write_edit(edit, replica="a")
             self.assertEqual(v.hashes(), set(), edit)
             self.assertEqual(v.clock, 0, edit)
             self.assertEqual(v.value, initial, edit)
@@ -372,6 +373,7 @@ class WriteTests(unittest.TestCase):
         (change,) = [c for c in v.changes() if b"set_in" in c.payload]
         self.assertEqual(change.payload, b'["set_in",["a",1,0],9]')
 
+    @pytest.mark.performance
     def test_writes_are_checked_quickly(self):
         import time
 

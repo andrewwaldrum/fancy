@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from fancy_types.dependent import Dependent, Drift, Spec, plan
+from fancy_types.dependent import Dependent, Drift, NodeSpec, plan_updates
 from fancy_types.domains import Domain, Domains
 from fancy_types.hashing import Hash
 
@@ -79,8 +79,8 @@ def declarations(
 
 
 def wanted(
-    idx: Index, definitions: Iterable[Definition], held: Mapping[Qualname, Spec]
-) -> dict[Qualname, Spec]:
+    idx: Index, definitions: Iterable[Definition], held: Mapping[Qualname, NodeSpec]
+) -> dict[Qualname, NodeSpec]:
     """Each definition's content and the names it should pin; pins already
     held keep their version until planning."""
     specs = {}
@@ -88,7 +88,9 @@ def wanted(
         n = needs(idx, d)
         pinned = held[d.name].depends if d.name in held else {}
         names = sorted(n.internal | n.external)
-        specs[d.name] = Spec(d.content, {x: pinned.get(x, PLACEHOLDER) for x in names})
+        specs[d.name] = NodeSpec(
+            d.content, {x: pinned.get(x, PLACEHOLDER) for x in names}
+        )
     return specs
 
 
@@ -132,7 +134,7 @@ def observe(pedigree: Pedigree, scans: Iterable[ModuleScan]) -> list[Moved]:
 
     held = {name: node.spec() for name, node in pedigree.nodes.items()}
     versions = {name: pinned_version(d) for name, d in packages.items()}
-    planned = plan(wanted(idx, definitions, held), versions)
+    planned = plan_updates(wanted(idx, definitions, held), versions)
 
     gone = {held[n].hash: n for n in sorted(set(held) - set(planned))}
     moved = []

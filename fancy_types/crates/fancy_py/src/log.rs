@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use fancy_core::change::{Change, ClockOrder};
 use fancy_core::log::{Log, LogError, Rules};
 use fancy_core::recipe::{self, Hash, Kind};
-use fancy_core::required::required as required_by_trial;
+use fancy_core::required::find_required;
 use fancy_core::rest::{RestError, StateCodec};
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
@@ -86,16 +86,16 @@ impl Rules for PyRules {
     type Key = Key;
     type Error = PyErr;
 
-    fn key(&self, change: &Change) -> PyResult<Key> {
+    fn order_key(&self, change: &Change) -> PyResult<Key> {
         match &self.key {
-            None => Ok(Key::Clock(ClockOrder::of(change))),
+            None => Ok(Key::Clock(ClockOrder::of_change(change))),
             Some(key) => Python::attach(|py| {
                 Ok(Key::Python(key.call1(py, (PyChange::of(change.clone()),))?))
             }),
         }
     }
 
-    fn undoes(&self, change: &Change) -> PyResult<Option<Hash>> {
+    fn hash_undone_by(&self, change: &Change) -> PyResult<Option<Hash>> {
         let Some(undoes) = &self.undoes else {
             return Ok(None);
         };
@@ -113,11 +113,11 @@ impl Rules for PyRules {
         })
     }
 
-    fn step(&self, state: Py<PyAny>, change: &Change) -> PyResult<Py<PyAny>> {
+    fn step_state(&self, state: Py<PyAny>, change: &Change) -> PyResult<Py<PyAny>> {
         Python::attach(|py| self.step.call1(py, (state, PyChange::of(change.clone()))))
     }
 
-    fn snapshot(&self, state: &Py<PyAny>) -> PyResult<Py<PyAny>> {
+    fn snapshot_state(&self, state: &Py<PyAny>) -> PyResult<Py<PyAny>> {
         Python::attach(|py| self.snapshot.call1(py, (state,)))
     }
 }
@@ -197,7 +197,7 @@ fn same_in_python(a: &Py<PyAny>, b: &Py<PyAny>) -> PyResult<bool> {
     Python::attach(|py| a.bind(py).eq(b.bind(py)))
 }
 
-/// `required` over Python states. With a view, a trial reaches the target
+/// `find_required` over Python states. With a view, a trial reaches the target
 /// when `view(trial) == view(target)`.
 fn required_in_python(
     rules: &PyRules,
@@ -220,7 +220,7 @@ fn required_in_python(
                 .eq(target_view.borrow().as_ref().expect("viewed").bind(py))
         })
     };
-    let kept = required_by_trial(rules, initial, held, offered, &same_in_python, &reaches);
+    let kept = find_required(rules, initial, held, offered, &same_in_python, &reaches);
     let key_error = raise_key_error();
     let kept = kept?;
     key_error?;
@@ -237,7 +237,7 @@ fn required_in_python(
 ///     key: `key(change) -> sort key`; None sorts by (clock, replica).
 ///     view: `view(state)`, the part that must match; None: all of it.
 #[pyfunction]
-#[pyo3(name = "required", signature = (initial, held, offered, step, key = None, view = None))]
+#[pyo3(name = "find_required", signature = (initial, held, offered, step, key = None, view = None))]
 pub(crate) fn required_changes(
     py: Python<'_>,
     initial: Py<PyAny>,
@@ -290,7 +290,7 @@ pub(crate) fn put_through<R: fancy_core::log::Rules>(
     let Some(store) = through else {
         return Ok(());
     };
-    for change in changes.iter().filter(|c| log.holds(&c.hash())) {
+    for change in changes.iter().filter(|c| log.has_change(&c.hash())) {
         fancy_core::store::put_change(store.as_ref(), change)
             .map_err(crate::store::py_store_error)?;
     }
@@ -317,27 +317,27 @@ macro_rules! log_methods {
         impl $class {
             // region: writing
 
-            fn write(&mut self, replica: &str, payload: &[u8]) -> PyResult<PyChange> {
-                let written = done(self.log.write(replica, payload));
+            fn write_change(&mut self, replica: &str, payload: &[u8]) -> PyResult<PyChange> {
+                let written = done(self.log.write_change(replica, payload));
                 self.changed();
                 let written = written?;
                 crate::log::put_through(&self.through, &self.log, std::slice::from_ref(&written))?;
                 Ok(PyChange::of(written))
             }
 
-            fn merge(&mut self, changes: &Bound<'_, PyAny>) -> PyResult<()> {
+            fn merge_changes(&mut self, changes: &Bound<'_, PyAny>) -> PyResult<()> {
                 let mut taken = Vec::new();
                 for change in changes.try_iter()? {
                     taken.push(change?.cast::<PyChange>()?.get().inner.clone());
                 }
-                let merged = done(self.log.merge(taken.iter().cloned()));
+                let merged = done(self.log.merge_changes(taken.iter().cloned()));
                 self.changed();
                 merged?;
                 crate::log::put_through(&self.through, &self.log, &taken)
             }
 
-            fn see(&mut self, clock: u64) {
-                self.log.see(clock);
+            fn see_clock(&mut self, clock: u64) {
+                self.log.see_clock(clock);
             }
 
             /// Moves the clock past some changes, kept or not.
@@ -346,24 +346,24 @@ macro_rules! log_methods {
                 for change in changes.try_iter()? {
                     latest = latest.max(change?.cast::<PyChange>()?.get().inner.clock());
                 }
-                self.log.see(latest);
+                self.log.see_clock(latest);
                 Ok(())
             }
 
             /// Retires each of `run` that isn't a replacement, then merges
             /// the replacements: a squash, in one call.
-            fn replace(&mut self, run: &Bound<'_, PyAny>, replacements: &Bound<'_, PyAny>) -> PyResult<()> {
+            fn replace_run(&mut self, run: &Bound<'_, PyAny>, replacements: &Bound<'_, PyAny>) -> PyResult<()> {
                 let run = changes_from(run)?;
                 let replacements = changes_from(replacements)?;
-                let replaced = done(self.log.replace(&run, replacements.clone()));
+                let replaced = done(self.log.replace_run(&run, replacements.clone()));
                 self.changed();
                 replaced?;
                 crate::log::put_through(&self.through, &self.log, &replacements)
             }
 
-            fn retire(&mut self, hash: &str, clock: u64) -> PyResult<()> {
+            fn retire_change(&mut self, hash: &str, clock: u64) -> PyResult<()> {
                 if let Ok(hash) = hash.parse() {
-                    self.log.retire(hash, clock);
+                    self.log.retire_change(hash, clock);
                 }
                 self.changed();
                 raise_key_error()
@@ -379,7 +379,7 @@ macro_rules! log_methods {
                 self.through = store.map(crate::store::store_of).transpose()?;
                 if let Some(store) = &self.through {
                     let log = &self.log;
-                    crate::store::done(py.detach(|| fancy_core::rest::put_changes(log, store.as_ref())))?;
+                    crate::store::done(py.detach(|| fancy_core::rest::put_log_changes(log, store.as_ref())))?;
                 }
                 Ok(())
             }
@@ -387,28 +387,28 @@ macro_rules! log_methods {
             // The rules (and a codec) may be Python, so these stay attached.
 
             /// Takes what a head in `store` holds that this log lacks (see
-            /// `fancy_core::rest::take`). Returns how many changes it took.
+            /// `fancy_core::rest::take_head`). Returns how many changes it took.
             #[pyo3(signature = (store, head, codec = None))]
-            fn take(&mut self, store: &Bound<'_, PyAny>, head: &str, codec: Option<Py<PyAny>>) -> PyResult<usize> {
+            fn take_head(&mut self, store: &Bound<'_, PyAny>, head: &str, codec: Option<Py<PyAny>>) -> PyResult<usize> {
                 let store = crate::store::store_of(store)?;
                 let hash = crate::hash_of_text(head)?;
                 let codec = crate::log::PyCodec(codec);
                 let log = &mut self.log;
-                let taken = crate::log::rest_done(fancy_core::rest::take(log, store.as_ref(), &codec, &hash));
+                let taken = crate::log::rest_done(fancy_core::rest::take_head(log, store.as_ref(), &codec, &hash));
                 self.changed();
                 let taken = taken?;
                 crate::log::put_through(&self.through, &self.log, &taken)?;
                 Ok(taken.len())
             }
 
-            /// Takes what the head a ref names holds (see `take`). Returns
+            /// Takes what the head a ref names holds (see `take_head`). Returns
             /// the head's hash, or None if the ref isn't there.
             #[pyo3(signature = (store, refs, name, codec = None))]
-            fn load(&mut self, store: &Bound<'_, PyAny>, refs: &Bound<'_, PyAny>, name: &str, codec: Option<Py<PyAny>>) -> PyResult<Option<String>> {
+            fn load_log(&mut self, store: &Bound<'_, PyAny>, refs: &Bound<'_, PyAny>, name: &str, codec: Option<Py<PyAny>>) -> PyResult<Option<String>> {
                 let (store, refs, name) = crate::store::home_of(store, refs, name)?;
                 let codec = crate::log::PyCodec(codec);
                 let log = &mut self.log;
-                let loaded = crate::log::rest_done(fancy_core::rest::load(log, store.as_ref(), refs.as_ref(), &name, &codec));
+                let loaded = crate::log::rest_done(fancy_core::rest::load_log(log, store.as_ref(), refs.as_ref(), &name, &codec));
                 self.changed();
                 let Some(loaded) = loaded? else {
                     return Ok(None);
@@ -418,13 +418,13 @@ macro_rules! log_methods {
             }
 
             /// Puts this log at rest under a ref (see
-            /// `fancy_core::rest::save`). Returns the head's hash.
+            /// `fancy_core::rest::save_log`). Returns the head's hash.
             #[pyo3(signature = (store, refs, name, codec = None))]
-            fn save(&mut self, store: &Bound<'_, PyAny>, refs: &Bound<'_, PyAny>, name: &str, codec: Option<Py<PyAny>>) -> PyResult<String> {
+            fn save_log(&mut self, store: &Bound<'_, PyAny>, refs: &Bound<'_, PyAny>, name: &str, codec: Option<Py<PyAny>>) -> PyResult<String> {
                 let (store, refs, name) = crate::store::home_of(store, refs, name)?;
                 let codec = crate::log::PyCodec(codec);
                 let log = &mut self.log;
-                let saved = crate::log::rest_done(fancy_core::rest::save(log, store.as_ref(), refs.as_ref(), &name, &codec));
+                let saved = crate::log::rest_done(fancy_core::rest::save_log(log, store.as_ref(), refs.as_ref(), &name, &codec));
                 self.changed();
                 let saved = saved?;
                 crate::log::put_through(&self.through, &self.log, &saved.taken)?;
@@ -432,13 +432,13 @@ macro_rules! log_methods {
             }
 
             /// Folds history through a clock into a keyframe, and saves
-            /// (see `fancy_core::rest::settle`). Returns the head's hash.
+            /// (see `fancy_core::rest::settle_log`). Returns the head's hash.
             #[pyo3(signature = (store, refs, name, through, codec = None))]
-            fn settle(&mut self, store: &Bound<'_, PyAny>, refs: &Bound<'_, PyAny>, name: &str, through: u64, codec: Option<Py<PyAny>>) -> PyResult<String> {
+            fn settle_log(&mut self, store: &Bound<'_, PyAny>, refs: &Bound<'_, PyAny>, name: &str, through: u64, codec: Option<Py<PyAny>>) -> PyResult<String> {
                 let (store, refs, name) = crate::store::home_of(store, refs, name)?;
                 let codec = crate::log::PyCodec(codec);
                 let log = &mut self.log;
-                let saved = crate::log::rest_done(fancy_core::rest::settle(log, store.as_ref(), refs.as_ref(), &name, through, &codec));
+                let saved = crate::log::rest_done(fancy_core::rest::settle_log(log, store.as_ref(), refs.as_ref(), &name, through, &codec));
                 self.changed();
                 let saved = saved?;
                 crate::log::put_through(&self.through, &self.log, &saved.taken)?;
@@ -463,8 +463,8 @@ macro_rules! log_methods {
                 self.log.len()
             }
 
-            fn holds(&self, hash: &str) -> bool {
-                hash.parse().is_ok_and(|hash| self.log.holds(&hash))
+            fn has_change(&self, hash: &str) -> bool {
+                hash.parse().is_ok_and(|hash| self.log.has_change(&hash))
             }
 
             fn changes(&self) -> Vec<PyChange> {
@@ -476,16 +476,16 @@ macro_rules! log_methods {
                 changes_of(self.log.changes_through(through))
             }
 
-            fn active_through(&self, through: Option<u64>) -> Vec<PyChange> {
-                changes_of(self.log.active_through(through))
+            fn applied_changes_through(&self, through: Option<u64>) -> Vec<PyChange> {
+                changes_of(self.log.applied_changes_through(through))
             }
 
-            fn active(&self) -> Vec<PyChange> {
-                changes_of(self.log.active())
+            fn applied_changes(&self) -> Vec<PyChange> {
+                changes_of(self.log.applied_changes())
             }
 
-            fn undone<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
-                set_of(py, self.log.undone().into_iter())
+            fn undone_hashes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+                set_of(py, self.log.undone_hashes().into_iter())
             }
 
             fn hashes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
@@ -497,7 +497,7 @@ macro_rules! log_methods {
             }
 
             /// The offered hashes this log neither holds nor retired.
-            fn missing<'py>(
+            fn missing_hashes<'py>(
                 &self,
                 py: Python<'py>,
                 offered: &Bound<'py, PyAny>,
@@ -508,7 +508,7 @@ macro_rules! log_methods {
                     let known = text
                         .extract::<&str>()?
                         .parse::<Hash>()
-                        .is_ok_and(|hash| self.log.holds(&hash) || self.log.is_retired(&hash));
+                        .is_ok_and(|hash| self.log.has_change(&hash) || self.log.is_retired(&hash));
                     if !known {
                         missing.add(text)?;
                     }
@@ -518,12 +518,12 @@ macro_rules! log_methods {
 
             /// The offered changes this log neither holds nor retired: what
             /// a pull takes, compared by hash without making strings.
-            fn lacking<'py>(&self, offered: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyChange>>> {
+            fn lacking_changes<'py>(&self, offered: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyChange>>> {
                 let mut found = Vec::new();
                 for change in offered.try_iter()? {
                     let change = change?.cast_into::<PyChange>()?;
                     let hash = change.get().inner.hash();
-                    if !self.log.holds(&hash) && !self.log.is_retired(&hash) {
+                    if !self.log.has_change(&hash) && !self.log.is_retired(&hash) {
                         found.push(change);
                     }
                 }
@@ -533,12 +533,12 @@ macro_rules! log_methods {
             /// The changes another core log holds that this one neither holds
             /// nor retired, compared natively: only those become Python
             /// objects.
-            fn lacking_from(&self, other: &Bound<'_, PyAny>) -> PyResult<Vec<PyChange>> {
+            fn lacking_changes_from(&self, other: &Bound<'_, PyAny>) -> PyResult<Vec<PyChange>> {
                 $crate::log::with_changes(other, |theirs| {
                     theirs
                         .filter(|change| {
                             let hash = change.hash();
-                            !self.log.holds(&hash) && !self.log.is_retired(&hash)
+                            !self.log.has_change(&hash) && !self.log.is_retired(&hash)
                         })
                         .cloned()
                         .map(PyChange::of)
@@ -547,7 +547,7 @@ macro_rules! log_methods {
             }
 
             /// The changes for some hashes. Raises KeyError for one not held.
-            fn get(&self, hashes: &Bound<'_, PyAny>) -> PyResult<Vec<PyChange>> {
+            fn get_changes(&self, hashes: &Bound<'_, PyAny>) -> PyResult<Vec<PyChange>> {
                 let mut found = Vec::new();
                 for text in hashes.try_iter()? {
                     let text = text?;
@@ -555,7 +555,7 @@ macro_rules! log_methods {
                         .extract::<&str>()?
                         .parse::<Hash>()
                         .ok()
-                        .and_then(|hash| self.log.get(&hash));
+                        .and_then(|hash| self.log.get_change(&hash));
                     match change {
                         Some(change) => found.push(PyChange::of(change.clone())),
                         None => return Err(PyKeyError::new_err(text.unbind())),
@@ -610,8 +610,8 @@ log_methods!(PyLog, {
         }
     }
 
-    fn rebase(&mut self, clock: u64, state: Py<PyAny>) -> PyResult<()> {
-        done(self.log.rebase(clock, &state))
+    fn rebase_onto(&mut self, clock: u64, state: Py<PyAny>) -> PyResult<()> {
+        done(self.log.rebase_onto(clock, &state))
     }
 
     /// The state before every change held. Shared: don't change it.
@@ -621,8 +621,8 @@ log_methods!(PyLog, {
     }
 
     /// The current state. Shared: don't change it (copy it to keep it).
-    fn current(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        done(self.log.value()).map(|state| state.clone_ref(py))
+    fn current_state(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        done(self.log.state()).map(|state| state.clone_ref(py))
     }
 
     /// The state made by the changes up to a clock (all if None), a copy.
@@ -635,7 +635,7 @@ log_methods!(PyLog, {
     /// state, `held` and all of `offered` replay to; `held` is every
     /// change held if None.
     #[pyo3(signature = (offered, held = None))]
-    fn required(
+    fn find_required(
         &self,
         offered: &Bound<'_, PyAny>,
         held: Option<&Bound<'_, PyAny>>,

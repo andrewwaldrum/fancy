@@ -5,21 +5,27 @@ import unittest
 
 from fancy_types import Dependent, Value
 from fancy_types.value import apply_edit
-from fancy_types.dependent import Drift, Spec, components, dependency_order, plan
+from fancy_types.dependent import (
+    Drift,
+    NodeSpec,
+    find_components,
+    dependency_order,
+    plan_updates,
+)
 from fancy_types.hashing import object_id
 
 
 def repin(nodes, external={}):
     """Makes every node what the plan says (as conflux does), and returns
     the pins each one changed."""
-    planned = plan(nodes, external)
+    planned = plan_updates(nodes, external)
     changed = {name: nodes[name].become(spec) for name, spec in planned.items()}
     return {name: drifts for name, drifts in changed.items() if drifts}
 
 
 def off_plan(nodes, external={}):
     """The nodes the plan would change."""
-    planned = plan(nodes, external)
+    planned = plan_updates(nodes, external)
     return [name for name, spec in planned.items() if spec != nodes[name].spec()]
 
 
@@ -43,10 +49,10 @@ class NestedEditTests(unittest.TestCase):
         alice, bob = Value({}, replica="alice"), Value({}, replica="bob")
         alice.set_in(["deps", "x"], 1)
         bob.set_in(["deps", "y"], 2)
-        alice.sync(bob)
+        alice.sync_changes(bob)
         self.assertEqual(alice.value, {"deps": {"x": 1, "y": 2}})
         del bob["deps"]
-        bob.sync(alice)
+        bob.sync_changes(alice)
         self.assertEqual(alice.value, {})
         with self.assertRaises(ValueError):
             alice.set_in([], 1)
@@ -81,7 +87,7 @@ class DependentTests(unittest.TestCase):
         alice, bob = Dependent(replica="alice"), Dependent(replica="bob")
         alice.depend("g", "g1")
         bob.depend("numpy", "2.0")
-        alice.sync(bob)
+        alice.sync_changes(bob)
         self.assertEqual(alice.depends, bob.depends)
         self.assertEqual(alice.hash, bob.hash)
 
@@ -118,12 +124,12 @@ class PropagateTests(unittest.TestCase):
     def test_order(self):
         nodes = self.chain()
         self.assertEqual(dependency_order(nodes), ["g", "f", "main"])
-        self.assertEqual(components(nodes), [["g"], ["f"], ["main"]])
+        self.assertEqual(find_components(nodes), [["g"], ["f"], ["main"]])
 
     def test_a_cycle_shares_a_component_hash(self):
         nodes = self.chain()
         nodes["g"].depend("main", "x")  # g -> main -> f -> g
-        self.assertEqual(components(nodes), [["f", "g", "main"]])
+        self.assertEqual(find_components(nodes), [["f", "g", "main"]])
         repin(nodes, {"lib": "1.0"})
         self.assertEqual(off_plan(nodes, {"lib": "1.0"}), [])
         shared = nodes["f"].depends["g"]
@@ -149,20 +155,20 @@ class PropagateTests(unittest.TestCase):
     def test_plan_writes_nothing(self):
         nodes = self.chain()
         count = sum(len(n.changes()) for n in nodes.values())
-        planned = plan(nodes, {"lib": "2.0"})
+        planned = plan_updates(nodes, {"lib": "2.0"})
         self.assertEqual(planned["g"].depends, {"lib": "2.0"})
         self.assertEqual(sum(len(n.changes()) for n in nodes.values()), count)
 
     def test_become(self):
         node = Dependent(replica="a")
-        node.become(Spec(None, {"x": "1", "y": "2"}))
-        changed = node.become(Spec("c", {"y": "3", "z": "4"}))
+        node.become(NodeSpec(None, {"x": "1", "y": "2"}))
+        changed = node.become(NodeSpec("c", {"y": "3", "z": "4"}))
         self.assertEqual(node.depends, {"y": "3", "z": "4"})
         self.assertEqual(
             changed,
             {"x": Drift("1", None), "y": Drift("2", "3"), "z": Drift(None, "4")},
         )
-        self.assertEqual(node.hash, Spec("c", {"y": "3", "z": "4"}).hash)
+        self.assertEqual(node.hash, NodeSpec("c", {"y": "3", "z": "4"}).hash)
 
 
 class SharedStateTests(unittest.TestCase):

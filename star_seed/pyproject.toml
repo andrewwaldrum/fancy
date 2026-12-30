@@ -14,3 +14,8 @@ star_seed = "star_seed.__main__:main"
 
 [tool.setuptools.package-data]
 star_seed = ["web/*.html", "game_config.json", "libstar_core.*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["performance: a timing with a bound; scripts/test_performance runs these"]
+addopts = "-m 'not performance'"

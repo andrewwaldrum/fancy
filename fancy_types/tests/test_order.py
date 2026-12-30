@@ -42,7 +42,7 @@ class VersionedOrderTests(unittest.TestCase):
             a["k"] = "from z"
             b["k"] = "from y"
             b["j"] = 1  # y's "k" write now has the lower clock
-            a.sync(b)
+            a.sync_changes(b)
             return a, b
 
         by_clock, by_replica = pair(clock_order), pair(replica_first)
@@ -74,7 +74,7 @@ class VersionedOrderTests(unittest.TestCase):
         a, b = (Value({}, replica=name, order=first_wins) for name in "ab")
         for i in range(5):
             b["k"] = i
-        a.sync_required(b)
+        a.sync_required_changes(b)
         self.assertEqual(a["k"], 0)
         self.assertEqual(a, b)
         self.assertEqual(len(a.hashes()), 1)
@@ -88,7 +88,7 @@ class VersionedOrderTests(unittest.TestCase):
             order=lambda change: change.payload,
         )
         for word in ("pear", "apple", "fig"):
-            log.write(word, replica="a")
+            log.write_edit(word, replica="a")
         self.assertEqual(log.value, ["apple", "fig", "pear"])
 
 

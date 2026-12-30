@@ -255,7 +255,7 @@ def read_ref(repo: Repo, ref: str) -> Id | None:
     """Returns the commit a ref ("refs/heads/main") points at, if it exists
     (a name no ref can have, such as "refs/heads/HEAD~1", doesn't)."""
     try:
-        return refs_at(repo.dir).read(ref_name(ref))
+        return refs_at(repo.dir).read_ref(ref_name(ref))
     except ValueError:
         if VALID_NAME.match(ref):
             raise  # a ref there, but damaged
@@ -266,7 +266,7 @@ def write_ref(repo: Repo, ref: str, oid: Id) -> None:
     """Points a ref at a commit, by compare-and-swap from what it pointed
     at. Readers never see a half-written ref."""
     refs, name = refs_at(repo.dir), ref_name(ref)
-    while not refs.swap(name, refs.read(name), oid):
+    while not refs.swap_ref(name, refs.read_ref(name), oid):
         pass  # moved between the read and the swap: go again
 
 
@@ -277,8 +277,8 @@ def delete_ref(repo: Repo, ref: str) -> None:
         FileNotFoundError: If it isn't there.
     """
     refs, name = refs_at(repo.dir), ref_name(ref)
-    current = refs.read(name)
-    if current is None or not refs.swap(name, current, None):
+    current = refs.read_ref(name)
+    if current is None or not refs.swap_ref(name, current, None):
         raise FileNotFoundError(ref)
     for parent in (repo.dir / ref).parents:
         if parent == repo.dir / "refs" or not parent.is_dir() or any(parent.iterdir()):
@@ -291,8 +291,8 @@ def list_refs(repo: Repo, prefix: str) -> dict[str, Id]:
     refs = refs_at(repo.dir)
     under = ref_name(prefix.rstrip("/") + "/")
     return {
-        name[len(under) :]: refs.read(name)
-        for name in refs.names()
+        name[len(under) :]: refs.read_ref(name)
+        for name in refs.list_names()
         if name.startswith(under)
     }
 

@@ -8,9 +8,10 @@ import json
 import random
 import time
 import unittest
+import pytest
 
 from fancy_types import _core
-from fancy_types.change import Change, clock_order, ordered, required
+from fancy_types.change import Change, clock_order, ordered, find_required
 from fancy_types.squash import drop_redundant
 from fancy_types.value import Value, encode_edit
 from fancy_types.versioned import Versioned
@@ -66,8 +67,8 @@ def value_step(state, change):
     """The core's step, on Python states: it refuses what Python allows
     (an int key into a dict)."""
     log = _core.ValueLog(state)
-    log.write("a", change.payload)
-    return log.value()
+    log.write_change("a", change.payload)
+    return log.copy_state()
 
 
 def random_value_run(rng, initial, length):
@@ -113,7 +114,7 @@ class RequiredTests(unittest.TestCase):
             except ValueError:
                 continue
             checked += 1
-            self.assertEqual(required(3, held, offered, sum_step), expected)
+            self.assertEqual(find_required(3, held, offered, sum_step), expected)
         self.assertGreater(checked, 200)
 
     def test_matches_the_rule_with_an_order_and_a_view(self):
@@ -128,13 +129,13 @@ class RequiredTests(unittest.TestCase):
                 )
             except ValueError:
                 continue
-            got = required(5, {}, offered, sum_step, backwards, parity)
+            got = find_required(5, {}, offered, sum_step, backwards, parity)
             self.assertEqual(got, expected)
 
     def test_a_failing_full_replay_raises(self):
         offered = by_hash([Change(1, "a", b"-9")])
         with self.assertRaises(ValueError):
-            required(0, {}, offered, sum_step)
+            find_required(0, {}, offered, sum_step)
 
     def test_a_failing_view_means_not_reached(self):
         def picky(state):
@@ -143,7 +144,7 @@ class RequiredTests(unittest.TestCase):
             return state
 
         offered = by_hash([Change(1, "a", b"=1"), Change(2, "a", b"=2")])
-        self.assertEqual(len(required(0, {}, offered, sum_step, view=picky)), 1)
+        self.assertEqual(len(find_required(0, {}, offered, sum_step, view=picky)), 1)
 
     def test_the_initial_state_is_not_changed(self):
         initial = {"n": [1]}
@@ -152,11 +153,11 @@ class RequiredTests(unittest.TestCase):
             state["n"].append(1)
             return state
 
-        required(initial, {}, by_hash([Change(1, "a", b"x")]), append)
+        find_required(initial, {}, by_hash([Change(1, "a", b"x")]), append)
         self.assertEqual(initial, {"n": [1]})
 
     def test_empty(self):
-        self.assertEqual(required(0, {}, {}, sum_step), [])
+        self.assertEqual(find_required(0, {}, {}, sum_step), [])
 
 
 # endregion
@@ -173,7 +174,7 @@ class ValueRequiredTests(unittest.TestCase):
             split = rng.randint(0, len(changes)) if round % 2 else 0
             held, offered = changes[:split], changes[split:]
             log = _core.ValueLog(initial)
-            got = log.required(offered, held=held)
+            got = log.find_required(offered, held=held)
             expected = required_by_replay(
                 initial, by_hash(held), by_hash(offered), value_step
             )
@@ -184,7 +185,7 @@ class ValueRequiredTests(unittest.TestCase):
         for i in range(300):
             v.set_in([f"k{i % 10}"], i)
         before = v.value
-        kept = v.squash()
+        kept = v.squash_changes()
         self.assertEqual(len(kept), 10)
         self.assertEqual(v.value, before)
 
@@ -198,7 +199,7 @@ class ValueRequiredTests(unittest.TestCase):
         self.assertEqual(
             [json.loads(c.payload) for c in needed][-1], ["set_in", ["y"], 3]
         )
-        alice.pull_required(bob)
+        alice.pull_required_changes(bob)
         self.assertEqual(alice.value, {"x": 2, "y": 3})
 
 
@@ -207,6 +208,7 @@ class ValueRequiredTests(unittest.TestCase):
 # region: performance
 
 
+@pytest.mark.performance
 class PerformanceTests(unittest.TestCase):
     def test_value_drop_redundant_is_near_linear(self):
         def time_squash(n):
@@ -214,7 +216,7 @@ class PerformanceTests(unittest.TestCase):
             for i in range(n):
                 v.set_in([f"k{i % 100}", "x"], i)
             started = time.perf_counter()
-            kept = v.squash()
+            kept = v.squash_changes()
             elapsed = time.perf_counter() - started
             self.assertEqual(len(kept), 100)
             return elapsed
@@ -231,9 +233,9 @@ class PerformanceTests(unittest.TestCase):
             apply=lambda state, edit: {**state, edit[0]: edit[1]},
         )
         for i in range(2_000):
-            log.write([f"k{i % 20}", i], replica="a")
+            log.write_edit([f"k{i % 20}", i], replica="a")
         started = time.perf_counter()
-        kept = log.squash()
+        kept = log.squash_changes()
         elapsed = time.perf_counter() - started
         print(
             f"\nPython-rules drop_redundant, 2k writes over 20 keys: {elapsed * 1e3:.1f} ms"

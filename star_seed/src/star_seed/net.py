@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fancy_types.hashing import Hash
-from fancy_types.horizon import agreed_clock, diverged_clocks, horizon_of, snap_to
+from fancy_types.horizon import agreed_clock, diverged_clocks, horizon_of, snap_clock
 from fancy_types.squash import Keyframe
 
 from .codec import change_line, change_of_line
@@ -175,14 +175,14 @@ def certified_clock(ledger: Ledger, remotes: list[Remote]) -> int:
 
 def certified_point(clock: int) -> int:
     """The latest multiple of RUNTIME.certify_every at or before `clock`."""
-    return snap_to(clock, RUNTIME.certify_every)
+    return snap_clock(clock, RUNTIME.certify_every)
 
 
 def keep_keyframes(ledger: Ledger, remotes: list[Remote]) -> bool:
     """Marks a keyframe below the certified clock, and rebases onto the
     one every peer agrees on, if that's newer. Returns whether it rebased
     (so the store can forget too)."""
-    point = snap_to(certified_clock(ledger, remotes), RUNTIME.keyframe_every)
+    point = snap_clock(certified_clock(ledger, remotes), RUNTIME.keyframe_every)
     if point > ledger.base_clock and point not in ledger.marks:
         ledger.mark_keyframe(point)
     agreed = agreed_clock(ledger.marks, [r.marks for r in remotes])

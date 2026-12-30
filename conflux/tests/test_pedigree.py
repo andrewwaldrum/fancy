@@ -254,7 +254,7 @@ class ObserveTests(Fixture):
         b, _ = self.observed(empty("b"))
         self.assertEqual(pedigrees(a), pedigrees(b))
         node = b.nodes["pkg.core.user"]
-        node.sync(a.nodes["pkg.core.user"])
+        node.sync_changes(a.nodes["pkg.core.user"])
         self.assertEqual(node.hash, a.nodes["pkg.core.user"].hash)
 
 

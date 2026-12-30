@@ -211,7 +211,7 @@ fn nibble_of(byte: u8) -> Option<u8> {
 }
 
 /// The hash of a body of some kind under a recipe.
-pub fn hash_of(recipe: Recipe, kind: Kind, body: &[u8]) -> Hash {
+pub fn hash_of_body(recipe: Recipe, kind: Kind, body: &[u8]) -> Hash {
     let mut hasher = blake3::Hasher::new();
     hasher.update(recipe.name().as_bytes());
     hasher.update(&[0]);
@@ -240,18 +240,18 @@ pub fn canonical_json(value: &Value) -> Vec<u8> {
 }
 
 /// Reads JSON text as a value, refusing what has no canonical form.
-pub fn value_of_json(text: &str) -> Result<Value, RecipeError> {
+pub fn serde_value_of_json(text: &str) -> Result<Value, RecipeError> {
     serde_json::from_str(text).map_err(|error| RecipeError::BadJson(error.to_string()))
 }
 
 /// The hash of a value of some kind.
 pub fn hash_value(kind: Kind, value: &Value) -> Hash {
-    hash_of(Recipe::Fj1, kind, &canonical_json(value))
+    hash_of_body(Recipe::Fj1, kind, &canonical_json(value))
 }
 
 /// The hash of bytes of some kind.
 pub fn hash_bytes(kind: Kind, bytes: &[u8]) -> Hash {
-    hash_of(Recipe::Fb1, kind, bytes)
+    hash_of_body(Recipe::Fb1, kind, bytes)
 }
 
 // endregion
@@ -261,7 +261,7 @@ pub fn hash_bytes(kind: Kind, bytes: &[u8]) -> Hash {
 /// The body a change is hashed by: the canonical JSON of
 /// `[clock, replica, covers]`, a newline, then the payload. Canonical JSON
 /// holds no raw newline, so the split is unambiguous.
-pub fn change_body(clock: u64, replica: &str, covers: &[Hash], payload: &[u8]) -> Vec<u8> {
+pub fn encode_change_body(clock: u64, replica: &str, covers: &[Hash], payload: &[u8]) -> Vec<u8> {
     let covers: Vec<Value> = covers
         .iter()
         .map(|hash| Value::String(hash.to_string()))
@@ -275,10 +275,10 @@ pub fn change_body(clock: u64, replica: &str, covers: &[Hash], payload: &[u8]) -
 
 /// The hash that names a change.
 pub fn hash_change(clock: u64, replica: &str, covers: &[Hash], payload: &[u8]) -> Hash {
-    hash_of(
+    hash_of_body(
         Recipe::Fb1,
         CHANGE,
-        &change_body(clock, replica, covers, payload),
+        &encode_change_body(clock, replica, covers, payload),
     )
 }
 
@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn keys_sort_by_bytes_whatever_the_features() {
         // preserve_order turned on by any crate in the build would break this.
-        let value = value_of_json(r#"{"b":1,"a":2,"é":3,"Z":4}"#).unwrap();
+        let value = serde_value_of_json(r#"{"b":1,"a":2,"é":3,"Z":4}"#).unwrap();
         assert_eq!(
             canonical_json(&value),
             r#"{"Z":4,"a":2,"b":1,"é":3}"#.as_bytes()
@@ -328,9 +328,9 @@ mod tests {
     #[test]
     fn recipe_and_kind_separate_equal_bodies() {
         let body = br#"{"a":1}"#;
-        let as_value = hash_of(Recipe::Fj1, VALUE, body);
-        assert_ne!(as_value, hash_of(Recipe::Fb1, VALUE, body));
-        assert_ne!(as_value, hash_of(Recipe::Fj1, BLOB, body));
+        let as_value = hash_of_body(Recipe::Fj1, VALUE, body);
+        assert_ne!(as_value, hash_of_body(Recipe::Fb1, VALUE, body));
+        assert_ne!(as_value, hash_of_body(Recipe::Fj1, BLOB, body));
         assert_eq!(as_value, hash_value(VALUE, &json!({"a": 1})));
     }
 
@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn change_header_has_no_raw_newline() {
-        let body = change_body(3, "line\nbreak", &[], b"payload");
+        let body = encode_change_body(3, "line\nbreak", &[], b"payload");
         let split = body.iter().position(|&byte| byte == b'\n').unwrap();
         assert_eq!(&body[..split], br#"[3,"line\nbreak",[]]"#);
         assert_eq!(&body[split + 1..], b"payload");
@@ -353,7 +353,7 @@ mod tests {
     fn depth_limit_is_what_serde_json_reads() {
         let at = "[".repeat(MAX_DEPTH) + &"]".repeat(MAX_DEPTH);
         let past = "[".repeat(MAX_DEPTH + 1) + &"]".repeat(MAX_DEPTH + 1);
-        assert!(value_of_json(&at).is_ok());
-        assert!(value_of_json(&past).is_err());
+        assert!(serde_value_of_json(&at).is_ok());
+        assert!(serde_value_of_json(&past).is_err());
     }
 }

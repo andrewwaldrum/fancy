@@ -15,10 +15,10 @@ pub(crate) fn horizon_of(latest: u64, heard: Vec<Option<u64>>) -> u64 {
 
 /// The latest multiple of `every` at or before `clock`.
 #[pyfunction]
-pub(crate) fn snap_to(clock: u64, every: i128) -> PyResult<u64> {
+pub(crate) fn snap_clock(clock: u64, every: i128) -> PyResult<u64> {
     u64::try_from(every)
         .ok()
-        .and_then(|every| horizon::snap_to(clock, every))
+        .and_then(|every| horizon::snap_clock(clock, every))
         .ok_or_else(|| PyValueError::new_err(format!("every must be positive, got {every}")))
 }
 

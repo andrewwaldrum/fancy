@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::recipe::{Hash, Recipe};
-use crate::store::{KeepIf, Meta, Object, Store, StoreError, checked, io_error, visible_names};
+use crate::store::{
+    KeepIf, Meta, Object, Store, StoreError, check_object_hash, io_error, visible_names,
+};
 
 /// A store in a directory, one file per object:
 /// `<root>/objects/<recipe>/<2 hex>/<62 hex>`, holding `kind ‖ 0 ‖ body`.
@@ -64,7 +66,7 @@ fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 }
 
 impl Store for DirStore {
-    fn put(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
+    fn put_object(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
         let path = self.path_of(&hash);
         if path.exists() {
             return Ok(()); // same name, same content
@@ -72,7 +74,7 @@ impl Store for DirStore {
         write_whole(&path, &object.to_bytes())
     }
 
-    fn get(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
+    fn get_object(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
         let path = self.path_of(hash);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -80,10 +82,10 @@ impl Store for DirStore {
             Err(error) => return Err(io_error(&path)(error)),
         };
         let object = Object::of_bytes(&bytes).ok_or(StoreError::Corrupt(*hash))?;
-        checked(hash, object).map(Some)
+        check_object_hash(hash, object).map(Some)
     }
 
-    fn has(&self, hash: &Hash) -> Result<bool, StoreError> {
+    fn has_object(&self, hash: &Hash) -> Result<bool, StoreError> {
         Ok(self.path_of(hash).is_file())
     }
 
@@ -100,11 +102,11 @@ impl Store for DirStore {
         Ok(found)
     }
 
-    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+    fn retain_objects(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
         let mut gone = Vec::new();
         for hash in self.hashes()? {
-            if let Some(object) = self.get(&hash)?
-                && !keep(&Meta::of(hash, &object))?
+            if let Some(object) = self.get_object(&hash)?
+                && !keep(&Meta::of_object(hash, &object))?
             {
                 gone.push(hash);
             }
@@ -160,11 +162,11 @@ mod tests {
         let store = DirStore::new(&root);
         let hash = put_object(&store, Recipe::Fb1, BLOB, b"good").unwrap();
         fs::write(store.path_of(&hash), b"blob\0evil").unwrap();
-        assert_eq!(store.get(&hash), Err(StoreError::Corrupt(hash)));
+        assert_eq!(store.get_object(&hash), Err(StoreError::Corrupt(hash)));
         fs::write(store.path_of(&hash), b"no separator").unwrap();
-        assert_eq!(store.get(&hash), Err(StoreError::Corrupt(hash)));
+        assert_eq!(store.get_object(&hash), Err(StoreError::Corrupt(hash)));
         fs::write(store.path_of(&hash), b"").unwrap();
-        assert_eq!(store.get(&hash), Err(StoreError::Corrupt(hash)));
+        assert_eq!(store.get_object(&hash), Err(StoreError::Corrupt(hash)));
         // A stray file, and a write under way, aren't hashes.
         let dir = root.join("objects/fb1/00");
         fs::create_dir_all(&dir).unwrap();
@@ -174,6 +176,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    #[ignore = "performance: scripts/test_performance runs it, in release"]
     fn many_objects_at_rest() {
         let root = scratch("many");
         let store = DirStore::new(&root);
@@ -184,7 +187,7 @@ mod tests {
         let put = start.elapsed();
         let start = std::time::Instant::now();
         for hash in &hashes {
-            assert!(store.get(hash).unwrap().is_some());
+            assert!(store.get_object(hash).unwrap().is_some());
         }
         let got = start.elapsed();
         assert_eq!(store.hashes().unwrap().len(), 2000);

@@ -24,6 +24,8 @@ pedigree = "conflux.pedigree.pytest_plugin"
 version = { attr = "conflux.__version__" }
 
 [tool.pytest.ini_options]
+markers = ["performance: a timing with a bound; scripts/test_performance runs these"]
+addopts = "-m 'not performance'"
 testpaths = ["tests"]
 pythonpath = ["src", "../fancy_types/src"]
 

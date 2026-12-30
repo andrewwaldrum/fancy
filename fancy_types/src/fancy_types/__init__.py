@@ -35,7 +35,7 @@ Example:
     >>> bob = Value(1, replica="bob")
     >>> alice += 1
     >>> bob += 1
-    >>> alice.sync(bob)
+    >>> alice.sync_changes(bob)
     >>> alice.value, bob.value
     (3, 3)
 """

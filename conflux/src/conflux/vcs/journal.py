@@ -352,7 +352,7 @@ def new_log(
         undoes=undo_target,
         memo=Memo(key=state_key, results=dict(results or {})),
     )
-    log.merge(changes)
+    log.merge_changes(changes)
     return log
 
 
@@ -403,10 +403,10 @@ def catch_up(journal: Journal, author: str, time: int) -> RepoState:
     before = journal.log.value
     patch = diff_states(load_state(repo, before), current)
     if patch:
-        change = journal.log.write(
+        change = journal.log.write_edit(
             Record("outside", time, author, patch=patch), replica=replica_of(repo)
         )
-        journal.log.memo.remember(before, change, save_state(repo, current))
+        journal.log.memo.remember_result(before, change, save_state(repo, current))
         save_journal(journal)
     return current
 
@@ -426,10 +426,10 @@ def record_command(
         remote = effect_of(record) in ("refs", "remote")
         patch = remote_refs_patch(before, after) if remote else {}
         was = journal.log.value
-        change = journal.log.write(
+        change = journal.log.write_edit(
             replace(record, ok=ok, patch=patch), replica=replica_of(repo)
         )
-        journal.log.memo.remember(was, change, save_state(repo, after))
+        journal.log.memo.remember_result(was, change, save_state(repo, after))
         save_journal(journal)
 
 
@@ -460,7 +460,7 @@ def entries(journal: Journal) -> list[Entry]:
     changes = journal.log.changes()
     numbers = {c.hash(): n for n, c in enumerate(changes, 1)}
     records = {c.hash(): decode_record(c.payload) for c in changes}
-    undone = journal.log.undone()
+    undone = journal.log.undone_hashes()
     undone_by = {
         r.target: numbers[d]
         for d, r in records.items()
@@ -479,7 +479,7 @@ def last_command(journal: Journal) -> Entry:
         UndoError: If there's none.
     """
     by_hash = {e.hash: e for e in entries(journal)}
-    for change, before, after in reversed(journal.log.trace()):
+    for change, before, after in reversed(journal.log.trace_changes()):
         entry = by_hash[change.hash()]
         if entry.record.kind == "command" and before != after:
             return entry
@@ -556,7 +556,7 @@ def undo(
     trial = new_log(
         repo, journal.base, counting, journal.log.changes(), journal.log.memo.results
     )
-    trial.write(
+    trial.write_edit(
         Record("undo", time, author, target=target.hash), replica=replica_of(repo)
     )
     try:

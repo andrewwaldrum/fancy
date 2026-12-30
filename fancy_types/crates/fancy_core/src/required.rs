@@ -6,7 +6,7 @@
 //! change can be dropped alone. This greedy rule is the reference; the two
 //! functions here compute it at different costs.
 //!
-//! `required` works for any rules. The changes before the one on trial are
+//! `find_required` works for any rules. The changes before the one on trial are
 //! decided, so their state is kept as a running state and stepped once. A
 //! trial replays only what follows, beside the state with the change kept;
 //! the moment the two agree they will agree to the end (steps are
@@ -15,7 +15,7 @@
 //! compared a logarithmic number of times. Worst case: a quadratic number
 //! of steps, as before.
 //!
-//! `required_values` is for Value rules. Each edit has a region: its path
+//! `find_required_values` is for Value rules. Each edit has a region: its path
 //! up to the first list index (a list edit may move its siblings). Edits in
 //! unrelated regions (neither path a prefix of the other) act the same with
 //! or without the change on trial, so a trial replays only the edits in
@@ -53,7 +53,7 @@ fn run_of<R: Rules>(rules: &R, held: &[Change], offered: &[Change]) -> Result<Ru
         if !seen.insert(hash) || (is_offered && held_hashes.contains(&hash)) {
             continue;
         }
-        keyed.push((rules.key(change)?, hash, change.clone(), is_offered));
+        keyed.push((rules.order_key(change)?, hash, change.clone(), is_offered));
     }
     keyed.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     let (changes, offered) = keyed
@@ -70,8 +70,8 @@ fn replay<R: Rules>(
 ) -> Result<R::State, R::Error> {
     changes
         .iter()
-        .try_fold(rules.snapshot(initial)?, |state, change| {
-            rules.step(state, change)
+        .try_fold(rules.snapshot_state(initial)?, |state, change| {
+            rules.step_state(state, change)
         })
 }
 
@@ -127,19 +127,19 @@ fn reached_without<R: Rules>(
     } = on_trial;
     let after = &run.changes[at + 1..];
     let last_check = last_check_below(after.len());
-    let mut trial = rules.snapshot(running)?;
+    let mut trial = rules.snapshot_state(running)?;
     let mut kept = if last_check > 0 {
-        Some(rules.snapshot(with_change)?)
+        Some(rules.snapshot_state(with_change)?)
     } else {
         None
     };
     for (distance, change) in (1usize..).zip(after) {
-        trial = match rules.step(trial, change) {
+        trial = match rules.step_state(trial, change) {
             Ok(state) => state,
             Err(_) => return Ok(false),
         };
         if let Some(state) = kept.take() {
-            let state = rules.step(state, change)?;
+            let state = rules.step_state(state, change)?;
             if distance.is_power_of_two() && same(&trial, &state).unwrap_or(false) {
                 return Ok(true);
             }
@@ -158,7 +158,7 @@ fn reached_without<R: Rules>(
 /// `reaches` says a trial's final state is as good as the target (a view
 /// of the two may be compared, not the whole). An error in either is a
 /// no.
-pub fn required<R: Rules>(
+pub fn find_required<R: Rules>(
     rules: &R,
     initial: &R::State,
     held: &[Change],
@@ -169,10 +169,10 @@ pub fn required<R: Rules>(
     let run = run_of(rules, held, offered)?;
     let target = replay(rules, initial, &run.changes)?;
     let mut kept = vec![true; run.changes.len()];
-    let mut running = rules.snapshot(initial)?;
+    let mut running = rules.snapshot_state(initial)?;
     for at in 0..run.changes.len() {
         let change = &run.changes[at];
-        let with_change = rules.step(rules.snapshot(&running)?, change)?;
+        let with_change = rules.step_state(rules.snapshot_state(&running)?, change)?;
         if run.offered[at]
             && reached_without(
                 rules,
@@ -281,10 +281,10 @@ fn trial_region(edit: &Edit, region: &Region, state: &Value) -> Region {
     region[..made.unwrap_or(region.len())].to_vec()
 }
 
-/// `required` for rules that apply Value edits (`value::step_value`),
+/// `find_required` for rules that apply Value edits (`value::step_value`),
 /// with the whole state as the target. The same result, at the cost of the
 /// related edits only.
-pub fn required_values<R: Rules<State = Value>>(
+pub fn find_required_values<R: Rules<State = Value>>(
     rules: &R,
     initial: &Value,
     held: &[Change],
@@ -317,7 +317,7 @@ pub fn required_values<R: Rules<State = Value>>(
     let mut running = initial.clone();
     for at in 0..run.changes.len() {
         let change = &run.changes[at];
-        let with_change = rules.step(running.clone(), change)?;
+        let with_change = rules.step_state(running.clone(), change)?;
         let dropped = run.offered[at]
             && match &edits[at] {
                 Some(edit) => {
@@ -368,11 +368,11 @@ fn reached_without_in_region<R: Rules<State = Value>>(
     let mut kept = with_change.clone();
     for (distance, &position) in (1usize..).zip(related) {
         let change = &run.changes[position];
-        trial = match rules.step(trial, change) {
+        trial = match rules.step_state(trial, change) {
             Ok(state) => state,
             Err(_) => return Ok(false),
         };
-        kept = rules.step(kept, change)?;
+        kept = rules.step_state(kept, change)?;
         if distance.is_power_of_two() && same_at(&trial, &kept, region) {
             return Ok(true);
         }
@@ -427,15 +427,15 @@ mod tests {
         type Key = ClockOrder;
         type Error = String;
 
-        fn key(&self, change: &Change) -> Result<ClockOrder, String> {
-            Ok(ClockOrder::of(change))
+        fn order_key(&self, change: &Change) -> Result<ClockOrder, String> {
+            Ok(ClockOrder::of_change(change))
         }
 
-        fn undoes(&self, _change: &Change) -> Result<Option<Hash>, String> {
+        fn hash_undone_by(&self, _change: &Change) -> Result<Option<Hash>, String> {
             Ok(None)
         }
 
-        fn step(&self, state: i64, change: &Change) -> Result<i64, String> {
+        fn step_state(&self, state: i64, change: &Change) -> Result<i64, String> {
             let text = std::str::from_utf8(change.payload()).unwrap();
             if let Some(n) = text.strip_prefix('=') {
                 return Ok(n.parse().unwrap());
@@ -448,7 +448,7 @@ mod tests {
             }
         }
 
-        fn snapshot(&self, state: &i64) -> Result<i64, String> {
+        fn snapshot_state(&self, state: &i64) -> Result<i64, String> {
             Ok(*state)
         }
     }
@@ -478,7 +478,7 @@ mod tests {
         R::State: PartialEq,
     {
         let same = |a: &R::State, b: &R::State| Ok(a == b);
-        required(rules, initial, held, offered, &same, &same)
+        find_required(rules, initial, held, offered, &same, &same)
             .ok()
             .unwrap()
     }
@@ -580,7 +580,7 @@ mod tests {
             let offered = value_run(&mut seed, &initial, 1 + round % 12);
             let split = (round * 7) % (offered.len() + 1);
             let (held, offered) = offered.split_at(if round % 2 == 0 { 0 } else { split });
-            let native = required_values(&ValueRules, &initial, held, offered).unwrap();
+            let native = find_required_values(&ValueRules, &initial, held, offered).unwrap();
             let reference = required_by_replay(&ValueRules, &initial, held, offered);
             assert_eq!(
                 native,
@@ -600,7 +600,7 @@ mod tests {
             r#"["delete_in",["a","b"]]"#,
             r#"["set_in",["a","x"],2]"#,
         ]);
-        let native = required_values(&ValueRules, &Value::empty_map(), &[], &offered).unwrap();
+        let native = find_required_values(&ValueRules, &Value::empty_map(), &[], &offered).unwrap();
         assert_eq!(
             native,
             required_by_replay(&ValueRules, &Value::empty_map(), &[], &offered)
@@ -609,6 +609,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "performance: scripts/test_performance runs it, in release"]
     fn value_regions_find_overwrites_quickly() {
         let n = 20_000;
         let offered: Vec<Change> = (0..n)
@@ -618,7 +619,7 @@ mod tests {
             })
             .collect();
         let started = std::time::Instant::now();
-        let kept = required_values(&ValueRules, &Value::empty_map(), &[], &offered).unwrap();
+        let kept = find_required_values(&ValueRules, &Value::empty_map(), &[], &offered).unwrap();
         assert_eq!(kept.len(), 100);
         assert!(
             started.elapsed().as_millis() < 1000,

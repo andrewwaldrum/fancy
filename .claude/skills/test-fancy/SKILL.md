@@ -13,6 +13,6 @@ Test what the current changes could have broken. With `all`, run everything: $AR
 3. If Rust changed, build it before any Python runs:
    - `fancy_types/crates`: in `fancy_types`, run `cargo test`, `cargo clippy --workspace`, then `scripts/build_core`.
    - `star_seed/native`: `star_seed/scripts/build_native`.
-4. Run each suite from its own folder with `pytest -q`. For `star_seed` add `tests`; it takes over a minute, so run it last.
+4. Run each suite from its own folder with `pytest -q`. For `star_seed` add `tests`; it takes over a minute, so run it last. These leave the timing tests out; if the change touches a hot path, also run `scripts/test_performance` from the root.
 5. For each failure, find out whether the change caused it. If the test and the code don't share anything with the change, check it at HEAD in a temporary `git worktree`: build the core there first, and put the worktree's `src`, `fancy_types/src`, `conflux/src` and `star_seed/src` on PYTHONPATH, since the venv's editable installs point at this checkout. Don't stash or discard work in this checkout.
 6. Report the counts per suite as pytest printed them. List failures the change caused apart from those already there. Never edit a test only to make it pass: say what it expected and what it got.

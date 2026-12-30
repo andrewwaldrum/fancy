@@ -128,7 +128,7 @@ def read_value(store: Path, ref: str) -> object | None:
     """
     home = home_of(store)
     try:
-        hash = home.refs.read(ref)
+        hash = home.refs.read_ref(ref)
         if hash is None:
             return None
         value = home.store.get_value(hash)
@@ -144,8 +144,8 @@ def point(store: Path, ref: str, value: object, kind: str) -> None:
     home = home_of(store)
     hash = home.store.put_value(value, kind)
     while True:
-        current = home.refs.read(ref)
-        if home.refs.swap(ref, current, hash):
+        current = home.refs.read_ref(ref)
+        if home.refs.swap_ref(ref, current, hash):
             return  # else it moved between the read and the swap: go again
 
 
@@ -207,7 +207,7 @@ def read_changes(store: Path) -> list[Change]:
     changes = []
     try:
         for hash in objects.hashes():
-            kind, body = objects.get(hash)
+            kind, body = objects.get_object(hash)
             if kind == "change":
                 change = Change.of_body(body)
                 if change.clock > after:
@@ -249,9 +249,9 @@ def compact_store(store: Path, ledger: Ledger) -> None:
     home.store.put_changes(ledger.arrivals)
     keyframe = {"clock": ledger.base.clock, "state": ledger.base.state}
     point(store, KEYFRAME_REF, keyframe, "keyframe")
-    named = {home.refs.read(ref) for ref in home.refs.names()}
+    named = {home.refs.read_ref(ref) for ref in home.refs.list_names()}
     base = ledger.base.clock
-    home.store.retain(
+    home.store.retain_objects(
         lambda meta: meta.hash in named or (meta.kind == "change" and meta.clock > base)
     )
 

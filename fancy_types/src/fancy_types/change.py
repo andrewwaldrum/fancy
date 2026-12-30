@@ -5,7 +5,7 @@ changes apply in.
     clock_order(change)          the default order: (clock, replica)
     ordered(changes, order)      changes in the order every replica applies
     replay(initial, changes, s)  a state, from changes already in order
-    required(initial, held, ...) the offered changes a state needs
+    find_required(initial, held, ...) the offered changes a state needs
 
 A log of changes is `Versioned` (versioned.py); undo, squash and the rest
 are the log's.
@@ -32,7 +32,7 @@ __all__ = [
     "clock_order",
     "ordered",
     "replay",
-    "required",
+    "find_required",
 ]
 
 State = TypeVar("State")
@@ -93,7 +93,7 @@ def replay(initial: State, changes: Iterable[Change], step: Step) -> State:
     return reduce(step, changes, copy.deepcopy(initial))
 
 
-def required(
+def find_required(
     initial: State,
     held: Mapping[Hash, Change],
     offered: Mapping[Hash, Change],
@@ -125,7 +125,7 @@ def required(
     Returns:
         The offered changes to take, in apply order.
     """
-    return _core.required(
+    return _core.find_required(
         initial,
         list(held.values()),
         list(offered.values()),

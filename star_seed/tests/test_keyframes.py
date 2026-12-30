@@ -320,14 +320,14 @@ def test_a_compaction_drops_what_the_keyframe_folds_in(played, tmp_path):
     point(
         tmp_path, KEYFRAME_REF, {"clock": first.clock, "state": first.state}, "keyframe"
     )
-    before = home_of(tmp_path).refs.read(KEYFRAME_REF)
+    before = home_of(tmp_path).refs.read_ref(KEYFRAME_REF)
     compact_store(tmp_path, ledger)
     store = home_of(tmp_path).store
     assert old.hash() not in store
     assert before not in store, "the keyframe before it"
-    assert home_of(tmp_path).refs.read(RECIPE_REF) in store
+    assert home_of(tmp_path).refs.read_ref(RECIPE_REF) in store
     after = {c.hash() for c in ledger.arrivals if c.clock > ledger.base_clock}
-    changes = {d for d in store.hashes() if store.get(d)[0] == "change"}
+    changes = {d for d in store.hashes() if store.get_object(d)[0] == "change"}
     assert changes == after
     assert len(store.hashes()) == len(after) + 2  # the recipe and the keyframe
     packs = list((tmp_path / "packs").glob("*.pack"))
@@ -371,6 +371,7 @@ def test_a_store_without_a_keyframe_loads_as_before(tmp_path):
 # --- performance ---
 
 
+@pytest.mark.performance
 def test_rebasing_is_quick(played):
     session, _ = played
     ledger = session.peers[YOU].ledger

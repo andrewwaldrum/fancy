@@ -18,7 +18,7 @@ use crate::change::PyChange;
 use crate::log::{
     Key, PyCodec, changes_from, changes_of, done, log_methods, raise_key_error, set_of,
 };
-use fancy_core::required::required_values;
+use fancy_core::required::find_required_values;
 use fancy_core::rest::StateCodec;
 
 // region: Python values to and from Values
@@ -210,24 +210,24 @@ impl Rules for PyValueRules {
     type Key = Key;
     type Error = PyErr;
 
-    fn key(&self, change: &Change) -> PyResult<Key> {
+    fn order_key(&self, change: &Change) -> PyResult<Key> {
         match &self.key {
-            None => Ok(Key::Clock(ClockOrder::of(change))),
+            None => Ok(Key::Clock(ClockOrder::of_change(change))),
             Some(key) => Python::attach(|py| {
                 Ok(Key::Python(key.call1(py, (PyChange::of(change.clone()),))?))
             }),
         }
     }
 
-    fn undoes(&self, _change: &Change) -> PyResult<Option<Hash>> {
+    fn hash_undone_by(&self, _change: &Change) -> PyResult<Option<Hash>> {
         Ok(None)
     }
 
-    fn step(&self, state: Value, change: &Change) -> PyResult<Value> {
+    fn step_state(&self, state: Value, change: &Change) -> PyResult<Value> {
         value::step_value(state, change).map_err(edit_error)
     }
 
-    fn snapshot(&self, state: &Value) -> PyResult<Value> {
+    fn snapshot_state(&self, state: &Value) -> PyResult<Value> {
         Ok(state.clone())
     }
 }
@@ -348,7 +348,7 @@ impl PyValueLog {
     }
 
     fn state(&mut self) -> PyResult<&Value> {
-        done(self.log.value())
+        done(self.log.state())
     }
 }
 
@@ -378,16 +378,16 @@ log_methods!(PyValueLog, {
     fn write_edit(&mut self, replica: &str, edit: &Bound<'_, PyAny>) -> PyResult<PyChange> {
         let edit = value::edit_to_write(self.state()?, crate::json_of(edit, 0)?);
         let payload = fancy_core::recipe::canonical_json(&edit);
-        let written = done(self.log.write_checked(replica, &payload));
+        let written = done(self.log.write_change_checked(replica, &payload));
         self.changed();
         let written = written?;
         crate::log::put_through(&self.through, &self.log, std::slice::from_ref(&written))?;
         Ok(PyChange::of(written))
     }
 
-    fn rebase(&mut self, clock: u64, state: &Bound<'_, PyAny>) -> PyResult<()> {
+    fn rebase_onto(&mut self, clock: u64, state: &Bound<'_, PyAny>) -> PyResult<()> {
         let state = value_of_py(state, 0)?;
-        let rebased = done(self.log.rebase(clock, &state));
+        let rebased = done(self.log.rebase_onto(clock, &state));
         self.changed();
         rebased
     }
@@ -400,7 +400,7 @@ log_methods!(PyValueLog, {
 
     /// The current state, converted once per write. Shared: don't change
     /// it (copy it to keep it).
-    fn current(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    fn current_state(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         if let Some(cached) = &self.cache {
             return Ok(cached.clone_ref(py));
         }
@@ -410,7 +410,7 @@ log_methods!(PyValueLog, {
     }
 
     /// The current state, a new copy.
-    fn value<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+    fn copy_state<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         py_of_value(py, self.state()?)
     }
 
@@ -429,7 +429,7 @@ log_methods!(PyValueLog, {
     /// state, `held` and all of `offered` replay to; `held` is every
     /// change held if None. Natively, replaying only related edits.
     #[pyo3(signature = (offered, held = None))]
-    fn required(
+    fn find_required(
         &self,
         offered: &Bound<'_, PyAny>,
         held: Option<&Bound<'_, PyAny>>,
@@ -439,7 +439,7 @@ log_methods!(PyValueLog, {
             None => self.log.changes().cloned().collect(),
         };
         let offered = changes_from(offered)?;
-        let kept = required_values(self.log.rules(), self.log.initial(), &held, &offered);
+        let kept = find_required_values(self.log.rules(), self.log.initial(), &held, &offered);
         let key_error = raise_key_error();
         let kept = kept?;
         key_error?;
@@ -449,12 +449,12 @@ log_methods!(PyValueLog, {
     // region: reading parts natively
 
     /// The current state's Python type name.
-    fn kind(&mut self) -> PyResult<&'static str> {
+    fn state_type_name(&mut self) -> PyResult<&'static str> {
         Ok(self.state()?.type_name())
     }
 
     /// `len(state)`.
-    fn length(&mut self) -> PyResult<usize> {
+    fn state_length(&mut self) -> PyResult<usize> {
         let state = self.state()?;
         match state {
             Value::Str(text) => Ok(text.chars().count()),
@@ -468,12 +468,12 @@ log_methods!(PyValueLog, {
     }
 
     /// `bool(state)`.
-    fn truthy(&mut self) -> PyResult<bool> {
+    fn is_state_truthy(&mut self) -> PyResult<bool> {
         Ok(truth_of(self.state()?))
     }
 
     /// `state[key]`, a new copy, for a str or int key.
-    fn item<'py>(
+    fn state_item<'py>(
         &mut self,
         py: Python<'py>,
         key: &Bound<'py, PyAny>,
@@ -488,7 +488,7 @@ log_methods!(PyValueLog, {
 
     /// `key in state` for a dict and a str key; None where Python must
     /// decide (its equality isn't the core's: `1 == 1.0`).
-    fn has(&mut self, key: &Bound<'_, PyAny>) -> PyResult<Option<bool>> {
+    fn has_state_key(&mut self, key: &Bound<'_, PyAny>) -> PyResult<Option<bool>> {
         let (Value::Map(entries), Ok(text)) = (self.state()?, key.cast::<PyString>()) else {
             return Ok(None);
         };
@@ -497,7 +497,7 @@ log_methods!(PyValueLog, {
 
     /// Whether two logs hold the same current state, compared natively:
     /// shared parts are skipped, and `1`, `1.0` and `True` differ.
-    fn same(&mut self, mut other: PyRefMut<'_, PyValueLog>) -> PyResult<bool> {
+    fn has_same_state(&mut self, mut other: PyRefMut<'_, PyValueLog>) -> PyResult<bool> {
         let mine = self.state()?.clone();
         Ok(&mine == other.state()?)
     }

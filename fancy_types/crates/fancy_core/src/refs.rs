@@ -48,11 +48,11 @@ impl fmt::Display for RefName {
 
 /// Names that point at hashes: the only state that changes.
 pub trait Refs: Send + Sync {
-    fn read(&self, name: &RefName) -> Result<Option<Hash>, StoreError>;
+    fn read_ref(&self, name: &RefName) -> Result<Option<Hash>, StoreError>;
 
     /// Points a name at `new` (None removes it) if it points at `expected`
     /// now (None: if it isn't there). False, and nothing changed, if not.
-    fn swap(
+    fn swap_ref(
         &self,
         name: &RefName,
         expected: Option<Hash>,
@@ -60,7 +60,7 @@ pub trait Refs: Send + Sync {
     ) -> Result<bool, StoreError>;
 
     /// Every name, sorted.
-    fn names(&self) -> Result<Vec<RefName>, StoreError>;
+    fn list_names(&self) -> Result<Vec<RefName>, StoreError>;
 }
 
 pub type SharedRefs = Arc<dyn Refs>;
@@ -78,11 +78,11 @@ impl MemoryRefs {
 }
 
 impl Refs for MemoryRefs {
-    fn read(&self, name: &RefName) -> Result<Option<Hash>, StoreError> {
+    fn read_ref(&self, name: &RefName) -> Result<Option<Hash>, StoreError> {
         Ok(lock(&self.refs).get(name).copied())
     }
 
-    fn swap(
+    fn swap_ref(
         &self,
         name: &RefName,
         expected: Option<Hash>,
@@ -99,7 +99,7 @@ impl Refs for MemoryRefs {
         Ok(true)
     }
 
-    fn names(&self) -> Result<Vec<RefName>, StoreError> {
+    fn list_names(&self) -> Result<Vec<RefName>, StoreError> {
         Ok(lock(&self.refs).keys().cloned().collect())
     }
 }
@@ -131,11 +131,11 @@ fn read_ref(path: &Path) -> Result<Option<Hash>, StoreError> {
 }
 
 impl Refs for DirRefs {
-    fn read(&self, name: &RefName) -> Result<Option<Hash>, StoreError> {
+    fn read_ref(&self, name: &RefName) -> Result<Option<Hash>, StoreError> {
         read_ref(&self.path_of(name))
     }
 
-    fn swap(
+    fn swap_ref(
         &self,
         name: &RefName,
         expected: Option<Hash>,
@@ -182,7 +182,7 @@ impl Refs for DirRefs {
         swapped
     }
 
-    fn names(&self) -> Result<Vec<RefName>, StoreError> {
+    fn list_names(&self) -> Result<Vec<RefName>, StoreError> {
         let mut names = Vec::new();
         let top = self.root.join("refs");
         let mut pending = vec![(top.clone(), String::new())];
@@ -217,23 +217,29 @@ mod tests {
     fn every_refs_swaps_by_what_it_expects(refs: &dyn Refs) {
         let head = RefName::new("heads/player-1").unwrap();
         let [a, b] = [b"a", b"b"].map(|x| hash_bytes(BLOB, x));
-        assert_eq!(refs.read(&head).unwrap(), None);
+        assert_eq!(refs.read_ref(&head).unwrap(), None);
         assert!(
-            !refs.swap(&head, Some(a), Some(b)).unwrap(),
+            !refs.swap_ref(&head, Some(a), Some(b)).unwrap(),
             "it isn't there"
         );
-        assert!(refs.swap(&head, None, Some(a)).unwrap());
-        assert!(!refs.swap(&head, None, Some(b)).unwrap(), "it is there now");
-        assert_eq!(refs.read(&head).unwrap(), Some(a));
-        assert!(refs.swap(&head, Some(a), Some(b)).unwrap());
-        assert_eq!(refs.read(&head).unwrap(), Some(b));
+        assert!(refs.swap_ref(&head, None, Some(a)).unwrap());
+        assert!(
+            !refs.swap_ref(&head, None, Some(b)).unwrap(),
+            "it is there now"
+        );
+        assert_eq!(refs.read_ref(&head).unwrap(), Some(a));
+        assert!(refs.swap_ref(&head, Some(a), Some(b)).unwrap());
+        assert_eq!(refs.read_ref(&head).unwrap(), Some(b));
         let other = RefName::new("keyframe").unwrap();
-        assert!(refs.swap(&other, None, Some(a)).unwrap());
-        assert_eq!(refs.names().unwrap(), vec![head.clone(), other.clone()]);
-        assert!(!refs.swap(&head, Some(a), None).unwrap());
-        assert!(refs.swap(&head, Some(b), None).unwrap());
-        assert_eq!(refs.read(&head).unwrap(), None);
-        assert_eq!(refs.names().unwrap(), vec![other]);
+        assert!(refs.swap_ref(&other, None, Some(a)).unwrap());
+        assert_eq!(
+            refs.list_names().unwrap(),
+            vec![head.clone(), other.clone()]
+        );
+        assert!(!refs.swap_ref(&head, Some(a), None).unwrap());
+        assert!(refs.swap_ref(&head, Some(b), None).unwrap());
+        assert_eq!(refs.read_ref(&head).unwrap(), None);
+        assert_eq!(refs.list_names().unwrap(), vec![other]);
     }
     #[test]
     fn memory_refs_swap_by_what_they_expect() {
@@ -245,7 +251,7 @@ mod tests {
         every_refs_swaps_by_what_it_expects(&DirRefs::new(&root));
         let refs = DirRefs::new(&root);
         let name = RefName::new("keyframe").unwrap();
-        assert!(refs.read(&name).unwrap().is_some(), "at rest");
+        assert!(refs.read_ref(&name).unwrap().is_some(), "at rest");
         assert_eq!(
             fs::read_to_string(root.join("refs/keyframe")).unwrap(),
             format!("{}\n", hash_bytes(BLOB, b"a"))
@@ -261,15 +267,15 @@ mod tests {
         fs::write(root.join("refs/head.lock"), b"").unwrap();
         let a = hash_bytes(BLOB, b"a");
         assert!(matches!(
-            refs.swap(&name, None, Some(a)),
+            refs.swap_ref(&name, None, Some(a)),
             Err(StoreError::Locked(_))
         ));
-        assert_eq!(refs.read(&name).unwrap(), None);
-        assert!(refs.names().unwrap().is_empty(), "a lock isn't a ref");
+        assert_eq!(refs.read_ref(&name).unwrap(), None);
+        assert!(refs.list_names().unwrap().is_empty(), "a lock isn't a ref");
         fs::remove_file(root.join("refs/head.lock")).unwrap();
-        assert!(refs.swap(&name, None, Some(a)).unwrap());
+        assert!(refs.swap_ref(&name, None, Some(a)).unwrap());
         fs::write(root.join("refs/head"), b"not a hash").unwrap();
-        assert!(matches!(refs.read(&name), Err(StoreError::Recipe(_))));
+        assert!(matches!(refs.read_ref(&name), Err(StoreError::Recipe(_))));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -306,7 +312,7 @@ mod tests {
                     let name = name.clone();
                     scope.spawn(move || {
                         matches!(
-                            refs.swap(&name, None, Some(hash_bytes(BLOB, &[i]))),
+                            refs.swap_ref(&name, None, Some(hash_bytes(BLOB, &[i]))),
                             Ok(true)
                         )
                     })

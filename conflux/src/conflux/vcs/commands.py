@@ -725,7 +725,7 @@ def read_domains(repo: Repo, source: str = "work") -> list[dom.Domain]:
     files, load = snapshot(repo, source)
     blob = files.get(dom.DOMAINS_FILE)
     try:
-        return dom.parse(load(blob).decode()) if blob else []
+        return dom.parse_domains(load(blob).decode()) if blob else []
     except dom.DomainError as error:
         raise RepoError(str(error)) from None
 
@@ -743,7 +743,7 @@ def edit_domains(
         domains = change(read_domains(repo))
     except dom.DomainError as error:
         raise RepoError(str(error)) from None
-    write_work_file(repo, dom.DOMAINS_FILE, dom.dump(domains).encode())
+    write_work_file(repo, dom.DOMAINS_FILE, dom.dump_domains(domains).encode())
     return domains
 
 
@@ -766,7 +766,7 @@ def pin_value(repo: Repo, name: str) -> Id:
         RepoError: If the domain isn't a submodule, or its repository is
             missing or has no commits.
     """
-    found = dom.by_name(read_domains(repo)).get(name)
+    found = dom.group_by_name(read_domains(repo)).get(name)
     if not found or found[0].kind != "submodule":
         raise RepoError(f"no submodule domain {name!r}")
     nested = nested_repo(repo, found[0])

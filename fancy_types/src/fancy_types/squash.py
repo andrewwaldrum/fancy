@@ -56,7 +56,7 @@ class Run:
         order: The sort key that decides apply order.
         encode: Turns an edit into payload bytes.
         required: The changes, of some offered, needed to reach the state
-            all of them reach from `before` (see `change.required`), as the
+            all of them reach from `before` (see `change.find_required`), as the
             log computes it.
         after: The state the run reaches from `before`, from the log's
             checkpoints (no replay). Don't change it.
@@ -92,7 +92,7 @@ class Keyframe(Generic[State]):
 
 
 def drop_redundant(run: Run) -> list[Change]:
-    """Keeps only the changes the run's state needs (see `required`).
+    """Keeps only the changes the run's state needs (see `change.find_required`).
 
     A trial stops once it converges, so an overwritten change costs the
     changes up to its overwrite (for a Value, only those in related paths);
@@ -105,7 +105,7 @@ def covered_by(changes: list[Change]) -> tuple[str, ...]:
     """The hashes a change replacing `changes` covers: theirs, and what
     any earlier squash among them covered (so replicas that never took that
     squash drop its originals too)."""
-    combined = Change.combining(SQUASH_REPLICA, b"", changes)
+    combined = Change.combine_run(SQUASH_REPLICA, b"", changes)
     return () if combined is None else combined.covers
 
 
@@ -125,6 +125,6 @@ def combine_with(diff: Callable[[State, State], Edit]) -> SquashMethod:
         if not run.changes:
             return []
         payload = run.encode(diff(run.before, run.after()))
-        return [Change.combining(SQUASH_REPLICA, payload, run.changes)]
+        return [Change.combine_run(SQUASH_REPLICA, payload, run.changes)]
 
     return combine

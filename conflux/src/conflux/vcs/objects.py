@@ -131,7 +131,7 @@ def store_at(objects: Path) -> Store:
 
 
 def has_object(objects: Path, oid: Id) -> bool:
-    return is_hash(oid) and store_at(objects).has(oid)
+    return is_hash(oid) and store_at(objects).has_object(oid)
 
 
 def write_raw(objects: Path, oid: Id, raw: bytes) -> Id:
@@ -166,7 +166,7 @@ def write_object(objects: Path, oid: Id, kind: str, body: bytes) -> Id:
         if oid.startswith("fj1:"):
             made = store.put_value(json.loads(body), kind)
         else:
-            made = store.put(body, kind)
+            made = store.put_object(body, kind)
     except ValueError as error:
         raise CorruptObject(f"{short_of(oid)}: {error}") from None
     if made != oid:
@@ -184,7 +184,7 @@ def read_object(objects: Path, oid: Id) -> tuple[str, bytes]:
     if not is_hash(oid):
         raise MissingObject(oid)
     try:
-        found = store_at(objects).get(oid)
+        found = store_at(objects).get_object(oid)
     except ValueError as error:
         raise CorruptObject(str(error)) from None
     if found is None:

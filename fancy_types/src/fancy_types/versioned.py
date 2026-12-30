@@ -8,8 +8,8 @@ current state cached with checkpoints, so a write that sorts last costs
 one `apply`, and a change that arrives late replays only from the
 checkpoint before it. at_rest.py saves and loads it.
 
-History can be made smaller (see squash.py): `squash` replaces the changes
-up to a clock with fewer that reach the same state, and `rebase` starts
+History can be made smaller (see squash.py): `squash_changes` replaces the changes
+up to a clock with fewer that reach the same state, and `rebase_onto` starts
 again from a keyframe, forgetting everything before it. Hashes a replica
 dropped on purpose are retired: sync never asks for them again.
 
@@ -44,7 +44,7 @@ class Memo(Generic[State]):
     key: Callable[[State], Hashable]
     results: dict[tuple[Hashable, Hash], State] = field(default_factory=dict)
 
-    def remember(self, before: State, change: Hash, after: State) -> None:
+    def remember_result(self, before: State, change: Hash, after: State) -> None:
         """Records the state a change leaves when it was already carried
         out (a command that ran), so replay won't carry it out again."""
         self.results[(self.key(before), change)] = copy.deepcopy(after)
@@ -99,7 +99,7 @@ class Versioned(Generic[State, Edit]):
         ...     decode=bytes.decode,
         ...     apply=lambda state, edit: [*state, edit],
         ... )
-        >>> _ = notes.write("hello", replica="a")
+        >>> _ = notes.write_edit("hello", replica="a")
         >>> notes.value
         ['hello']
     """
@@ -147,13 +147,13 @@ class Versioned(Generic[State, Edit]):
 
     # region: writing
 
-    def write(self, edit: Edit, *, replica: str) -> Hash:
+    def write_edit(self, edit: Edit, *, replica: str) -> Hash:
         """Records an edit as a new change, and returns its hash."""
-        return self.log.write(replica, self._encode(edit)).hash()
+        return self.log.write_change(replica, self._encode(edit)).hash()
 
-    def merge(self, changes: Iterable[Change]) -> None:
+    def merge_changes(self, changes: Iterable[Change]) -> None:
         """Adds changes from another replica. Changes already held are no-ops."""
-        self.log.merge(changes)
+        self.log.merge_changes(changes)
 
     # endregion
 
@@ -163,25 +163,25 @@ class Versioned(Generic[State, Edit]):
     def value(self) -> State:
         """The current state: the initial state with every applied change.
         A fresh copy, so changing it can't change this replica."""
-        return copy.deepcopy(self.log.current())
+        return copy.deepcopy(self.log.current_state())
 
     def changes(self) -> list[Change]:
         """Every change held, in apply order, undone or not."""
         return self.log.changes()
 
-    def applied(self) -> list[Change]:
+    def applied_changes(self) -> list[Change]:
         """The changes the value applies: all but undos and the changes
         they undo, in apply order."""
-        return self.log.active()
+        return self.log.applied_changes()
 
-    def undone(self) -> set[Hash]:
+    def undone_hashes(self) -> set[Hash]:
         """The hashes of changes an undo cancels, undos among them."""
-        return self.log.undone()
+        return self.log.undone_hashes()
 
-    def trace(self) -> list[tuple[Change, State, State]]:
+    def trace_changes(self) -> list[tuple[Change, State, State]]:
         """Each applied change with the states before and after it."""
         state, steps = copy.deepcopy(self.log.initial), []
-        for change in self.applied():
+        for change in self.applied_changes():
             # A step may change the state it's given: keep `state` as it was.
             after = self._step(copy.deepcopy(state), change)
             steps.append((change, state, after))
@@ -194,7 +194,7 @@ class Versioned(Generic[State, Edit]):
 
     def missing_hashes(self, offered: Iterable[Hash]) -> set[Hash]:
         """The offered hashes this replica doesn't hold (nor retired)."""
-        return self.log.missing(offered)
+        return self.log.missing_hashes(offered)
 
     def get_changes(self, hashes: Iterable[Hash]) -> list[Change]:
         """The changes for the given hashes.
@@ -202,7 +202,7 @@ class Versioned(Generic[State, Edit]):
         Raises:
             KeyError: If a hash is unknown.
         """
-        return self.log.get(hashes)
+        return self.log.get_changes(hashes)
 
     @property
     def clock(self) -> int:
@@ -229,20 +229,20 @@ class Versioned(Generic[State, Edit]):
 
     def required_changes(self, offered: Iterable[Change]) -> list[Change]:
         """The offered changes this replica needs to reach the state it
-        would have with all of them, in apply order (see `required`).
+        would have with all of them, in apply order (see `change.find_required`).
         Ones already held are ignored."""
-        return self.log.required(list(offered))
+        return self.log.find_required(list(offered))
 
     def minimal_changes(self) -> list[Change]:
         """An irredundant subset of this replica's changes, in apply order,
         that replays from the initial state to the current one."""
-        return self.log.required(self.log.changes(), held=[])
+        return self.log.find_required(self.log.changes(), held=[])
 
     # endregion
 
     # region: making history smaller
 
-    def squash(
+    def squash_changes(
         self, through: int | None = None, method: SquashMethod = drop_redundant
     ) -> list[Hash]:
         """Replaces the changes up to a clock with fewer that reach the same
@@ -264,24 +264,24 @@ class Versioned(Generic[State, Edit]):
         run = Run(
             self.log.initial,
             changes,
-            self.log.active_through(through),
+            self.log.applied_changes_through(through),
             self._step,
             self._order,
             self._encode,
-            lambda offered: self.log.required(offered, held=[]),
+            lambda offered: self.log.find_required(offered, held=[]),
             lambda: self.log.state_through(through),
         )
         replacements = method(run)
-        self.log.replace(changes, replacements)
+        self.log.replace_run(changes, replacements)
         return [c.hash() for c in replacements]
 
-    def keyframe(self, through: int | None = None) -> Keyframe[State]:
+    def make_keyframe(self, through: int | None = None) -> Keyframe[State]:
         """The state made by the changes up to a clock (this replica's
-        latest if None), to `rebase` onto here or on another replica."""
+        latest if None), to `rebase_onto` here or on another replica."""
         state = self.log.state_through(through)
         return Keyframe(self.clock if through is None else through, state)
 
-    def rebase(self, keyframe: Keyframe[State]) -> None:
+    def rebase_onto(self, keyframe: Keyframe[State]) -> None:
         """Starts again from a keyframe, forgetting every change at or
         before its clock. Such changes that arrive later are ignored.
 
@@ -291,7 +291,7 @@ class Versioned(Generic[State, Edit]):
         Raises:
             ValueError: If it is older than the current base.
         """
-        self.log.rebase(keyframe.clock, keyframe.state)
+        self.log.rebase_onto(keyframe.clock, keyframe.state)
 
     # endregion
 
@@ -301,33 +301,33 @@ class Versioned(Generic[State, Edit]):
         """What another replica holds that this one lacks, with the clock
         moved past it: a later write here must come after everything this
         replica has seen, kept or not."""
-        offered = self.log.lacking_from(other.log)
+        offered = self.log.lacking_changes_from(other.log)
         self.log.see_changes(offered)
         return offered
 
-    def pull(self, other: Versioned[State, Edit]) -> None:
+    def pull_changes(self, other: Versioned[State, Edit]) -> None:
         """Takes every change this replica is missing from another."""
-        self.merge(self._offered_by(other))
+        self.merge_changes(self._offered_by(other))
 
-    def pull_required(self, other: Versioned[State, Edit]) -> None:
+    def pull_required_changes(self, other: Versioned[State, Edit]) -> None:
         """Takes only the missing changes that change the final state."""
-        self.merge(self.required_changes(self._offered_by(other)))
+        self.merge_changes(self.required_changes(self._offered_by(other)))
 
-    def sync(self, other: Versioned[State, Edit]) -> None:
+    def sync_changes(self, other: Versioned[State, Edit]) -> None:
         """Leaves this replica and another holding every change either
         holds."""
-        self.pull(other)
-        other.pull(self)
+        self.pull_changes(other)
+        other.pull_changes(self)
 
-    def sync_required(self, other: Versioned[State, Edit]) -> None:
+    def sync_required_changes(self, other: Versioned[State, Edit]) -> None:
         """Leaves this replica and another in the same state, taking only
         the changes each needs: their hashes may differ. Each pull leaves
         the puller missing nothing it needs, so this stops after at most
         one round each way."""
-        self.pull_required(other)
-        lacking = other.log.lacking_from(self.log)
-        if lacking and other.log.current() != self.log.current():
-            other.sync_required(self)
+        self.pull_required_changes(other)
+        lacking = other.log.lacking_changes_from(self.log)
+        if lacking and other.log.current_state() != self.log.current_state():
+            other.sync_required_changes(self)
 
     # endregion
 

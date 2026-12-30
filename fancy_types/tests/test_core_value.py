@@ -10,6 +10,7 @@ import random
 import time
 import unittest
 import weakref
+import pytest
 
 from fancy_types import _core
 from fancy_types.value import Value, apply_edit, encode_edit
@@ -21,8 +22,8 @@ def native_after(state, edits):
     """The state a ValueLog reaches from `state` with `edits`."""
     log = _core.ValueLog(state)
     for edit in edits:
-        log.write("a", encode_edit(edit))
-    return log.value()
+        log.write_change("a", encode_edit(edit))
+    return log.copy_state()
 
 
 def random_path(rng, state):
@@ -82,12 +83,12 @@ class ConversionTests(unittest.TestCase):
             set(),
         ]:
             log = _core.ValueLog(value)
-            self.assertEqual(log.value(), value)
-            self.assertEqual(type(log.value()), type(value))
+            self.assertEqual(log.copy_state(), value)
+            self.assertEqual(type(log.copy_state()), type(value))
 
     def test_tuples_and_frozensets_come_back_as_lists_and_sets(self):
-        self.assertEqual(_core.ValueLog((1, (2,))).value(), [1, [2]])
-        self.assertEqual(_core.ValueLog(frozenset({1})).value(), {1})
+        self.assertEqual(_core.ValueLog((1, (2,))).copy_state(), [1, [2]])
+        self.assertEqual(_core.ValueLog(frozenset({1})).copy_state(), {1})
 
     def test_refuses_what_has_no_json(self):
         for value, error in [
@@ -113,9 +114,9 @@ class ConversionTests(unittest.TestCase):
 
     def test_sets_keep_one_and_true_apart(self):
         log = _core.ValueLog(set())
-        log.write("a", encode_edit(["add", 1]))
-        log.write("a", encode_edit(["add", True]))
-        self.assertEqual(log.length(), 2)
+        log.write_change("a", encode_edit(["add", 1]))
+        log.write_change("a", encode_edit(["add", True]))
+        self.assertEqual(log.state_length(), 2)
 
     def test_initial_is_copied(self):
         initial = {"a": [1]}
@@ -147,8 +148,8 @@ class NativeEditTests(unittest.TestCase):
                     with self.assertRaises(Exception, msg=edit):
                         native_after(pure, [edit])
                     continue
-                log.write("a", encode_edit(edit))
-                self.assertEqual(log.value(), expected, edit)
+                log.write_change("a", encode_edit(edit))
+                self.assertEqual(log.copy_state(), expected, edit)
                 pure = expected
 
     def test_increments(self):
@@ -173,16 +174,16 @@ class NativeEditTests(unittest.TestCase):
 
     def test_a_bad_payload_fails_the_read_not_the_write(self):
         log = _core.ValueLog([])
-        log.write("a", b"not json")
+        log.write_change("a", b"not json")
         with self.assertRaises(ValueError):
-            log.value()
+            log.copy_state()
 
     def test_order_key_is_used(self):
         backwards = lambda change: -change.clock
         log = _core.ValueLog([], key=backwards)
         for item in range(3):
-            log.write("a", encode_edit(["append", item]))
-        self.assertEqual(log.value(), [2, 1, 0])
+            log.write_change("a", encode_edit(["append", item]))
+        self.assertEqual(log.copy_state(), [2, 1, 0])
 
 
 # endregion
@@ -207,7 +208,7 @@ class NativeReadTests(unittest.TestCase):
             v = Value(state, replica="a")
             self.assertEqual(bool(v), bool(state), state)
             self.assertEqual(repr(v), repr(state))
-            self.assertEqual(v.log.kind(), type(state).__name__)
+            self.assertEqual(v.log.state_type_name(), type(state).__name__)
             try:
                 expected = len(state)
             except TypeError:
@@ -263,12 +264,12 @@ class NativeReadTests(unittest.TestCase):
 
     def test_current_is_shared_until_a_write(self):
         v = Value({"a": 1}, replica="a")
-        first = v.log.current()
-        self.assertIs(v.log.current(), first)
+        first = v.log.current_state()
+        self.assertIs(v.log.current_state(), first)
         v["b"] = 2
-        self.assertIsNot(v.log.current(), first)
+        self.assertIsNot(v.log.current_state(), first)
         self.assertEqual(first, {"a": 1})
-        self.assertEqual(v.log.current(), {"a": 1, "b": 2})
+        self.assertEqual(v.log.current_state(), {"a": 1, "b": 2})
 
     def test_value_is_a_new_copy(self):
         v = Value({"a": [1]}, replica="a")
@@ -278,11 +279,11 @@ class NativeReadTests(unittest.TestCase):
     def test_keyframes_survive_later_writes(self):
         v = Value({"a": [1]}, replica="a")
         v.set_in(["a"], [2])
-        frame = v.keyframe()
+        frame = v.make_keyframe()
         v.set_in(["a"], [3])
         self.assertEqual(frame.state, {"a": [2]})
         w = Value({}, replica="b")
-        w.rebase(frame)
+        w.rebase_onto(frame)
         self.assertEqual(w.value, {"a": [2]})
 
 
@@ -310,6 +311,7 @@ class CollectionTests(unittest.TestCase):
 # region: performance
 
 
+@pytest.mark.performance
 class PerformanceTests(unittest.TestCase):
     def test_appends_are_linear(self):
         def time_appends(n):
@@ -331,7 +333,7 @@ class PerformanceTests(unittest.TestCase):
             alice.set_in([f"k{i}"], -i)
         bob.set_in(["late"], 1)
         started = time.perf_counter()
-        alice.merge(bob.changes())
+        alice.merge_changes(bob.changes())
         len(alice)
         elapsed = time.perf_counter() - started
         print(f"\nlate merge into 50k-key value: {elapsed * 1e3:.2f} ms")

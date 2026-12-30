@@ -20,7 +20,7 @@ pub fn horizon_of(latest: u64, heard: &[Option<u64>]) -> u64 {
 
 /// The latest multiple of `every` at or before `clock`, so replicas make
 /// keyframes at the same clocks. None if `every` is 0.
-pub fn snap_to(clock: u64, every: u64) -> Option<u64> {
+pub fn snap_clock(clock: u64, every: u64) -> Option<u64> {
     (every > 0).then(|| clock - clock % every)
 }
 
@@ -63,11 +63,11 @@ mod tests {
 
     #[test]
     fn snapping() {
-        assert_eq!(snap_to(99, 40), Some(80));
-        assert_eq!(snap_to(80, 40), Some(80));
-        assert_eq!(snap_to(0, 40), Some(0));
-        assert_eq!(snap_to(u64::MAX, 1), Some(u64::MAX));
-        assert_eq!(snap_to(10, 0), None);
+        assert_eq!(snap_clock(99, 40), Some(80));
+        assert_eq!(snap_clock(80, 40), Some(80));
+        assert_eq!(snap_clock(0, 40), Some(0));
+        assert_eq!(snap_clock(u64::MAX, 1), Some(u64::MAX));
+        assert_eq!(snap_clock(10, 0), None);
     }
 
     #[test]

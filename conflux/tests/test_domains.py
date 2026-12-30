@@ -20,17 +20,17 @@ class DeclarationTests(unittest.TestCase):
             dom.Domain("project", "meta", value={"name": "x", "tags": [1, 2]}),
             dom.Domain("lib", "submodule", path="vendor/lib", value="c0ffee"),
         ]
-        text = dom.dump(domains)
+        text = dom.dump_domains(domains)
         self.assertEqual(len(text.splitlines()), 4)
         self.assertEqual(
-            sorted(dom.parse(text), key=lambda d: d.name),
+            sorted(dom.parse_domains(text), key=lambda d: d.name),
             sorted(domains, key=lambda d: d.name),
         )
-        self.assertEqual(dom.dump(dom.parse(text)), text)
+        self.assertEqual(dom.dump_domains(dom.parse_domains(text)), text)
 
     def test_blank_lines_and_any_order(self):
         text = '\n{"kind":"meta","name":"b","value":1}\n\n{"kind":"meta","name":"a"}\n'
-        self.assertEqual([d.name for d in dom.parse(text)], ["b", "a"])
+        self.assertEqual([d.name for d in dom.parse_domains(text)], ["b", "a"])
 
     def test_malformed_declarations(self):
         bad = [
@@ -48,16 +48,18 @@ class DeclarationTests(unittest.TestCase):
         ]
         for line in bad:
             with self.assertRaises(dom.DomainError, msg=line):
-                dom.parse(line)
+                dom.parse_domains(line)
 
     def test_any_word_is_a_kind(self):
-        [d] = dom.parse('{"name":"x","kind":"planet","value":"mars","path":"p"}')
+        [d] = dom.parse_domains(
+            '{"name":"x","kind":"planet","value":"mars","path":"p"}'
+        )
         self.assertEqual(
             (d.kind, d.value), ("planet", "mars")
         )  # like meta, with a path
 
     def test_paths_are_normalized(self):
-        [d] = dom.parse('{"name":"s","kind":"folder","path":"src/./pkg/"}')
+        [d] = dom.parse_domains('{"name":"s","kind":"folder","path":"src/./pkg/"}')
         self.assertEqual(d.path, "src/pkg")
 
 
@@ -84,8 +86,10 @@ class EditTests(unittest.TestCase):
 
     def test_assign_resolves_a_conflict(self):
         both = [*self.domains, dom.Domain("numpy", "external", value="2.0")]
-        self.assertTrue(dom.configure(both, {})[0].conflict)
-        self.assertFalse(dom.configure(dom.assign(both, "numpy", "3"), {})[0].conflict)
+        self.assertTrue(dom.configure(both, {})[0].is_conflict)
+        self.assertFalse(
+            dom.configure(dom.assign(both, "numpy", "3"), {})[0].is_conflict
+        )
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -149,12 +153,12 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(dom.as_dict(config), {"n": ["1", "2"]})
 
     def test_parse_value(self):
-        self.assertEqual(dom.parse_value("1.2"), "1.2")
-        self.assertEqual(dom.parse_value("3"), "3")
-        self.assertEqual(dom.parse_value('{"a": 1}'), {"a": 1})
-        self.assertEqual(dom.parse_value("[1]"), [1])
-        self.assertEqual(dom.parse_value("true"), True)
-        self.assertEqual(dom.parse_value("{oops"), "{oops")
+        self.assertEqual(dom.parse_declared_value("1.2"), "1.2")
+        self.assertEqual(dom.parse_declared_value("3"), "3")
+        self.assertEqual(dom.parse_declared_value('{"a": 1}'), {"a": 1})
+        self.assertEqual(dom.parse_declared_value("[1]"), [1])
+        self.assertEqual(dom.parse_declared_value("true"), True)
+        self.assertEqual(dom.parse_declared_value("{oops"), "{oops")
 
 
 class CliTests(Sandbox):
@@ -290,13 +294,13 @@ class DomainsValueTests(unittest.TestCase):
         a, b = Domains(replica="a"), Domains(replica="b")
         a.declare(dom.Domain("numpy", "external", value="1.26"))
         b.declare([dom.Domain("docs", "folder", path="docs/")])
-        a.sync(b)
+        a.sync_changes(b)
         self.assertEqual(b.get("docs").path, "docs")
         a.assign("numpy", "2.0")
         changes = len(a.changes())
         a.declare(dom.Domain("numpy", "external", value="2.0"))  # no edit
         self.assertEqual(len(a.changes()), changes)
-        b.sync(a)
+        b.sync_changes(a)
         self.assertEqual(as_dict(b.configuration()), {"docs": None, "numpy": "2.0"})
         b.remove(["docs", "nope"])
         self.assertEqual([d.name for d in b.declared()], ["numpy"])

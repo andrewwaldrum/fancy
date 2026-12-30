@@ -13,7 +13,7 @@ def replicas(initial, *names):
 
 def pull(dst, src):
     """Give `dst` the changes it's missing from `src`."""
-    dst.merge(src.get_changes(dst.missing_hashes(src.hashes())))
+    dst.merge_changes(src.get_changes(dst.missing_hashes(src.hashes())))
 
 
 def sync(a, b):

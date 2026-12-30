@@ -10,7 +10,7 @@ It runs on a Rust core, which is the reference, with Python as a binding
 over it (`docs/design.md`). The core does the recipes hashes are taken
 under (`docs/recipes.md`), `Change`, the log under `Versioned` (apply
 order, the cached state, checkpoints), `Value`'s persistent state and
-edits, `required` and `drop_redundant`, horizons, the dependent graph and
+edits, `find_required` and `drop_redundant`, horizons, the dependent graph and
 the domain rules. Python keeps the extension points (the functions you
 pass) and the classes over the core. The package needs the core built:
 run `scripts/build_core` first.
@@ -56,6 +56,7 @@ for the venv's Python, into `src/fancy_types/`:
 ```sh
 scripts/build_core
 cargo test                                    # the core, and the corpus
+../scripts/test_performance fancy_types      # the timing tests, left out of both suites
 cargo run --release -p fancy_core --bin fill_corpus -- corpus/recipes.jsonl
 ```
 
@@ -73,16 +74,16 @@ change a case that already says what it makes. Without the core built,
 (3, 3)
 ```
 
-`sync` leaves both replicas holding every change; `sync_required` only
+`sync_changes` leaves both replicas holding every change; `sync_required_changes` only
 the changes each needs to reach the same state, skipping what was
-overwritten. `pull` and `pull_required` are the one-way halves.
+overwritten. `pull_changes` and `pull_required_changes` are the one-way halves.
 
 Any state works, given how to encode, decode and apply its edits:
 `Versioned(initial, encode=, decode=, apply=)`, plus an `order`, an
 `undoes`, or a `Memo` when they're wanted. A step that is costly or has
 effects (a command that runs) can be remembered with
 `Versioned(..., memo=Memo(key))`: each (state, change) steps once, and
-`memo.remember(before, change, after)` records a step already carried
+`memo.remember_result(before, change, after)` records a step already carried
 out. The core log is public as `log.log`.
 
 ## Making history smaller
@@ -105,7 +106,7 @@ log.rebase(log.keyframe(through=clock))                # forget it: start from t
   *covers* it (`Change.covers`). Wherever that change arrives, the
   originals are dropped, so the squash spreads by ordinary sync.
   `value.replace_whole` is the diff for a `Value`.
-- `keyframe` is the state at a clock. `rebase` starts from one and forgets
+- `make_keyframe` gives the state at a clock. `rebase_onto` starts from one and forgets
   every change at or before it, ignoring any that arrive later.
 
 All three are safe only below a horizon, a clock no change can still
@@ -117,7 +118,7 @@ need to agree only on when, never on what. `horizon.py` covers the when:
    another held, nothing that one writes later can sort earlier. The lowest
    such clock across every replica is final (`horizon_of`).
 2. **Marked.** Each replica keyframes at the same snapped clocks below its
-   horizon (`snap_to`), and advertises *marks* (clock → state hash) with
+   horizon (`snap_clock`), and advertises *marks* (clock → state hash) with
    the sync it already does.
 3. **Agreed.** The latest clock every replica has marked with the same
    hash (`agreed_clock`) is held in full by all of them. Each one rebases
@@ -136,32 +137,32 @@ changed only by compare-and-swap. The default is git-like:
 
 ```python
 from fancy_types import repository
-from fancy_types.store import cached, layered, placed, kept
+from fancy_types.store import cached_store, layered_store, placed_store, kept_store
 
 home = repository("data")          # data/packs/<n>.pack, data/refs/<name>
 hash = home.store.put_value({"tick": 3})
-home.refs.swap("heads/you", None, hash)      # True: it wasn't there
+home.refs.swap_ref("heads/you", None, hash)      # True: it wasn't there
 
-fast = cached(home.store, 64 << 20)            # a hydration cache, by bytes
-by_size = placed(lambda meta: int(meta.size > 4096), [fast, big_store])
-home.store.retain(lambda meta: meta.kind != "change" or meta.clock > 800)
+fast = cached_store(home.store, 64 << 20)            # a hydration cache, by bytes
+by_size = placed_store(lambda meta: int(meta.size > 4096), [fast, big_store])
+home.store.retain_objects(lambda meta: meta.kind != "change" or meta.clock > 800)
 ```
 
 Objects are packed, appended many to a file, so a put is one write and a
-store of a million changes is a few files. `retain(keep)` is the one way
+store of a million changes is a few files. `retain_objects(keep)` is the one way
 anything leaves a store; on a pack store it also packs the files together.
 How objects lie on disk is passed in, so the data model and its layout
 stay apart: `repository("data", dir_store)` keeps a file per object
 instead, as git's loose objects, and any function from a directory to a
 store will do.
 
-A log goes at rest under a ref: `save(log, home, "heads/you")` puts its
+A log goes at rest under a ref: `save_log(log, home, "heads/you")` puts its
 changes and a head and swaps the ref (merging first whatever the ref
-named), `load` fills a fresh log from it, and `settle` folds history into a
+named), `load_log` fills a fresh log from it, and `settle_log` folds history into a
 keyframe that leaves memory but stays in the store (`fancy_types/at_rest.py`).
 
 `repository()` with no root is memory only. Each composition takes the
-core's stores or any object with `put(hash, kind, body)`, `get(hash)`,
-`has(hash)` and `hashes()` (a database, say), and what it gives back is
+core's stores or any object with `put_object(hash, kind, body)`, `get_object(hash)`,
+`has_object(hash)` and `hashes()` (a database, say), and what it gives back is
 checked against the hash asked for. See `docs/design.md`, "Where data
 lives".

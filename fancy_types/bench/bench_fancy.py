@@ -66,7 +66,7 @@ def counter_log() -> Versioned:
 def written_log(size: int, replica: str = "a") -> Versioned:
     log = counter_log()
     for _ in range(size):
-        log.write(1, replica=replica)
+        log.write_edit(1, replica=replica)
     return log
 
 
@@ -97,7 +97,7 @@ def bench_write(size: int):
 
     def run():
         for _ in range(size):
-            log.write(1, replica="a")
+            log.write_edit(1, replica="a")
 
     return run
 
@@ -122,7 +122,7 @@ def bench_merge(size: int):
     changes = source.changes()
 
     def run():
-        counter_log().merge(changes)
+        counter_log().merge_changes(changes)
 
     return run
 
@@ -132,8 +132,8 @@ def bench_sync(size: int):
     b = written_log(size // 2, "b")
 
     def run():
-        a.merge(b.get_changes(a.missing_hashes(b.hashes())))
-        b.merge(a.get_changes(b.missing_hashes(a.hashes())))
+        a.merge_changes(b.get_changes(a.missing_hashes(b.hashes())))
+        b.merge_changes(a.get_changes(b.missing_hashes(a.hashes())))
 
     return run
 
@@ -141,24 +141,26 @@ def bench_sync(size: int):
 def bench_versioned_sync(size: int):
     a = written_log(size // 2, "a")
     b = written_log(size // 2, "b")
-    return lambda: a.sync(b)
+    return lambda: a.sync_changes(b)
 
 
 def bench_squash_drop_redundant(size: int):
     log = written_log(size)
-    return lambda: log.squash()
+    return lambda: log.squash_changes()
 
 
 def bench_squash_combine(size: int):
     log = written_log(size)
-    return lambda: log.squash(method=combine_with(lambda before, after: after - before))
+    return lambda: log.squash_changes(
+        method=combine_with(lambda before, after: after - before)
+    )
 
 
 def bench_keyframe_rebase(size: int):
     log = written_log(size)
 
     def run():
-        log.rebase(log.keyframe())
+        log.rebase_onto(log.make_keyframe())
 
     return run
 
@@ -191,7 +193,7 @@ def bench_value_replace_whole(size: int):
     after["tick"] += 1
 
     def run():
-        holder.write(replace_whole(holder.value, after), replica="a")
+        holder.write_edit(replace_whole(holder.value, after), replica="a")
 
     return run
 
@@ -219,7 +221,7 @@ def bench_value_merge(size: int):
 
     def run():
         fresh = Value({}, replica="b")
-        fresh.merge(changes)
+        fresh.merge_changes(changes)
         len(fresh)
 
     return run
@@ -227,7 +229,7 @@ def bench_value_merge(size: int):
 
 def bench_value_drop_redundant(size: int):
     held = keyed_value(size)
-    return lambda: held.squash()
+    return lambda: held.squash_changes()
 
 
 OPERATIONS: dict[str, Setup] = {

@@ -172,6 +172,7 @@ def test_a_played_game_is_a_quarter_of_its_json():
     assert per_line < 40, per_line
 
 
+@pytest.mark.performance
 def test_coding_is_quick():
     payloads = [c.payload for c in played_changes()]
     start = time.perf_counter()

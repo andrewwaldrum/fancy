@@ -35,7 +35,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from fancy_types import domains as dom
-from fancy_types.dependent import Dependent, Spec
+from fancy_types.dependent import Dependent, NodeSpec
 from fancy_types.hashing import Hash, is_hash
 from fancy_types.lists import as_list
 from conflux.source_control import SourceControlError, find_source_control
@@ -114,7 +114,7 @@ def save(pp: Path, pedigree: Pedigree) -> None:
     declared = [
         moved_source(d, lambda f: to_root(f, root)) for d in pedigree.domains.declared()
     ]
-    (pp / VERSIONS).write_text(dom.dump(declared))
+    (pp / VERSIONS).write_text(dom.dump_domains(declared))
 
 
 def has_file_location(domain: dom.Domain) -> bool:
@@ -155,13 +155,13 @@ def load(pp: Path, replica: str = "local") -> Pedigree:
     try:
         if (pp / VERSIONS).is_file():
             root = pp.resolve().parent
-            saved = dom.parse((pp / VERSIONS).read_text(), VERSIONS)
+            saved = dom.parse_domains((pp / VERSIONS).read_text(), VERSIONS)
             here = [moved_source(d, lambda f: from_root(f, root)) for d in saved]
             pedigree.domains.declare(here)
         for line in read_lines(pp / STATE):
             fields = json.loads(line)
             node = Dependent(replica=replica)
-            node.become(Spec(fields["content"], fields["depends"]))
+            node.become(NodeSpec(fields["content"], fields["depends"]))
             pedigree.nodes[fields["name"]] = node
     except (ValueError, KeyError, TypeError) as error:
         raise StoreError(f"{pp}: {error}") from None

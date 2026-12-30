@@ -72,8 +72,8 @@ fn rules_of(rules: &Bound<'_, PyAny>) -> PyResult<KindRules> {
 
 /// A normalized relative path ("." for the whole tree).
 #[pyfunction]
-pub(crate) fn check_path(path: &str) -> PyResult<String> {
-    domains::check_path(path).map_err(domain_error)
+pub(crate) fn check_domain_path(path: &str) -> PyResult<String> {
+    domains::check_domain_path(path).map_err(domain_error)
 }
 
 /// The domain if it's well formed, with its path normalized.
@@ -83,14 +83,15 @@ pub(crate) fn check_domain<'py>(
     domain: &Bound<'py, PyAny>,
     rules: &Bound<'py, PyAny>,
 ) -> PyResult<DomainTuple<'py>> {
-    let checked = domains::check(domain_of(domain)?, &rules_of(rules)?).map_err(domain_error)?;
+    let checked =
+        domains::check_domain(domain_of(domain)?, &rules_of(rules)?).map_err(domain_error)?;
     tuple_of(py, &checked)
 }
 
 /// A declaration as one line.
 #[pyfunction]
 pub(crate) fn domain_line(domain: &Bound<'_, PyAny>) -> PyResult<String> {
-    Ok(domains::to_line(&domain_of(domain)?))
+    Ok(domains::domain_line(&domain_of(domain)?))
 }
 
 /// Declarations from their lines.
@@ -101,14 +102,14 @@ pub(crate) fn parse_domains<'py>(
     origin: &str,
     rules: &Bound<'py, PyAny>,
 ) -> PyResult<Vec<DomainTuple<'py>>> {
-    let parsed = domains::parse(text, origin, &rules_of(rules)?).map_err(domain_error)?;
+    let parsed = domains::parse_domains(text, origin, &rules_of(rules)?).map_err(domain_error)?;
     parsed.iter().map(|domain| tuple_of(py, domain)).collect()
 }
 
 /// Declarations as lines, sorted.
 #[pyfunction]
 pub(crate) fn dump_domains(domains: &Bound<'_, PyAny>) -> PyResult<String> {
-    Ok(domains::dump(&domains_of(domains)?))
+    Ok(domains::dump_domains(&domains_of(domains)?))
 }
 
 /// The equations the declarations give. `value_of(domain tuple)` gives a
@@ -172,6 +173,9 @@ pub(crate) fn configuration_id(equations: &Bound<'_, PyAny>) -> PyResult<String>
 
 /// A value typed on a command line.
 #[pyfunction]
-pub(crate) fn parse_value<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
-    py_of_json(py, &domains::parse_value(text))
+pub(crate) fn parse_declared_value<'py>(
+    py: Python<'py>,
+    text: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    py_of_json(py, &domains::parse_declared_value(text))
 }

@@ -6,16 +6,17 @@ from __future__ import annotations
 import random
 import time
 import unittest
+import pytest
 from collections.abc import Mapping
 
 from fancy_types import dependent
-from fancy_types.dependent import Name, Node, Pins, Spec
+from fancy_types.dependent import Name, Node, Pins, NodeSpec
 from fancy_types.hashing import Hash, json_hash
 
 # region: the Python it replaced
 
 
-def hash_of(content, depends):
+def hash_of_node(content, depends):
     pins = sorted(pin for pin in depends.values() if pin is not None)
     return json_hash({"content": content, "depends": pins})
 
@@ -89,18 +90,18 @@ def ref_component_hash(
         return {n: current.get(n, pin) for n, pin in pinned if n not in inside}
 
     return json_hash(
-        sorted(hash_of(nodes[name].content, outside(name)) for name in members)
+        sorted(hash_of_node(nodes[name].content, outside(name)) for name in members)
     )
 
 
-def ref_plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, Spec]:
+def ref_plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, NodeSpec]:
     """What every node should be. Its content stays; each pin on another
     node is set to that node's planned hash (or, inside a cycle, the
     cycle's component hash); each pin on an `external` name is set to that
     version, or dropped if it's None. Pins on names in neither are kept as
     they are. Nothing is written."""
     current: dict[Name, Hash | None] = dict(external)
-    planned: dict[Name, Spec] = {}
+    planned: dict[Name, NodeSpec] = {}
     for members in ref_components(nodes):
         shared = ref_component_hash(nodes, members, current)
         inside = dict.fromkeys(members, shared) if ref_cyclic(nodes, members) else {}
@@ -110,7 +111,7 @@ def ref_plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, Spec
                 for n, pin in nodes[name].depends.items()
             }
             kept = {n: pin for n, pin in pins.items() if pin is not None}
-            planned[name] = Spec(nodes[name].content, kept)
+            planned[name] = NodeSpec(nodes[name].content, kept)
         current.update({name: planned[name].hash for name in members})
     return planned
 
@@ -118,7 +119,7 @@ def ref_plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, Spec
 # endregion
 
 
-def random_graph(rng: random.Random, size: int) -> dict[Name, Spec]:
+def random_graph(rng: random.Random, size: int) -> dict[Name, NodeSpec]:
     names = [f"n{i}" for i in range(size)]
     graph = {}
     for name in names:
@@ -126,7 +127,7 @@ def random_graph(rng: random.Random, size: int) -> dict[Name, Spec]:
             used: rng.choice(["x", "y", json_hash(used)])
             for used in rng.sample(names + ["lib", "gone"], rng.randint(0, 3))
         }
-        graph[name] = Spec(rng.choice([None, "c1", "c2"]), pins)
+        graph[name] = NodeSpec(rng.choice([None, "c1", "c2"]), pins)
     return graph
 
 
@@ -136,11 +137,13 @@ class GraphParityTests(unittest.TestCase):
         for _ in range(500):
             graph = random_graph(rng, rng.randint(1, 9))
             external = rng.choice([{}, {"lib": "2.0"}, {"lib": "2.0", "gone": None}])
-            self.assertEqual(dependent.components(graph), ref_components(graph))
+            self.assertEqual(dependent.find_components(graph), ref_components(graph))
             self.assertEqual(
                 dependent.dependency_order(graph), ref_dependency_order(graph)
             )
-            got, expected = dependent.plan(graph, external), ref_plan(graph, external)
+            got, expected = dependent.plan_updates(graph, external), ref_plan(
+                graph, external
+            )
             self.assertEqual(list(got), list(expected))
             self.assertEqual(got, expected)
             for members in ref_components(graph):
@@ -149,29 +152,30 @@ class GraphParityTests(unittest.TestCase):
                     ref_component_hash(graph, members, external),
                 )
             for name, spec in graph.items():
-                self.assertEqual(spec.hash, hash_of(spec.content, spec.depends))
+                self.assertEqual(spec.hash, hash_of_node(spec.content, spec.depends))
 
     def test_hash_of_skips_gone_pins(self):
         self.assertEqual(
-            dependent.hash_of("c", {"a": "1", "b": None}),
-            hash_of("c", {"a": "1"}),
+            dependent.hash_of_node("c", {"a": "1", "b": None}),
+            hash_of_node("c", {"a": "1"}),
         )
 
     def test_empty(self):
-        self.assertEqual(dependent.components({}), [])
-        self.assertEqual(dependent.plan({}), {})
+        self.assertEqual(dependent.find_components({}), [])
+        self.assertEqual(dependent.plan_updates({}), {})
 
     def test_malformed_nodes_raise(self):
         with self.assertRaises(TypeError):
-            dependent.plan({"a": Spec("c", {"b": 1})})
+            dependent.plan_updates({"a": NodeSpec("c", {"b": 1})})
 
 
+@pytest.mark.performance
 class GraphPerformanceTests(unittest.TestCase):
     def test_a_big_graph(self):
         rng = random.Random(9)
         graph = random_graph(rng, 20_000)
         started = time.perf_counter()
-        dependent.plan(graph, {"lib": "2.0"})
+        dependent.plan_updates(graph, {"lib": "2.0"})
         core = time.perf_counter() - started
         started = time.perf_counter()
         ref_plan(graph, {"lib": "2.0"})

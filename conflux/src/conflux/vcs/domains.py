@@ -58,13 +58,13 @@ whatever its own copy says; `.cc/` is per clone and never committed, so
 it can't hold them."""
 
 
-def parse(text: str) -> list[Domain]:
+def parse_domains(text: str) -> list[Domain]:
     """Reads the declarations in a domains file.
 
     Raises:
         DomainError: If a line isn't a valid declaration.
     """
-    return core.parse(text, origin=DOMAINS_FILE)
+    return core.parse_domains(text, origin=DOMAINS_FILE)
 
 
 def folder_value(path: str, files: Files) -> Id:

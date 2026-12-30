@@ -6,7 +6,7 @@ Example:
     >>> bob = Value(1, replica="bob")
     >>> alice += 1
     >>> bob += 1
-    >>> alice.sync(bob)
+    >>> alice.sync_changes(bob)
     >>> alice.value, bob.value
     (3, 3)
 """
@@ -107,13 +107,13 @@ class Value(Versioned):
     @property
     def value(self):
         """The current value, a new copy."""
-        return self.log.value()
+        return self.log.copy_state()
 
     def same_value(self, other: Value) -> bool:
         """Whether another Value holds the same value, compared natively
         (parts both share are skipped): stricter than `==`, as `1`, `1.0`
         and `True` differ."""
-        return other is self or self.log.same(other.log)
+        return other is self or self.log.has_same_state(other.log)
 
     def __eq__(self, other):
         """Compares equal to its value, or to another Value with an equal
@@ -121,33 +121,33 @@ class Value(Versioned):
         if isinstance(other, Value):
             if self.same_value(other):
                 return True
-            other = other.log.current()
-        return self.log.current() == other
+            other = other.log.current_state()
+        return self.log.current_state() == other
 
     __hash__ = None  # Mutable, so unhashable (as defining __eq__ implies).
 
     def __repr__(self):
-        return repr(self.log.current())
+        return repr(self.log.current_state())
 
     def __bool__(self):
-        return self.log.truthy()
+        return self.log.is_state_truthy()
 
     def __len__(self):
-        return self.log.length()
+        return self.log.state_length()
 
     def __iter__(self):
         return iter(self.value)
 
     def __contains__(self, item):
-        found = self.log.has(item)
-        return item in self.log.current() if found is None else found
+        found = self.log.has_state_key(item)
+        return item in self.log.current_state() if found is None else found
 
     def __getitem__(self, key):
         if isinstance(key, slice):
             return self.value[key]
-        return self.log.item(key)
+        return self.log.state_item(key)
 
-    def write(self, edit: list, *, replica: str) -> str:
+    def write_edit(self, edit: list, *, replica: str) -> str:
         """Records an edit as a new change, if it applies to the current
         value, and returns its hash. Every edit method writes through it.
 
@@ -166,8 +166,8 @@ class Value(Versioned):
         return self.log.write_edit(replica, edit).hash()
 
     def __setitem__(self, key, value):
-        """Sets a dict key or list item (see `write`)."""
-        self.write(["set_item", key, value], replica=self._replica)
+        """Sets a dict key or list item (see `write_edit`)."""
+        self.write_edit(["set_item", key, value], replica=self._replica)
 
     def set_in(self, path: Iterable[str | int], value) -> None:
         """Sets a value inside nested dicts (and lists), making missing dicts:
@@ -176,29 +176,29 @@ class Value(Versioned):
 
         Raises:
             ValueError: If the path is empty (to replace the whole value,
-                write `["set_in", [], value]`). And see `write`.
+                write `["set_in", [], value]`). And see `write_edit`.
         """
-        self.write(["set_in", path_of(path), value], replica=self._replica)
+        self.write_edit(["set_in", path_of(path), value], replica=self._replica)
 
     def delete_in(self, path: Iterable[str | int]) -> None:
         """Removes a value inside nested dicts (and lists).
 
         Raises:
-            ValueError: If the path is empty. And see `write`.
+            ValueError: If the path is empty. And see `write_edit`.
         """
-        self.write(["delete_in", path_of(path)], replica=self._replica)
+        self.write_edit(["delete_in", path_of(path)], replica=self._replica)
 
     def __delitem__(self, key):
         """Removes a dict key or list item."""
         self.delete_in([key])
 
     def append(self, item):
-        """Appends an item to a list (see `write`)."""
-        self.write(["append", item], replica=self._replica)
+        """Appends an item to a list (see `write_edit`)."""
+        self.write_edit(["append", item], replica=self._replica)
 
     def add(self, item):
-        """Adds a scalar member to a set (see `write`)."""
-        self.write(["add", item], replica=self._replica)
+        """Adds a scalar member to a set (see `write_edit`)."""
+        self.write_edit(["add", item], replica=self._replica)
 
     def __add__(self, other):
         return self.value + other
@@ -212,7 +212,7 @@ class Value(Versioned):
         Raises:
             TypeError: If the value or the amount isn't an int.
         """
-        if self.log.kind() != "int" or type(amount) is not int:
+        if self.log.state_type_name() != "int" or type(amount) is not int:
             raise TypeError("+= is for an int value and an int amount")
-        self.write(["increment", amount], replica=self._replica)
+        self.write_edit(["increment", amount], replica=self._replica)
         return self

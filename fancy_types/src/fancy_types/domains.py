@@ -123,7 +123,7 @@ class Equation:
     candidates: tuple[JSON, ...] = ()
 
     @property
-    def conflict(self) -> bool:
+    def is_conflict(self) -> bool:
         return len(self.candidates) > 1
 
 
@@ -137,19 +137,19 @@ Configuration = tuple[Equation, ...]
 # region: declarations: parsing, writing, checking
 
 
-def check_path(path: str) -> str:
+def check_domain_path(path: str) -> str:
     """Returns a normalized relative path ("." for the whole tree).
 
     Raises:
         DomainError: If it's absolute or leaves the work tree.
     """
     try:
-        return _core.check_path(path)
+        return _core.check_domain_path(path)
     except ValueError as error:
         raise DomainError(str(error)) from None
 
 
-def check(domain: Domain) -> Domain:
+def check_domain(domain: Domain) -> Domain:
     """Returns `domain` if it's well formed, with its path normalized.
 
     A name or kind is a letter or digit, then letters, digits, or `._/-`.
@@ -163,12 +163,12 @@ def check(domain: Domain) -> Domain:
         raise DomainError(str(error)) from None
 
 
-def to_line(domain: Domain) -> str:
+def domain_line(domain: Domain) -> str:
     """A declaration as one line: the canonical JSON of its fields."""
     return _core.domain_line(domain)
 
 
-def parse(text: str, origin: str = "domains") -> list[Domain]:
+def parse_domains(text: str, origin: str = "domains") -> list[Domain]:
     """Reads declarations, one JSON object per line (lines end at "\n").
     Blank lines are skipped. `origin` names where they came from, in errors.
 
@@ -182,12 +182,12 @@ def parse(text: str, origin: str = "domains") -> list[Domain]:
     return [Domain(*fields) for fields in found]
 
 
-def dump(domains: Iterable[Domain]) -> str:
+def dump_domains(domains: Iterable[Domain]) -> str:
     """Writes declarations, sorted, one per line."""
     return _core.dump_domains(list(domains))
 
 
-def by_name(domains: Iterable[Domain]) -> dict[str, list[Domain]]:
+def group_by_name(domains: Iterable[Domain]) -> dict[str, list[Domain]]:
     """Groups declarations by domain. More than one distinct declaration
     for a name means concurrent edits merged."""
     grouped: dict[str, list[Domain]] = {}
@@ -210,8 +210,8 @@ def add(domains: list[Domain], domain: Domain) -> list[Domain]:
     Raises:
         DomainError: If it's malformed or the name is taken.
     """
-    domain = check(domain)
-    if domain.name in by_name(domains):
+    domain = check_domain(domain)
+    if domain.name in group_by_name(domains):
         raise DomainError(f"domain {domain.name!r} already exists")
     return [*domains, domain]
 
@@ -222,10 +222,10 @@ def assign(domains: list[Domain], name: str, value: JSON) -> list[Domain]:
     Raises:
         DomainError: If there's no such domain, or its kind has no value.
     """
-    found = by_name(domains).get(name)
+    found = group_by_name(domains).get(name)
     if not found:
         raise DomainError(f"no domain {name!r}")
-    chosen = check(replace(found[0], value=value))
+    chosen = check_domain(replace(found[0], value=value))
     return [d for d in domains if d.name != name] + [chosen]
 
 
@@ -235,7 +235,7 @@ def remove(domains: list[Domain], name: str) -> list[Domain]:
     Raises:
         DomainError: If there's no such domain.
     """
-    if name not in by_name(domains):
+    if name not in group_by_name(domains):
         raise DomainError(f"no domain {name!r}")
     return [d for d in domains if d.name != name]
 
@@ -268,7 +268,8 @@ def configure(
 def as_dict(configuration: Configuration) -> dict[str, JSON]:
     """The configuration as {domain: value}; a conflict as its candidates."""
     return {
-        e.domain: list(e.candidates) if e.conflict else e.value for e in configuration
+        e.domain: list(e.candidates) if e.is_conflict else e.value
+        for e in configuration
     }
 
 
@@ -280,7 +281,7 @@ def configuration_id(configuration: Configuration) -> Hash:
 def equation_text(equation: Equation) -> str:
     """The equation as "domain=value", shown as its kind's rule says; a
     conflict lists every candidate."""
-    values = equation.candidates if equation.conflict else (equation.value,)
+    values = equation.candidates if equation.is_conflict else (equation.value,)
     rule = KIND_RULES.get(equation.kind, KIND_RULES["meta"])
     shown = [rule.show(v) for v in values]
     return f"{equation.domain}={' | '.join(shown)}"
@@ -290,23 +291,23 @@ def described(
     configuration: Configuration, domains: Iterable[Domain]
 ) -> dict[str, dict[str, JSON]]:
     """The project as a dict: each domain's declaration and value."""
-    declared = {name: found[0] for name, found in by_name(domains).items()}
+    declared = {name: found[0] for name, found in group_by_name(domains).items()}
     result = {}
     for e in configuration:
         spec = {k: v for k, v in asdict(declared[e.domain]).items() if v is not None}
         spec.pop("name")
-        spec["value"] = list(e.candidates) if e.conflict else e.value
-        if e.conflict:
+        spec["value"] = list(e.candidates) if e.is_conflict else e.value
+        if e.is_conflict:
             spec["conflict"] = True
         result[e.domain] = spec
     return result
 
 
-def parse_value(text: str) -> JSON:
+def parse_declared_value(text: str) -> JSON:
     """Reads a value typed on the command line: JSON objects, lists,
     strings, true, false, and null are read as JSON; anything else,
     numbers included (versions like 1.2 aren't numbers), is a string."""
-    return _core.parse_value(text)
+    return _core.parse_declared_value(text)
 
 
 # endregion
@@ -327,7 +328,7 @@ class Domains(Value):
         >>> a, b = Domains(replica="a"), Domains(replica="b")
         >>> a.declare(Domain("numpy", "external", source="pypi", value="1.26.4"))
         >>> b.declare(Domain("docs", "meta", value="v2"))
-        >>> a.sync(b)
+        >>> a.sync_changes(b)
         >>> [d.name for d in b.declared()]
         ['docs', 'numpy']
         >>> as_dict(b.configuration())
@@ -347,7 +348,7 @@ class Domains(Value):
 
     def _fields(self, name: str) -> dict[str, JSON] | None:
         """One declaration's fields, read natively, or None."""
-        return self.log.item(name) if self.log.has(name) else None
+        return self.log.state_item(name) if self.log.has_state_key(name) else None
 
     def declare(self, domains: Domain | Iterable[Domain]) -> None:
         """Declares domains, or replaces their declarations. One that is
@@ -356,7 +357,7 @@ class Domains(Value):
         Raises:
             DomainError: If one is malformed (none are written then).
         """
-        for domain in [check(d) for d in as_list(domains)]:
+        for domain in [check_domain(d) for d in as_list(domains)]:
             if self._fields(domain.name) != fields_of(domain):
                 self.set_in([domain.name], fields_of(domain))
 
@@ -374,7 +375,7 @@ class Domains(Value):
     def remove(self, names: str | Iterable[str]) -> None:
         """Removes domains; names not declared are skipped."""
         for name in as_list(names):
-            if self.log.has(name):
+            if self.log.has_state_key(name):
                 self.delete_in([name])
 
     def configuration(

@@ -121,7 +121,7 @@ class Ledger:
     def write(self, effect: Effect) -> Hash:
         """Records an effect. It sorts after every change held (its clock
         is past theirs), so it's simply added at the end."""
-        hash = self.log.write(effect, replica=self.replica)
+        hash = self.log.write_edit(effect, replica=self.replica)
         [change] = self.log.get_changes([hash])
         self._sorted.append((change.clock, change.replica, hash, change))
         self._note_arrival(hash, change)
@@ -133,7 +133,7 @@ class Ledger:
         new = {d: c for d, c in new.items() if d not in self._seen}
         if not new:
             return 0
-        self.log.merge(new.values())
+        self.log.merge_changes(new.values())
         entries = sorted((c.clock, c.replica, d, c) for d, c in new.items())
         for entry in entries:
             bisect.insort(self._sorted, entry)
@@ -277,7 +277,7 @@ class Ledger:
                 f"keyframe at {keyframe.clock} is older than the base at "
                 f"{self.base_clock}"
             )
-        self.log.rebase(keyframe)
+        self.log.rebase_onto(keyframe)
         self.base = Keyframe(keyframe.clock, copy_json(keyframe.state))
         self._base_hash: Hash | None = None
         removed = bisect.bisect_right(self._sorted, (keyframe.clock, "\U0010ffff"))

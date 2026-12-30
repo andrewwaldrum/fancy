@@ -77,7 +77,7 @@ pub fn is_name(text: &str) -> bool {
 
 /// A normalized relative path ("." for the whole tree): no empty or "."
 /// parts.
-pub fn check_path(path: &str) -> Result<String, DomainError> {
+pub fn check_domain_path(path: &str) -> Result<String, DomainError> {
     let parts: Vec<&str> = path
         .split('/')
         .filter(|part| !part.is_empty() && *part != ".")
@@ -93,7 +93,7 @@ pub fn check_path(path: &str) -> Result<String, DomainError> {
 }
 
 /// The domain if it's well formed, with its path normalized.
-pub fn check(domain: Domain, rules: &KindRules) -> Result<Domain, DomainError> {
+pub fn check_domain(domain: Domain, rules: &KindRules) -> Result<Domain, DomainError> {
     if !is_name(&domain.name) {
         return error(format!("invalid domain name: {:?}", domain.name));
     }
@@ -113,7 +113,7 @@ pub fn check(domain: Domain, rules: &KindRules) -> Result<Domain, DomainError> {
         return error(format!("a {} domain has no value to set", domain.kind));
     }
     let path = match domain.path {
-        Some(path) if !path.is_empty() => Some(check_path(&path)?),
+        Some(path) if !path.is_empty() => Some(check_domain_path(&path)?),
         other => other,
     };
     Ok(Domain { path, ..domain })
@@ -136,7 +136,7 @@ pub fn fields_of(domain: &Domain) -> Map<String, Value> {
 }
 
 /// A declaration as one line: its canonical JSON.
-pub fn to_line(domain: &Domain) -> String {
+pub fn domain_line(domain: &Domain) -> String {
     let bytes = recipe::canonical_json(&Value::Object(fields_of(domain)));
     String::from_utf8(bytes).expect("canonical JSON is UTF-8")
 }
@@ -172,7 +172,11 @@ pub fn domain_of(fields: &Value) -> Result<Domain, String> {
 /// Reads declarations, one JSON object per line (split on "\n"; a
 /// trailing "\r" is dropped). Blank lines are skipped. `origin` names
 /// where they came from, in errors.
-pub fn parse(text: &str, origin: &str, rules: &KindRules) -> Result<Vec<Domain>, DomainError> {
+pub fn parse_domains(
+    text: &str,
+    origin: &str,
+    rules: &KindRules,
+) -> Result<Vec<Domain>, DomainError> {
     let mut found = Vec::new();
     for (number, line) in (1..).zip(text.lines()) {
         if line.trim().is_empty() {
@@ -181,7 +185,7 @@ pub fn parse(text: &str, origin: &str, rules: &KindRules) -> Result<Vec<Domain>,
         let read = serde_json::from_str::<Value>(line)
             .map_err(|error| error.to_string())
             .and_then(|fields| domain_of(&fields))
-            .and_then(|domain| check(domain, rules).map_err(|error| error.0));
+            .and_then(|domain| check_domain(domain, rules).map_err(|error| error.0));
         match read {
             Ok(domain) => found.push(domain),
             Err(message) => return error(format!("{origin} line {number}: {message}")),
@@ -191,15 +195,15 @@ pub fn parse(text: &str, origin: &str, rules: &KindRules) -> Result<Vec<Domain>,
 }
 
 /// Writes declarations, sorted, one per line.
-pub fn dump(domains: &[Domain]) -> String {
-    let mut lines: Vec<String> = domains.iter().map(to_line).collect();
+pub fn dump_domains(domains: &[Domain]) -> String {
+    let mut lines: Vec<String> = domains.iter().map(domain_line).collect();
     lines.sort();
     lines.into_iter().map(|line| line + "\n").collect()
 }
 
 /// Declarations by name, each name's distinct ones in the order first
 /// seen. More than one means concurrent edits merged.
-pub fn by_name(domains: &[Domain]) -> BTreeMap<&str, Vec<&Domain>> {
+pub fn group_by_name(domains: &[Domain]) -> BTreeMap<&str, Vec<&Domain>> {
     let mut grouped: BTreeMap<&str, Vec<&Domain>> = BTreeMap::new();
     for domain in domains {
         let same = grouped.entry(&domain.name).or_default();
@@ -225,7 +229,7 @@ pub struct Equation {
 }
 
 impl Equation {
-    pub fn conflict(&self) -> bool {
+    pub fn is_conflict(&self) -> bool {
         self.candidates.len() > 1
     }
 }
@@ -238,7 +242,7 @@ pub fn configure<E>(
     value_of: &mut dyn FnMut(&Domain) -> Result<Value, E>,
 ) -> Result<Vec<Equation>, E> {
     let mut equations = Vec::new();
-    for (name, declared) in by_name(domains) {
+    for (name, declared) in group_by_name(domains) {
         let mut values: Vec<Value> = Vec::new();
         for domain in &declared {
             let value = value_of(domain)?;
@@ -272,7 +276,7 @@ pub fn as_dict(configuration: &[Equation]) -> Map<String, Value> {
     configuration
         .iter()
         .map(|e| {
-            let value = if e.conflict() {
+            let value = if e.is_conflict() {
                 Value::Array(e.candidates.clone())
             } else {
                 e.value.clone()
@@ -291,7 +295,7 @@ pub fn configuration_id(configuration: &[Equation]) -> Hash {
 /// A value typed on a command line: JSON objects, lists, strings, true,
 /// false and null are read as JSON; anything else, numbers included
 /// (versions like 1.2 aren't numbers), is a string.
-pub fn parse_value(text: &str) -> Value {
+pub fn parse_declared_value(text: &str) -> Value {
     let json_like = text.starts_with(['{', '[', '"']) || ["true", "false", "null"].contains(&text);
     json_like
         .then(|| serde_json::from_str(text).ok())
@@ -347,29 +351,29 @@ mod tests {
             (".", "."),
             ("a/./b", "a/b"),
         ] {
-            assert_eq!(check_path(path).unwrap(), normal, "{path}");
+            assert_eq!(check_domain_path(path).unwrap(), normal, "{path}");
         }
         for bad in ["/a", "..", "a/../b", "//a"] {
-            assert!(check_path(bad).is_err(), "{bad}");
+            assert!(check_domain_path(bad).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn checks() {
         let rules = rules();
-        assert!(check(domain("src", "folder", None, Value::Null), &rules).is_err());
+        assert!(check_domain(domain("src", "folder", None, Value::Null), &rules).is_err());
         assert_eq!(
-            check(domain("src", "folder", Some("./src/"), Value::Null), &rules)
+            check_domain(domain("src", "folder", Some("./src/"), Value::Null), &rules)
                 .unwrap()
                 .path
                 .as_deref(),
             Some("src")
         );
-        assert!(check(domain("src", "folder", Some("src"), json!(1)), &rules).is_err());
-        assert!(check(domain("np", "external", Some("x"), json!("1")), &rules).is_err());
-        assert!(check(domain("plug", "plugin-kind", Some("x"), json!("1")), &rules).is_ok());
-        assert!(check(domain("bad name", "meta", None, Value::Null), &rules).is_err());
-        assert!(check(domain("a", "", None, Value::Null), &rules).is_err());
+        assert!(check_domain(domain("src", "folder", Some("src"), json!(1)), &rules).is_err());
+        assert!(check_domain(domain("np", "external", Some("x"), json!("1")), &rules).is_err());
+        assert!(check_domain(domain("plug", "plugin-kind", Some("x"), json!("1")), &rules).is_ok());
+        assert!(check_domain(domain("bad name", "meta", None, Value::Null), &rules).is_err());
+        assert!(check_domain(domain("a", "", None, Value::Null), &rules).is_err());
     }
 
     #[test]
@@ -383,15 +387,15 @@ mod tests {
                 ..domain("docs", "meta", None, json!({"v": [1, 2]}))
             },
         ];
-        let text = dump(&domains);
+        let text = dump_domains(&domains);
         assert_eq!(
             text.lines().next().unwrap(),
             r#"{"kind":"external","name":"numpy","value":"1.26.4"}"#
         );
         let mut sorted = domains.clone();
-        sorted.sort_by_key(to_line);
-        assert_eq!(parse(&text, "domains", &rules).unwrap(), sorted);
-        assert_eq!(parse("\n  \r\n", "d", &rules).unwrap(), vec![]);
+        sorted.sort_by_key(domain_line);
+        assert_eq!(parse_domains(&text, "domains", &rules).unwrap(), sorted);
+        assert_eq!(parse_domains("\n  \r\n", "d", &rules).unwrap(), vec![]);
     }
 
     #[test]
@@ -414,7 +418,7 @@ mod tests {
                 "f line 1: a folder domain needs a path",
             ),
         ] {
-            let found = parse(text, "f", &rules).unwrap_err().0;
+            let found = parse_domains(text, "f", &rules).unwrap_err().0;
             assert!(found.starts_with(message), "{found}");
         }
     }
@@ -437,7 +441,7 @@ mod tests {
                 candidates: vec![]
             }
         );
-        assert!(configuration[1].conflict());
+        assert!(configuration[1].is_conflict());
         assert_eq!(configuration[1].candidates, vec![json!(2), json!(3)]);
         assert_eq!(
             Value::Object(as_dict(&configuration)),
@@ -464,11 +468,11 @@ mod tests {
 
     #[test]
     fn typed_values() {
-        assert_eq!(parse_value("1.2"), json!("1.2"));
-        assert_eq!(parse_value("true"), json!(true));
-        assert_eq!(parse_value("[1, 2]"), json!([1, 2]));
-        assert_eq!(parse_value("{bad"), json!("{bad"));
-        assert_eq!(parse_value(""), json!(""));
-        assert_eq!(parse_value("\"x\""), json!("x"));
+        assert_eq!(parse_declared_value("1.2"), json!("1.2"));
+        assert_eq!(parse_declared_value("true"), json!(true));
+        assert_eq!(parse_declared_value("[1, 2]"), json!([1, 2]));
+        assert_eq!(parse_declared_value("{bad"), json!("{bad"));
+        assert_eq!(parse_declared_value(""), json!(""));
+        assert_eq!(parse_declared_value("\"x\""), json!("x"));
     }
 }

@@ -54,14 +54,14 @@ def horizon_of(latest: int, heard: Iterable[int | None]) -> int:
     return _core.horizon_of(latest, list(heard))
 
 
-def snap_to(clock: int, every: int) -> int:
+def snap_clock(clock: int, every: int) -> int:
     """The latest multiple of `every` at or before `clock`, so replicas
     make keyframes at the same clocks.
 
     Raises:
         ValueError: If `every` isn't positive.
     """
-    return _core.snap_to(clock, every)
+    return _core.snap_clock(clock, every)
 
 
 def agreed_clock(own: Marks, others: Iterable[Marks]) -> int | None:

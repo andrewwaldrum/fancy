@@ -19,7 +19,7 @@ be JSON already (as a Value's is); pass a `StateCodec` for any other.
 The work is the Rust core's (`fancy_core::rest`), on the log; these
 functions call it.
 
-The ref is the meeting point. `save` reads it, takes what that head holds,
+The ref is the meeting point. `save_log` reads it, takes what that head holds,
 then swaps it from that head to its own; if another save swapped first, it
 takes that one too and tries again. Two replicas saving under one name
 merge there, as a sync would.
@@ -73,7 +73,7 @@ def write_through(versioned: Versioned, store: Store | StoreLike | None) -> None
     versioned.log.write_through(store)
 
 
-def save(
+def save_log(
     versioned: Versioned,
     home: Repository,
     name: str,
@@ -82,7 +82,7 @@ def save(
     """Puts a log at rest under a name: its changes, its start state and a
     head, then points the ref at the head.
 
-    What the ref pointed at is taken first (see `load`), so nothing saved
+    What the ref pointed at is taken first (see `load_log`), so nothing saved
     there is lost; if another save moves the ref meanwhile, that is taken
     too and the swap tried again. Saving a log with nothing new leaves the
     ref where it is.
@@ -94,10 +94,10 @@ def save(
         FileExistsError: If another swap holds the ref's lock.
         ValueError: If the ref's head started from another initial state.
     """
-    return versioned.log.save(home.store, home.refs, name, codec)
+    return versioned.log.save_log(home.store, home.refs, name, codec)
 
 
-def settle(
+def settle_log(
     versioned: Versioned,
     home: Repository,
     name: str,
@@ -109,13 +109,13 @@ def settle(
     The log is saved first, so a head lists every change; then it rebases
     onto the keyframe at `through`, and is saved again. The changes folded
     in leave memory and stay at rest, listed by the head before
-    (`history`, `changes_at_rest`). Call it only up to a horizon (see
+    (`head_history`, `changes_of_head`). Call it only up to a horizon (see
     horizon.py), as for any keyframe.
 
     Returns:
         The new head's hash.
     """
-    return versioned.log.settle(home.store, home.refs, name, through, codec)
+    return versioned.log.settle_log(home.store, home.refs, name, through, codec)
 
 
 # endregion
@@ -123,7 +123,7 @@ def settle(
 # region: reading
 
 
-def take(
+def take_head(
     versioned: Versioned, store: Store, head: Hash, codec: StateCodec | None = None
 ) -> int:
     """Takes what a head holds that a log lacks.
@@ -140,38 +140,38 @@ def take(
         ValueError: If the head isn't one, or neither has a keyframe and
             they started from different initial states.
     """
-    return versioned.log.take(store, head, codec)
+    return versioned.log.take_head(store, head, codec)
 
 
-def load(
+def load_log(
     versioned: Versioned,
     home: Repository,
     name: str,
     codec: StateCodec | None = None,
 ) -> Hash | None:
-    """Takes what the head a ref names holds (see `take`). The log must be
+    """Takes what the head a ref names holds (see `take_head`). The log must be
     made with the same functions as the one saved, and the same initial
     state unless the head has a keyframe.
 
     Returns:
         The head's hash, or None if the ref isn't there (nothing taken).
     """
-    return versioned.log.load(home.store, home.refs, name, codec)
+    return versioned.log.load_log(home.store, home.refs, name, codec)
 
 
-def history(home: Repository, name: str) -> list[Hash]:
+def head_history(home: Repository, name: str) -> list[Hash]:
     """The heads a ref has named, newest first; empty if it isn't there."""
-    head = home.refs.read(name)
+    head = home.refs.read_ref(name)
     return [] if head is None else _core.head_history(home.store, head)
 
 
-def changes_at_rest(home: Repository, head: Hash) -> list[Change]:
+def changes_of_head(home: Repository, head: Hash) -> list[Change]:
     """A head's changes, in its apply order, read from the store.
 
     Raises:
         KeyError: If the head or one of its changes isn't held.
     """
-    return _core.changes_at_rest(home.store, head)
+    return _core.changes_of_head(home.store, head)
 
 
 # endregion

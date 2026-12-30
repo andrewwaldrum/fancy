@@ -1314,6 +1314,7 @@ def test_being_at_a_cube_allows_an_uneven_floor():
     assert cube_of(centre, MOTION.bot_radius) == (3, 4, 5)
 
 
+@pytest.mark.performance
 def test_planning_is_quick_enough(world, capsys):
     """Performance: plans through rock, from cold."""
     state = carved_state(world, [(2, 7, ROCK_Z)])
@@ -1539,6 +1540,7 @@ def test_colonies_grow_build_and_keep_their_power_in_bounds():
     assert all(gathered[name]["bloom"] > 0 for name in player_names())
 
 
+@pytest.mark.performance
 def test_a_full_size_game_is_won(capsys):
     """Performance: a whole game, at full size, to a winner."""
     started = time.perf_counter()

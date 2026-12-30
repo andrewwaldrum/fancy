@@ -212,6 +212,7 @@ def big_state(bots):
     }
 
 
+@pytest.mark.performance
 def test_performance_hashing_a_state(capsys):
     """Not a pass/fail speed test: it prints the numbers, and fails only if
     the core takes twice as long as the standard library's json and sha256

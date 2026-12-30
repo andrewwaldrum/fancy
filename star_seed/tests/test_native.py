@@ -380,6 +380,7 @@ def test_a_game_plays_out_the_same_natively_and_in_python():
 # region performance
 
 
+@pytest.mark.performance
 def test_native_is_quicker():
     world = generate_world(SMALL)
     session = start_session(SMALL)

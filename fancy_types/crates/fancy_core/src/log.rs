@@ -12,7 +12,7 @@
 //!   checkpoint before it, and replay from there.
 //!
 //! States are copied (`Rules::snapshot`) only for checkpoints and when a
-//! replay starts, so `step` may change the state it is given.
+//! replay starts, so `step_state` may change the state it is given.
 //!
 //! A checkpoint is taken once the steps since the last one took at least
 //! as long as that one's copy did (and at least `CHECKPOINT_EVERY` steps
@@ -33,21 +33,21 @@ pub const CHECKPOINT_EVERY: usize = 64;
 
 /// What a log needs to know about its states and changes.
 pub trait Rules {
-    /// Cloning shares; `snapshot` copies.
+    /// Cloning shares; `snapshot_state` copies.
     type State: Clone;
     /// Where a change sorts. Ties are broken by hash.
     type Key: Ord + Clone;
     type Error;
 
-    fn key(&self, change: &Change) -> Result<Self::Key, Self::Error>;
+    fn order_key(&self, change: &Change) -> Result<Self::Key, Self::Error>;
     /// The change an undo cancels; None for an ordinary change. Undos never
     /// step the state.
-    fn undoes(&self, change: &Change) -> Result<Option<Hash>, Self::Error>;
+    fn hash_undone_by(&self, change: &Change) -> Result<Option<Hash>, Self::Error>;
     /// The state after one change. It may change `state`, which the log
     /// owns and won't use again.
-    fn step(&self, state: Self::State, change: &Change) -> Result<Self::State, Self::Error>;
+    fn step_state(&self, state: Self::State, change: &Change) -> Result<Self::State, Self::Error>;
     /// A copy that later steps can't change.
-    fn snapshot(&self, state: &Self::State) -> Result<Self::State, Self::Error>;
+    fn snapshot_state(&self, state: &Self::State) -> Result<Self::State, Self::Error>;
 }
 
 // endregion
@@ -151,7 +151,7 @@ impl<R: Rules> Log<R> {
     // region: writing
 
     /// Records a new change from this replica, past every clock seen.
-    pub fn write(&mut self, replica: &str, payload: &[u8]) -> Outcome<Change, R> {
+    pub fn write_change(&mut self, replica: &str, payload: &[u8]) -> Outcome<Change, R> {
         let change = Change::new(self.clock + 1, replica, payload, Vec::new());
         self.store(change.clone())?;
         Ok(change)
@@ -161,13 +161,13 @@ impl<R: Rules> Log<R> {
     /// fails is taken back out, and the error returned, so a change that
     /// can't apply is never written. The state is brought current, so the
     /// step is the one the next read would have made, not an extra one.
-    pub fn write_checked(&mut self, replica: &str, payload: &[u8]) -> Outcome<Change, R> {
-        self.value()?;
+    pub fn write_change_checked(&mut self, replica: &str, payload: &[u8]) -> Outcome<Change, R> {
+        self.state()?;
         let clock = self.clock;
         let change = Change::new(clock + 1, replica, payload, Vec::new());
         let stepped = self
             .store(change.clone())
-            .and_then(|()| self.value().map(|_| ()));
+            .and_then(|()| self.state().map(|_| ()));
         if let Err(error) = stepped {
             self.unstore(&change.hash());
             self.clock = clock;
@@ -178,7 +178,7 @@ impl<R: Rules> Log<R> {
 
     /// Adds changes. Ones already held, retired, or at or before the base
     /// are no-ops, though the clock still moves past them.
-    pub fn merge(&mut self, changes: impl IntoIterator<Item = Change>) -> Outcome<(), R> {
+    pub fn merge_changes(&mut self, changes: impl IntoIterator<Item = Change>) -> Outcome<(), R> {
         for change in changes {
             self.store(change)?;
         }
@@ -186,13 +186,13 @@ impl<R: Rules> Log<R> {
     }
 
     /// Moves the clock past a clock seen elsewhere.
-    pub fn see(&mut self, clock: u64) {
+    pub fn see_clock(&mut self, clock: u64) {
         self.clock = self.clock.max(clock);
     }
 
     fn store(&mut self, change: Change) -> Outcome<(), R> {
         let hash = change.hash();
-        self.see(change.clock());
+        self.see_clock(change.clock());
         if self.entries.contains_key(&hash) {
             return Ok(());
         }
@@ -201,10 +201,10 @@ impl<R: Rules> Log<R> {
             self.retired.entry(hash).or_insert(change.clock());
             return Ok(());
         }
-        let key = self.rules.key(&change)?;
-        let undoes = self.rules.undoes(&change)?;
+        let key = self.rules.order_key(&change)?;
+        let undoes = self.rules.hash_undone_by(&change)?;
         for covered in change.covers() {
-            self.retire(*covered, change.clock());
+            self.retire_change(*covered, change.clock());
         }
         let sorts_last = self
             .order
@@ -242,7 +242,7 @@ impl<R: Rules> Log<R> {
 
     /// Drops a change on purpose, and never takes it again. `clock` is at
     /// or after the change's own.
-    pub fn retire(&mut self, hash: Hash, clock: u64) {
+    pub fn retire_change(&mut self, hash: Hash, clock: u64) {
         self.retired.insert(hash, clock);
         if let Some(entry) = self.entries.remove(&hash) {
             self.order.remove(&(entry.key, hash));
@@ -254,27 +254,27 @@ impl<R: Rules> Log<R> {
     /// Replaces a run of changes with others that reach the same state (a
     /// squash): retires each change of `run` that isn't a replacement, at
     /// its own clock, then merges the replacements.
-    pub fn replace(&mut self, run: &[Change], replacements: Vec<Change>) -> Outcome<(), R> {
+    pub fn replace_run(&mut self, run: &[Change], replacements: Vec<Change>) -> Outcome<(), R> {
         let kept: Hashes = replacements.iter().map(Change::hash).collect();
         for change in run {
             let hash = change.hash();
             if !kept.contains(&hash) {
-                self.retire(hash, change.clock());
+                self.retire_change(hash, change.clock());
             }
         }
-        self.merge(replacements)
+        self.merge_changes(replacements)
     }
 
     /// Starts again from a keyframe: its state is the new initial state, and
     /// every change at or before its clock is forgotten.
-    pub fn rebase(&mut self, clock: u64, state: &R::State) -> Outcome<(), R> {
+    pub fn rebase_onto(&mut self, clock: u64, state: &R::State) -> Outcome<(), R> {
         if let Some(base) = self.base.filter(|&base| clock < base) {
             return Err(LogError::OlderThanBase {
                 keyframe: clock,
                 base,
             });
         }
-        let initial = self.rules.snapshot(state)?;
+        let initial = self.rules.snapshot_state(state)?;
         let gone: Vec<Hash> = self
             .entries
             .values()
@@ -282,13 +282,13 @@ impl<R: Rules> Log<R> {
             .map(|e| e.change.hash())
             .collect();
         for hash in gone {
-            self.retire(hash, clock);
+            self.retire_change(hash, clock);
         }
         // The base rules these out by clock now: no need to keep their hashes.
         self.retired.retain(|_, retired_at| *retired_at > clock);
         self.initial = initial;
         self.base = Some(clock);
-        self.see(clock);
+        self.see_clock(clock);
         self.cache = Cache::empty();
         Ok(())
     }
@@ -318,11 +318,11 @@ impl<R: Rules> Log<R> {
         self.entries.is_empty()
     }
 
-    pub fn get(&self, hash: &Hash) -> Option<&Change> {
+    pub fn get_change(&self, hash: &Hash) -> Option<&Change> {
         self.entries.get(hash).map(|entry| &entry.change)
     }
 
-    pub fn holds(&self, hash: &Hash) -> bool {
+    pub fn has_change(&self, hash: &Hash) -> bool {
         self.entries.contains_key(hash)
     }
 
@@ -339,7 +339,7 @@ impl<R: Rules> Log<R> {
     }
 
     /// The retired hashes, each with the clock it was retired at.
-    pub fn retired_at(&self) -> impl Iterator<Item = (&Hash, u64)> {
+    pub fn retired_with_clocks(&self) -> impl Iterator<Item = (&Hash, u64)> {
         self.retired.iter().map(|(hash, clock)| (hash, *clock))
     }
 
@@ -361,7 +361,7 @@ impl<R: Rules> Log<R> {
     /// The hashes undos cancel, undos among them. An undo cancels an
     /// earlier change unless a later undo cancels it, so undoing an undo
     /// redoes the change.
-    pub fn undone(&self) -> Hashes {
+    pub fn undone_hashes(&self) -> Hashes {
         self.cancelled_among(
             self.order
                 .iter()
@@ -392,7 +392,7 @@ impl<R: Rules> Log<R> {
 
     /// Of some changes in apply order, the ones that step the state: no
     /// undos, and nothing an undo cancels.
-    fn active_among(&self, ordered: Vec<Hash>) -> Vec<Hash> {
+    fn applied_among(&self, ordered: Vec<Hash>) -> Vec<Hash> {
         if self.undos == 0 {
             return ordered;
         }
@@ -404,9 +404,9 @@ impl<R: Rules> Log<R> {
     }
 
     /// The changes that step the state, in apply order.
-    pub fn active(&self) -> Vec<Change> {
+    pub fn applied_changes(&self) -> Vec<Change> {
         let ordered = self.order.iter().map(|(_, hash)| *hash).collect();
-        self.active_among(ordered)
+        self.applied_among(ordered)
             .iter()
             .map(|d| self.entries[d].change.clone())
             .collect()
@@ -415,14 +415,14 @@ impl<R: Rules> Log<R> {
     /// The changes up to a clock that step the state, in apply order (all
     /// of them if None): a squash's run, without its undos and what they
     /// cancel.
-    pub fn active_through(&self, through: Option<u64>) -> Vec<Change> {
+    pub fn applied_changes_through(&self, through: Option<u64>) -> Vec<Change> {
         let ordered = self
             .order
             .iter()
             .map(|(_, hash)| *hash)
             .filter(|d| through.is_none_or(|t| self.entries[d].change.clock() <= t))
             .collect();
-        self.active_among(ordered)
+        self.applied_among(ordered)
             .iter()
             .map(|d| self.entries[d].change.clone())
             .collect()
@@ -433,7 +433,7 @@ impl<R: Rules> Log<R> {
     // region: the state
 
     /// The current state: the initial state with every active change.
-    pub fn value(&mut self) -> Outcome<&R::State, R> {
+    pub fn state(&mut self) -> Outcome<&R::State, R> {
         if self.cache.stale || self.cache.current.is_none() {
             self.rebuild()?;
         } else {
@@ -446,8 +446,8 @@ impl<R: Rules> Log<R> {
     /// None), as a copy. The cache is used but not changed.
     pub fn state_through(&mut self, through: Option<u64>) -> Outcome<R::State, R> {
         let Some(through) = through else {
-            let state = self.value()?.clone();
-            return Ok(self.rules.snapshot(&state)?);
+            let state = self.state()?.clone();
+            return Ok(self.rules.snapshot_state(&state)?);
         };
         let ordered = self
             .order
@@ -455,18 +455,18 @@ impl<R: Rules> Log<R> {
             .filter(|(_, d)| self.entries[d].change.clock() <= through)
             .map(|(_, d)| *d)
             .collect();
-        let wanted = self.active_among(ordered);
+        let wanted = self.applied_among(ordered);
         let shared = common_prefix(&self.cache.applied, &wanted);
         if shared == wanted.len()
             && shared == self.cache.applied.len()
             && let Some(current) = &self.cache.current
         {
-            return Ok(self.rules.snapshot(current)?);
+            return Ok(self.rules.snapshot_state(current)?);
         }
         let (start, state) = self.start_at(shared);
-        let mut state = self.rules.snapshot(&state)?;
+        let mut state = self.rules.snapshot_state(&state)?;
         for hash in &wanted[start..] {
-            state = self.rules.step(state, &self.entries[hash].change)?;
+            state = self.rules.step_state(state, &self.entries[hash].change)?;
         }
         Ok(state)
     }
@@ -481,7 +481,7 @@ impl<R: Rules> Log<R> {
 
     fn rebuild(&mut self) -> Outcome<(), R> {
         let ordered = self.order.iter().map(|(_, hash)| *hash).collect();
-        let wanted = self.active_among(ordered);
+        let wanted = self.applied_among(ordered);
         let shared = common_prefix(&self.cache.applied, &wanted);
         self.cache.checkpoints.retain(|(n, _)| *n <= shared);
         self.cache.current = None;
@@ -512,7 +512,7 @@ impl<R: Rules> Log<R> {
     fn step_applied(&mut self, hash: Hash) -> Outcome<(), R> {
         let mut state = self.cache.current.take().expect("current while stepping");
         if self.cache.borrowed {
-            state = match self.rules.snapshot(&state) {
+            state = match self.rules.snapshot_state(&state) {
                 Ok(copy) => copy,
                 Err(error) => {
                     self.cache.stale = true;
@@ -522,7 +522,7 @@ impl<R: Rules> Log<R> {
             self.cache.borrowed = false;
         }
         let started = Instant::now();
-        let stepped = self.rules.step(state, &self.entries[&hash].change);
+        let stepped = self.rules.step_state(state, &self.entries[&hash].change);
         self.cache.stepped += started.elapsed();
         let state = match stepped {
             Ok(state) => state,
@@ -536,7 +536,7 @@ impl<R: Rules> Log<R> {
             && self.cache.stepped >= self.cache.copy_cost;
         if due {
             let started = Instant::now();
-            match self.rules.snapshot(&state) {
+            match self.rules.snapshot_state(&state) {
                 Ok(copy) => self
                     .cache
                     .checkpoints
@@ -579,16 +579,16 @@ mod tests {
         type Key = ClockOrder;
         type Error = String;
 
-        fn key(&self, change: &Change) -> Result<ClockOrder, String> {
-            Ok(ClockOrder::of(change))
+        fn order_key(&self, change: &Change) -> Result<ClockOrder, String> {
+            Ok(ClockOrder::of_change(change))
         }
 
-        fn undoes(&self, change: &Change) -> Result<Option<Hash>, String> {
+        fn hash_undone_by(&self, change: &Change) -> Result<Option<Hash>, String> {
             let text = std::str::from_utf8(change.payload()).map_err(|e| e.to_string())?;
             Ok(text.strip_prefix("undo ").map(|d| d.parse().expect("hash")))
         }
 
-        fn step(&self, state: i64, change: &Change) -> Result<i64, String> {
+        fn step_state(&self, state: i64, change: &Change) -> Result<i64, String> {
             self.steps.set(self.steps.get() + 1);
             let n: i64 = std::str::from_utf8(change.payload())
                 .unwrap()
@@ -600,7 +600,7 @@ mod tests {
             Ok(state + n)
         }
 
-        fn snapshot(&self, state: &i64) -> Result<i64, String> {
+        fn snapshot_state(&self, state: &i64) -> Result<i64, String> {
             Ok(*state)
         }
     }
@@ -610,14 +610,14 @@ mod tests {
     }
 
     fn value(log: &mut Log<Counter>) -> i64 {
-        *log.value().unwrap()
+        *log.state().unwrap()
     }
 
     #[test]
     fn a_checked_write_steps_once() {
         let mut log = counter();
-        log.write_checked("r", b"2").unwrap();
-        log.write_checked("r", b"3").unwrap();
+        log.write_change_checked("r", b"2").unwrap();
+        log.write_change_checked("r", b"3").unwrap();
         assert_eq!(log.rules().steps.get(), 2);
         assert_eq!(value(&mut log), 5);
         assert_eq!(log.rules().steps.get(), 2, "the read steps nothing more");
@@ -632,14 +632,14 @@ mod tests {
             },
             0,
         );
-        log.write_checked("r", b"1").unwrap();
+        log.write_change_checked("r", b"1").unwrap();
         for bad in [&b"5"[..], b"not a number"] {
-            assert!(log.write_checked("r", bad).is_err());
+            assert!(log.write_change_checked("r", bad).is_err());
             assert_eq!(log.changes().count(), 1);
             assert_eq!(log.clock, 1, "the clock moves back");
             assert_eq!(value(&mut log), 1);
         }
-        let next = log.write_checked("r", b"2").unwrap();
+        let next = log.write_change_checked("r", b"2").unwrap();
         assert_eq!(next.clock(), 2);
         assert_eq!(value(&mut log), 3);
     }
@@ -648,14 +648,14 @@ mod tests {
     fn a_failed_write_leaves_the_state_from_its_checkpoints() {
         let mut log = counter();
         for _ in 0..(3 * CHECKPOINT_EVERY) {
-            log.write_checked("r", b"1").unwrap();
+            log.write_change_checked("r", b"1").unwrap();
         }
         let held = log.changes().count();
-        assert!(log.write_checked("r", b"x").is_err());
+        assert!(log.write_change_checked("r", b"x").is_err());
         assert_eq!(log.changes().count(), held);
         assert_eq!(value(&mut log), held as i64);
         assert_eq!(
-            log.write_checked("r", b"1").unwrap().clock(),
+            log.write_change_checked("r", b"1").unwrap().clock(),
             held as u64 + 1
         );
     }
@@ -663,38 +663,40 @@ mod tests {
     #[test]
     fn active_through_leaves_out_undos_and_later_changes() {
         let mut log = counter();
-        let a = log.write("r", b"1").unwrap();
-        let b = log.write("r", b"2").unwrap();
-        log.write("r", format!("undo {}", b.hash()).as_bytes())
+        let a = log.write_change("r", b"1").unwrap();
+        let b = log.write_change("r", b"2").unwrap();
+        log.write_change("r", format!("undo {}", b.hash()).as_bytes())
             .unwrap();
-        log.write("r", b"4").unwrap();
-        let through = log.active_through(Some(3));
+        log.write_change("r", b"4").unwrap();
+        let through = log.applied_changes_through(Some(3));
         assert_eq!(through, vec![a.clone()]);
-        assert_eq!(log.active_through(None).len(), 2);
-        assert!(log.active_through(Some(0)).is_empty());
+        assert_eq!(log.applied_changes_through(None).len(), 2);
+        assert!(log.applied_changes_through(Some(0)).is_empty());
     }
 
     #[test]
     fn replace_retires_the_run_but_keeps_what_replaces_it() {
         let mut log = counter();
-        let run: Vec<Change> = (0..10).map(|_| log.write("r", b"1").unwrap()).collect();
-        let later = log.write("r", b"5").unwrap();
+        let run: Vec<Change> = (0..10)
+            .map(|_| log.write_change("r", b"1").unwrap())
+            .collect();
+        let later = log.write_change("r", b"5").unwrap();
         // It covers the run but run[3], which is kept beside it.
         let others = run.iter().map(Change::hash).filter(|d| *d != run[3].hash());
         let combined = Change::new(10, "squash", b"9", others.collect());
-        log.replace(&run, vec![combined.clone(), run[3].clone()])
+        log.replace_run(&run, vec![combined.clone(), run[3].clone()])
             .unwrap();
         assert_eq!(value(&mut log), 15);
         assert_eq!(log.len(), 3);
-        assert!(log.holds(&run[3].hash()) && log.holds(&later.hash()));
+        assert!(log.has_change(&run[3].hash()) && log.has_change(&later.hash()));
         assert!(
             run.iter()
                 .enumerate()
                 .all(|(i, c)| i == 3 || log.is_retired(&c.hash()))
         );
-        log.merge(run.clone()).unwrap();
+        log.merge_changes(run.clone()).unwrap();
         assert_eq!(log.len(), 3, "retired changes never come back");
-        log.replace(&[], vec![]).unwrap();
+        log.replace_run(&[], vec![]).unwrap();
         assert_eq!(value(&mut log), 15);
     }
 
@@ -702,7 +704,7 @@ mod tests {
     fn writes_apply_once_each() {
         let mut log = counter();
         for _ in 0..1000 {
-            log.write("a", b"1").unwrap();
+            log.write_change("a", b"1").unwrap();
             assert!(value(&mut log) > 0);
         }
         assert_eq!(value(&mut log), 1000);
@@ -713,12 +715,13 @@ mod tests {
     fn a_late_change_replays_from_the_checkpoint_before_it() {
         let mut log = counter();
         for _ in 0..1000 {
-            log.write("b", b"1").unwrap();
+            log.write_change("b", b"1").unwrap();
         }
         assert_eq!(value(&mut log), 1000);
         let steps = log.rules().steps.get();
         // Clock 990 from replica "a" sorts before b's change at 990.
-        log.merge([Change::new(990, "a", b"5", vec![])]).unwrap();
+        log.merge_changes([Change::new(990, "a", b"5", vec![])])
+            .unwrap();
         assert_eq!(value(&mut log), 1005);
         let replayed = log.rules().steps.get() - steps;
         assert!(replayed <= CHECKPOINT_EVERY + 11, "replayed {replayed}");
@@ -737,10 +740,10 @@ mod tests {
             })
             .collect();
         let mut forward = counter();
-        forward.merge(changes.iter().cloned()).unwrap();
+        forward.merge_changes(changes.iter().cloned()).unwrap();
         let mut backward = counter();
         for change in changes.iter().rev() {
-            backward.merge([change.clone()]).unwrap();
+            backward.merge_changes([change.clone()]).unwrap();
             value(&mut backward);
         }
         assert_eq!(value(&mut forward), value(&mut backward));
@@ -752,25 +755,25 @@ mod tests {
     #[test]
     fn undo_and_redo() {
         let mut log = counter();
-        let five = log.write("a", b"5").unwrap();
-        log.write("a", b"1").unwrap();
+        let five = log.write_change("a", b"5").unwrap();
+        log.write_change("a", b"1").unwrap();
         assert_eq!(value(&mut log), 6);
         let undo = log
-            .write("a", format!("undo {}", five.hash()).as_bytes())
+            .write_change("a", format!("undo {}", five.hash()).as_bytes())
             .unwrap();
         assert_eq!(value(&mut log), 1);
-        assert_eq!(log.undone(), Hashes::from_iter([five.hash()]));
-        log.write("a", format!("undo {}", undo.hash()).as_bytes())
+        assert_eq!(log.undone_hashes(), Hashes::from_iter([five.hash()]));
+        log.write_change("a", format!("undo {}", undo.hash()).as_bytes())
             .unwrap();
         assert_eq!(value(&mut log), 6);
-        assert_eq!(log.undone(), Hashes::from_iter([undo.hash()]));
+        assert_eq!(log.undone_hashes(), Hashes::from_iter([undo.hash()]));
     }
 
     #[test]
     fn an_undo_never_cancels_a_later_change() {
         let mut log = counter();
         let later = Change::new(9, "a", b"5", vec![]);
-        log.merge([
+        log.merge_changes([
             Change::new(1, "a", format!("undo {}", later.hash()).as_bytes(), vec![]),
             later,
         ])
@@ -781,11 +784,11 @@ mod tests {
     #[test]
     fn duplicates_are_no_ops_and_retired_never_return() {
         let mut log = counter();
-        let one = log.write("a", b"1").unwrap();
-        log.merge([one.clone(), one.clone()]).unwrap();
+        let one = log.write_change("a", b"1").unwrap();
+        log.merge_changes([one.clone(), one.clone()]).unwrap();
         assert_eq!(log.len(), 1);
-        log.retire(one.hash(), one.clock());
-        log.merge([one.clone()]).unwrap();
+        log.retire_change(one.hash(), one.clock());
+        log.merge_changes([one.clone()]).unwrap();
         assert_eq!((log.len(), value(&mut log)), (0, 0));
         assert!(log.is_retired(&one.hash()));
     }
@@ -793,12 +796,12 @@ mod tests {
     #[test]
     fn covers_retire_what_they_replace() {
         let mut log = counter();
-        let a = log.write("a", b"1").unwrap();
-        let b = log.write("a", b"2").unwrap();
-        log.merge([Change::new(2, "squash", b"3", vec![a.hash(), b.hash()])])
+        let a = log.write_change("a", b"1").unwrap();
+        let b = log.write_change("a", b"2").unwrap();
+        log.merge_changes([Change::new(2, "squash", b"3", vec![a.hash(), b.hash()])])
             .unwrap();
         assert_eq!((log.len(), value(&mut log)), (1, 3));
-        log.merge([a]).unwrap();
+        log.merge_changes([a]).unwrap();
         assert_eq!(value(&mut log), 3);
     }
 
@@ -809,27 +812,27 @@ mod tests {
             type State = i64;
             type Key = ClockOrder;
             type Error = String;
-            fn key(&self, change: &Change) -> Result<ClockOrder, String> {
-                Ok(ClockOrder::of(change))
+            fn order_key(&self, change: &Change) -> Result<ClockOrder, String> {
+                Ok(ClockOrder::of_change(change))
             }
-            fn undoes(&self, _: &Change) -> Result<Option<Hash>, String> {
+            fn hash_undone_by(&self, _: &Change) -> Result<Option<Hash>, String> {
                 Ok(None)
             }
-            fn step(&self, state: i64, _: &Change) -> Result<i64, String> {
+            fn step_state(&self, state: i64, _: &Change) -> Result<i64, String> {
                 Ok(state + 1)
             }
-            fn snapshot(&self, state: &i64) -> Result<i64, String> {
+            fn snapshot_state(&self, state: &i64) -> Result<i64, String> {
                 self.0.set(self.0.get() + 1);
                 Ok(*state)
             }
         }
         let mut log = Log::new(Copies(Cell::new(0)), 7);
-        assert_eq!(*log.value().unwrap(), 7);
+        assert_eq!(*log.state().unwrap(), 7);
         assert_eq!(log.rules().0.get(), 0);
-        log.write("a", b"").unwrap();
-        assert_eq!(*log.value().unwrap(), 8);
+        log.write_change("a", b"").unwrap();
+        assert_eq!(*log.state().unwrap(), 8);
         assert_eq!(log.rules().0.get(), 1);
-        assert_eq!(*log.value().unwrap(), 8);
+        assert_eq!(*log.state().unwrap(), 8);
         assert_eq!(log.rules().0.get(), 1);
     }
 
@@ -837,7 +840,7 @@ mod tests {
     fn state_through_a_clock() {
         let mut log = counter();
         for _ in 0..300 {
-            log.write("a", b"1").unwrap();
+            log.write_change("a", b"1").unwrap();
         }
         assert_eq!(log.state_through(Some(100)).unwrap(), 100);
         assert_eq!(log.state_through(Some(0)).unwrap(), 0);
@@ -849,21 +852,22 @@ mod tests {
     fn rebase_forgets_through_its_clock() {
         let mut log = counter();
         for _ in 0..10 {
-            log.write("a", b"1").unwrap();
+            log.write_change("a", b"1").unwrap();
         }
         let state = log.state_through(Some(6)).unwrap();
-        log.rebase(6, &state).unwrap();
+        log.rebase_onto(6, &state).unwrap();
         assert_eq!((log.len(), log.base(), value(&mut log)), (4, Some(6), 10));
-        log.merge([Change::new(3, "z", b"100", vec![])]).unwrap();
+        log.merge_changes([Change::new(3, "z", b"100", vec![])])
+            .unwrap();
         assert_eq!(value(&mut log), 10);
         assert_eq!(
-            log.rebase(2, &0),
+            log.rebase_onto(2, &0),
             Err(LogError::OlderThanBase {
                 keyframe: 2,
                 base: 6
             })
         );
-        assert_eq!(log.write("a", b"1").unwrap().clock(), 11);
+        assert_eq!(log.write_change("a", b"1").unwrap().clock(), 11);
     }
 
     #[test]
@@ -876,21 +880,21 @@ mod tests {
             0,
         );
         for _ in 0..100 {
-            log.write("a", b"1").unwrap();
+            log.write_change("a", b"1").unwrap();
         }
         assert_eq!(value(&mut log), 100);
-        let bad = log.write("a", b"13").unwrap();
-        assert!(log.value().is_err());
-        assert!(log.value().is_err());
-        log.retire(bad.hash(), bad.clock());
+        let bad = log.write_change("a", b"13").unwrap();
+        assert!(log.state().is_err());
+        assert!(log.state().is_err());
+        log.retire_change(bad.hash(), bad.clock());
         assert_eq!(value(&mut log), 100);
     }
 
     #[test]
     fn hashes_of_other_kinds_are_not_changes() {
         let mut log = counter();
-        assert!(log.get(&recipe::hash_bytes(BLOB, b"")).is_none());
-        log.see(41);
-        assert_eq!(log.write("a", b"1").unwrap().clock(), 42);
+        assert!(log.get_change(&recipe::hash_bytes(BLOB, b"")).is_none());
+        log.see_clock(41);
+        assert_eq!(log.write_change("a", b"1").unwrap().clock(), 42);
     }
 }

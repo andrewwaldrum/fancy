@@ -39,6 +39,7 @@ Separate projects in one checkout. Run each one's commands from its own folder. 
 - Rust, in `fancy_types`: `cargo test`, `cargo clippy --workspace`, `cargo fmt`
 - Build the core, in `fancy_types`: `scripts/build_core` (for the venv's Python)
 - Build the game's native geometry, in `star_seed`: `scripts/build_native`
+- Timing tests, from the root: `scripts/test_performance` (Rust `#[ignore = "performance..."]` in release, Python `@pytest.mark.performance`). The unit suites above leave them out; mark a new timing test so too.
 
 ## Gotchas
 - Python loads a built copy of the Rust. After changing Rust, build it again before running Python, or the tests check the old code.

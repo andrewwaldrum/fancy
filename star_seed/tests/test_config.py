@@ -375,6 +375,7 @@ def test_every_action_takes_a_config():
 # region performance
 
 
+@pytest.mark.performance
 def test_loading_the_config_is_quick():
     start = time.perf_counter()
     for _ in range(100):

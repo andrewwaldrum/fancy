@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use fancy_core::compose::{self, Cached, Kept, Layered, Placed};
+use fancy_core::compose::{self, CachedStore, KeptStore, LayeredStore, PlacedStore};
 use fancy_core::loose::DirStore;
 use fancy_core::pack::PackStore;
 use fancy_core::recipe::{self, Hash, Recipe};
@@ -55,8 +55,8 @@ pub(crate) fn done<T>(result: Result<T, StoreError>) -> PyResult<T> {
 
 // region: a store written in Python
 
-/// A Python object as a store: `put(hash, kind, body)`, `get(hash)`
-/// giving `(kind, body)` or None, `has(hash)`, and `hashes()`. What it
+/// A Python object as a store: `put_object(hash, kind, body)`, `get_object(hash)`
+/// giving `(kind, body)` or None, `has_object(hash)`, and `hashes()`. What it
 /// gives back is checked against the hash asked for.
 struct PythonStore(Py<PyAny>);
 
@@ -77,9 +77,9 @@ impl PythonStore {
 }
 
 impl Store for PythonStore {
-    fn put(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
+    fn put_object(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
         self.call(
-            "put",
+            "put_object",
             |py| {
                 pyo3::types::PyTuple::new(
                     py,
@@ -94,9 +94,9 @@ impl Store for PythonStore {
         )
     }
 
-    fn get(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
+    fn get_object(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
         let got = self.call(
-            "get",
+            "get_object",
             |py| pyo3::types::PyTuple::new(py, [hash.to_string()]),
             |out| {
                 if out.is_none() {
@@ -110,12 +110,13 @@ impl Store for PythonStore {
                 }))
             },
         )?;
-        got.map(|object| store::checked(hash, object)).transpose()
+        got.map(|object| store::check_object_hash(hash, object))
+            .transpose()
     }
 
-    fn has(&self, hash: &Hash) -> Result<bool, StoreError> {
+    fn has_object(&self, hash: &Hash) -> Result<bool, StoreError> {
         self.call(
-            "has",
+            "has_object",
             |py| pyo3::types::PyTuple::new(py, [hash.to_string()]),
             |out| out.is_truthy(),
         )
@@ -139,10 +140,10 @@ pub(crate) fn store_of(object: &Bound<'_, PyAny>) -> PyResult<SharedStore> {
     if let Ok(native) = object.cast::<PyStore>() {
         return Ok(native.get().inner.clone());
     }
-    for method in ["put", "get", "has", "hashes"] {
+    for method in ["put_object", "get_object", "has_object", "hashes"] {
         if !object.hasattr(method)? {
             return Err(pyo3::exceptions::PyTypeError::new_err(format!(
-                "a store has put, get, has and hashes: {} has no {method}",
+                "a store has put_object, get_object, has_object and hashes: {} has no {method}",
                 object.get_type().name()?
             )));
         }
@@ -155,8 +156,8 @@ pub(crate) fn store_of(object: &Bound<'_, PyAny>) -> PyResult<SharedStore> {
 // region: Store
 
 /// Content by hash, never changed: the same hash always names the same
-/// object. Made by `memory_store`, `dir_store`, `cached`, `layered`,
-/// `placed` and `kept`.
+/// object. Made by `memory_store`, `dir_store`, `cached_store`, `layered_store`,
+/// `placed_store` and `kept_store`.
 #[pyclass(frozen, name = "Store", module = "fancy_types")]
 pub struct PyStore {
     inner: SharedStore,
@@ -174,7 +175,7 @@ fn made(inner: impl Store + 'static, about: String) -> PyStore {
 impl PyStore {
     /// Puts bytes of a kind (recipe fb1), and returns their hash.
     #[pyo3(signature = (body, kind = "blob"))]
-    fn put(&self, py: Python<'_>, body: &[u8], kind: &str) -> PyResult<String> {
+    fn put_object(&self, py: Python<'_>, body: &[u8], kind: &str) -> PyResult<String> {
         let kind = kind_of(kind)?;
         let store = &self.inner;
         done(py.detach(|| store::put_object(store.as_ref(), Recipe::Fb1, kind, body)))
@@ -211,14 +212,14 @@ impl PyStore {
     }
 
     /// `(kind, body)` held under a hash, or None.
-    fn get<'py>(
+    fn get_object<'py>(
         &self,
         py: Python<'py>,
         hash: &str,
     ) -> PyResult<Option<(String, Bound<'py, PyBytes>)>> {
         let hash = hash_of_text(hash)?;
         let store = &self.inner;
-        let found = done(py.detach(|| store.get(&hash)))?;
+        let found = done(py.detach(|| store.get_object(&hash)))?;
         Ok(found.map(|object| (object.kind, PyBytes::new(py, &object.body))))
     }
 
@@ -229,13 +230,13 @@ impl PyStore {
             return Err(PyValueError::new_err(format!("not an fj1 hash: {hash}")));
         }
         let store = &self.inner;
-        let Some(object) = done(py.detach(|| store.get(&hash)))? else {
+        let Some(object) = done(py.detach(|| store.get_object(&hash)))? else {
             return Ok(None);
         };
         let text =
             std::str::from_utf8(&object.body).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let value =
-            recipe::value_of_json(text).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            recipe::serde_value_of_json(text).map_err(|e| PyValueError::new_err(e.to_string()))?;
         py_of_json(py, &value).map(Some)
     }
 
@@ -264,14 +265,14 @@ impl PyStore {
         Ok(found.into_iter().map(PyChange::of).collect())
     }
 
-    fn has(&self, py: Python<'_>, hash: &str) -> PyResult<bool> {
+    fn has_object(&self, py: Python<'_>, hash: &str) -> PyResult<bool> {
         let hash = hash_of_text(hash)?;
         let store = &self.inner;
-        done(py.detach(|| store.has(&hash)))
+        done(py.detach(|| store.has_object(&hash)))
     }
 
     fn __contains__(&self, py: Python<'_>, hash: &str) -> PyResult<bool> {
-        self.has(py, hash)
+        self.has_object(py, hash)
     }
 
     /// Every hash held.
@@ -284,13 +285,13 @@ impl PyStore {
     /// Drops every object `keep(meta)` is false of, and returns how many
     /// went: the one way anything leaves a store. `keep` mustn't use the
     /// store. RuntimeError from a store that can't drop anything.
-    fn retain(&self, py: Python<'_>, keep: Py<PyAny>) -> PyResult<usize> {
+    fn retain_objects(&self, py: Python<'_>, keep: Py<PyAny>) -> PyResult<usize> {
         let keep = move |meta: &Meta| {
-            Python::attach(|py| keep.bind(py).call1((PyMeta::of(meta),))?.is_truthy())
+            Python::attach(|py| keep.bind(py).call1((PyMeta::of_meta(meta),))?.is_truthy())
                 .map_err(kept_raised)
         };
         let store = &self.inner;
-        done(py.detach(|| store.retain(&keep)))
+        done(py.detach(|| store.retain_objects(&keep)))
     }
 
     fn __repr__(&self) -> String {
@@ -324,22 +325,25 @@ pub(crate) fn pack_store(root: std::path::PathBuf) -> PyStore {
 /// A store read through a cache in memory of at most `budget` bytes: the
 /// objects used most recently.
 #[pyfunction]
-pub(crate) fn cached(store: &Bound<'_, PyAny>, budget: usize) -> PyResult<PyStore> {
-    let about = format!("cached({}, {budget})", store.repr()?);
-    Ok(made(Cached::new(store_of(store)?, budget), about))
+pub(crate) fn cached_store(store: &Bound<'_, PyAny>, budget: usize) -> PyResult<PyStore> {
+    let about = format!("cached_store({}, {budget})", store.repr()?);
+    Ok(made(CachedStore::new(store_of(store)?, budget), about))
 }
 
 /// Reads through `fast` to `slow`, filling `fast`; writes to both.
 #[pyfunction]
-pub(crate) fn layered(fast: &Bound<'_, PyAny>, slow: &Bound<'_, PyAny>) -> PyResult<PyStore> {
-    let about = format!("layered({}, {})", fast.repr()?, slow.repr()?);
-    Ok(made(Layered::new(store_of(fast)?, store_of(slow)?), about))
+pub(crate) fn layered_store(fast: &Bound<'_, PyAny>, slow: &Bound<'_, PyAny>) -> PyResult<PyStore> {
+    let about = format!("layered_store({}, {})", fast.repr()?, slow.repr()?);
+    Ok(made(
+        LayeredStore::new(store_of(fast)?, store_of(slow)?),
+        about,
+    ))
 }
 
 /// Puts each object in `stores[choose(meta)]`, and reads from whichever
 /// holds it.
 #[pyfunction]
-pub(crate) fn placed(choose: Py<PyAny>, stores: &Bound<'_, PyAny>) -> PyResult<PyStore> {
+pub(crate) fn placed_store(choose: Py<PyAny>, stores: &Bound<'_, PyAny>) -> PyResult<PyStore> {
     let mut inner = Vec::new();
     let mut abouts = Vec::new();
     for store in stores.try_iter()? {
@@ -347,29 +351,29 @@ pub(crate) fn placed(choose: Py<PyAny>, stores: &Bound<'_, PyAny>) -> PyResult<P
         abouts.push(store.repr()?.to_string());
         inner.push(store_of(&store)?);
     }
-    let choose: compose::Choose = Box::new(move |meta| {
+    let choose: compose::ChooseStore = Box::new(move |meta| {
         Python::attach(|py| {
             choose
                 .bind(py)
-                .call1((PyMeta::of(meta),))?
+                .call1((PyMeta::of_meta(meta),))?
                 .extract::<usize>()
         })
         .map_err(kept_raised)
     });
-    let about = format!("placed(…, [{}])", abouts.join(", "));
-    Ok(made(Placed::new(choose, inner), about))
+    let about = format!("placed_store(…, [{}])", abouts.join(", "));
+    Ok(made(PlacedStore::new(choose, inner), about))
 }
 
 /// Keeps in memory each object `keep(meta)` is true of, from when it's put
 /// or first read; reads the rest from `store`.
 #[pyfunction]
-pub(crate) fn kept(keep: Py<PyAny>, store: &Bound<'_, PyAny>) -> PyResult<PyStore> {
-    let keep: compose::Keep = Box::new(move |meta| {
-        Python::attach(|py| keep.bind(py).call1((PyMeta::of(meta),))?.is_truthy())
+pub(crate) fn kept_store(keep: Py<PyAny>, store: &Bound<'_, PyAny>) -> PyResult<PyStore> {
+    let keep: compose::KeepObject = Box::new(move |meta| {
+        Python::attach(|py| keep.bind(py).call1((PyMeta::of_meta(meta),))?.is_truthy())
             .map_err(kept_raised)
     });
-    let about = format!("kept(…, {})", store.repr()?);
-    Ok(made(Kept::new(keep, store_of(store)?), about))
+    let about = format!("kept_store(…, {})", store.repr()?);
+    Ok(made(KeptStore::new(keep, store_of(store)?), about))
 }
 
 // endregion
@@ -399,7 +403,7 @@ pub struct PyMeta {
 }
 
 impl PyMeta {
-    fn of(meta: &Meta) -> PyMeta {
+    fn of_meta(meta: &Meta) -> PyMeta {
         PyMeta {
             hash: meta.hash.to_string(),
             kind: meta.kind.clone(),
@@ -435,8 +439,8 @@ fn name_of(name: &str) -> PyResult<RefName> {
     done(RefName::new(name))
 }
 
-/// A Python object as refs: `read(name)` giving a hash or None,
-/// `swap(name, expected, new)` giving whether it swapped, and `names()`.
+/// A Python object as refs: `read_ref(name)` giving a hash or None,
+/// `swap_ref(name, expected, new)` giving whether it swapped, and `list_names()`.
 /// What it raises reaches the caller unchanged.
 struct PythonRefs(Py<PyAny>);
 
@@ -460,16 +464,16 @@ fn maybe_hash_of(out: &Bound<'_, PyAny>) -> PyResult<Option<Hash>> {
 }
 
 impl Refs for PythonRefs {
-    fn read(&self, name: &RefName) -> Result<Option<Hash>, StoreError> {
+    fn read_ref(&self, name: &RefName) -> Result<Option<Hash>, StoreError> {
         let name = name.to_string();
         self.call(
-            "read",
+            "read_ref",
             |py| pyo3::types::PyTuple::new(py, [name]),
             maybe_hash_of,
         )
     }
 
-    fn swap(
+    fn swap_ref(
         &self,
         name: &RefName,
         expected: Option<Hash>,
@@ -477,12 +481,16 @@ impl Refs for PythonRefs {
     ) -> Result<bool, StoreError> {
         let text = |hash: Option<Hash>| hash.map(|hash| hash.to_string());
         let args = (name.to_string(), text(expected), text(new));
-        self.call("swap", |py| args.into_pyobject(py), |out| out.is_truthy())
+        self.call(
+            "swap_ref",
+            |py| args.into_pyobject(py),
+            |out| out.is_truthy(),
+        )
     }
 
-    fn names(&self) -> Result<Vec<RefName>, StoreError> {
+    fn list_names(&self) -> Result<Vec<RefName>, StoreError> {
         self.call(
-            "names",
+            "list_names",
             |py| Ok(pyo3::types::PyTuple::empty(py)),
             |out| {
                 out.try_iter()?
@@ -517,17 +525,17 @@ fn maybe_hash(text: Option<&str>) -> PyResult<Option<Hash>> {
 #[pymethods]
 impl PyRefs {
     /// The hash a name points at, or None.
-    fn read(&self, py: Python<'_>, name: &str) -> PyResult<Option<String>> {
+    fn read_ref(&self, py: Python<'_>, name: &str) -> PyResult<Option<String>> {
         let name = name_of(name)?;
         let refs = &self.inner;
-        done(py.detach(|| refs.read(&name))).map(|d| d.map(|d| d.to_string()))
+        done(py.detach(|| refs.read_ref(&name))).map(|d| d.map(|d| d.to_string()))
     }
 
     /// Points `name` at `new` (None removes it) if it points at `expected`
     /// now (None: if it isn't there). False, and nothing changed, if not.
     /// FileExistsError if another swap holds the name's lock.
     #[pyo3(signature = (name, expected, new))]
-    fn swap(
+    fn swap_ref(
         &self,
         py: Python<'_>,
         name: &str,
@@ -537,13 +545,14 @@ impl PyRefs {
         let name = name_of(name)?;
         let (expected, new) = (maybe_hash(expected)?, maybe_hash(new)?);
         let refs = &self.inner;
-        done(py.detach(|| refs.swap(&name, expected, new)))
+        done(py.detach(|| refs.swap_ref(&name, expected, new)))
     }
 
     /// Every name, sorted.
-    fn names(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+    fn list_names(&self, py: Python<'_>) -> PyResult<Vec<String>> {
         let refs = &self.inner;
-        done(py.detach(|| refs.names())).map(|names| names.iter().map(|n| n.to_string()).collect())
+        done(py.detach(|| refs.list_names()))
+            .map(|names| names.iter().map(|n| n.to_string()).collect())
     }
 }
 
@@ -585,14 +594,14 @@ pub(crate) fn read_head<'py>(
 /// A head's changes, in its apply order, read from `store`. KeyError if
 /// the head or one of its changes isn't held.
 #[pyfunction]
-pub(crate) fn changes_at_rest(
+pub(crate) fn changes_of_head(
     py: Python<'_>,
     store: &Bound<'_, PyAny>,
     hash: &str,
 ) -> PyResult<Vec<PyChange>> {
     let store = store_of(store)?;
     let hash = hash_of_text(hash)?;
-    let changes = done(py.detach(|| fancy_core::rest::changes_at_rest(store.as_ref(), &hash)))?;
+    let changes = done(py.detach(|| fancy_core::rest::changes_of_head(store.as_ref(), &hash)))?;
     Ok(changes.into_iter().map(PyChange::of).collect())
 }
 
@@ -605,7 +614,7 @@ pub(crate) fn head_history(
 ) -> PyResult<Vec<String>> {
     let store = store_of(store)?;
     let hash = hash_of_text(hash)?;
-    let heads = done(py.detach(|| fancy_core::rest::history(store.as_ref(), &hash)))?;
+    let heads = done(py.detach(|| fancy_core::rest::head_history(store.as_ref(), &hash)))?;
     Ok(heads.iter().map(|d| d.to_string()).collect())
 }
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from fancy_types.change import Change, OrderKey, ordered, replay, required
+from fancy_types.change import Change, OrderKey, ordered, replay, find_required
 
 from .files import Tree, apply_change, render, touched
 from .objects import (
@@ -143,7 +143,7 @@ def minimal_history(objects: Path, tip: Id, order: OrderKey) -> list[Change]:
     """Returns an irredundant part of a commit's history, in apply order,
     that still builds the same files. Costs one replay per change."""
     changes = load_changes(objects, change_ids(objects, tip))
-    return required({}, {}, changes, apply_change, order, view=render)
+    return find_required({}, {}, changes, apply_change, order, view=render)
 
 
 def edited_paths(objects: Path, ids: Iterable[Id]) -> set[str]:

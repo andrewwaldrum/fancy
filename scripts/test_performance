@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# test_performance - run the timing tests that the unit suites leave out.
+#
+#   test_performance
+#   test_performance fancy_types
+#   test_performance star_seed
+#
+# Each project given (all with timing tests when none are) runs its own:
+# the Rust core's `#[ignore = "performance..."]` tests in release, where
+# there is one, then the Python tests marked `@pytest.mark.performance`. The
+# unit suites (`cargo test`, `pytest -q`) skip both. Build the core first.
+
+# VS Code started from the Dock may not have cargo on PATH.
+PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/bin"
+
+function test_performance_project()
+{
+    local _root="$1"
+    local _project="$2"
+    local _dir="$_root/$_project"
+    if [[ ! -f "$_dir/pyproject.toml" ]]; then
+        echo "test_performance: no project at $_dir" >&2
+        return 1
+    fi
+    if [[ -f "$_dir/Cargo.toml" ]]; then
+        # Only the core has them; the binding crate needs a Python to link.
+        cargo test -q --release --manifest-path "$_dir/Cargo.toml" -p fancy_core -- --ignored || return 1
+    fi
+    # Run from the project so pytest reads its pyproject and finds its tests.
+    (cd -- "$_dir" && "$_root/.venv/bin/pytest" -q -m performance -rA) || return 1
+    echo "timed: $_project"
+}
+
+function test_performance()
+{
+    local _root
+    _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || return 1
+    local _projects=("$@")
+    if [[ "${#_projects[@]}" -eq 0 ]]; then
+        _projects=(fancy_types star_seed)
+    fi
+    local _project
+    local _failed=0
+    for _project in "${_projects[@]}"; do
+        test_performance_project "$_root" "$_project" || _failed=1
+    done
+    return "$_failed"
+}
+
+test_performance "$@" || exit 1

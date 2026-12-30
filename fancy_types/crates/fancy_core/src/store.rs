@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::change::Change;
 use crate::recipe::{
-    self, ByHash, CHANGE, Hash, Kind, Recipe, RecipeError, canonical_json, value_of_json,
+    self, ByHash, CHANGE, Hash, Kind, Recipe, RecipeError, canonical_json, serde_value_of_json,
 };
 
 // region: objects and errors
@@ -51,7 +51,7 @@ impl Object {
     /// The hash this object has under a recipe.
     pub fn hash_under(&self, recipe: Recipe) -> Result<Hash, StoreError> {
         let kind = Kind::new(&self.kind)?;
-        Ok(recipe::hash_of(recipe, kind, &self.body))
+        Ok(recipe::hash_of_body(recipe, kind, &self.body))
     }
 
     /// The object as one run of bytes: `kind ‖ 0 ‖ body`.
@@ -133,7 +133,7 @@ pub(crate) fn io_error(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_
 }
 
 /// An object, if it hashes to the hash it was asked for by.
-pub fn checked(hash: &Hash, object: Object) -> Result<Object, StoreError> {
+pub fn check_object_hash(hash: &Hash, object: Object) -> Result<Object, StoreError> {
     if object.hash_under(hash.recipe)? == *hash {
         Ok(object)
     } else {
@@ -157,12 +157,12 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub trait Store: Send + Sync {
     /// Keeps an object under its hash, already checked (see `put_object`).
     /// Keeping one already held does nothing.
-    fn put(&self, hash: Hash, object: &Object) -> Result<(), StoreError>;
+    fn put_object(&self, hash: Hash, object: &Object) -> Result<(), StoreError>;
 
-    fn get(&self, hash: &Hash) -> Result<Option<Object>, StoreError>;
+    fn get_object(&self, hash: &Hash) -> Result<Option<Object>, StoreError>;
 
-    fn has(&self, hash: &Hash) -> Result<bool, StoreError> {
-        Ok(self.get(hash)?.is_some())
+    fn has_object(&self, hash: &Hash) -> Result<bool, StoreError> {
+        Ok(self.get_object(hash)?.is_some())
     }
 
     /// Every hash held, in no order.
@@ -171,7 +171,7 @@ pub trait Store: Send + Sync {
     /// Drops every object `keep` is false of, and says how many went: the
     /// one way anything leaves a store. A store that can't drop anything
     /// says so. `keep` mustn't use the store.
-    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+    fn retain_objects(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
         let _ = keep;
         Err(StoreError::User(
             "this store can't drop what it holds".into(),
@@ -195,24 +195,24 @@ pub fn put_object(
     if recipe == Recipe::Fj1 {
         let text = std::str::from_utf8(body)
             .map_err(|e| RecipeError::BadJson(format!("not UTF-8: {e}")))?;
-        if canonical_json(&value_of_json(text)?) != body {
+        if canonical_json(&serde_value_of_json(text)?) != body {
             return Err(RecipeError::BadJson("not in canonical form".into()).into());
         }
     }
-    let hash = recipe::hash_of(recipe, kind, body);
-    store.put(hash, &Object::new(kind, body))?;
+    let hash = recipe::hash_of_body(recipe, kind, body);
+    store.put_object(hash, &Object::new(kind, body))?;
     Ok(hash)
 }
 
 /// Puts a change, under its own hash.
 pub fn put_change(store: &dyn Store, change: &Change) -> Result<Hash, StoreError> {
-    store.put(change.hash(), &Object::new(CHANGE, &change.body()))?;
+    store.put_object(change.hash(), &Object::new(CHANGE, &change.body()))?;
     Ok(change.hash())
 }
 
 /// The change a store holds under a hash, if any.
 pub fn get_change(store: &dyn Store, hash: &Hash) -> Result<Option<Change>, StoreError> {
-    let Some(object) = store.get(hash)? else {
+    let Some(object) = store.get_object(hash)? else {
         return Ok(None);
     };
     let change = (object.kind == CHANGE.name())
@@ -239,7 +239,7 @@ pub struct Meta {
 }
 
 impl Meta {
-    pub fn of(hash: Hash, object: &Object) -> Meta {
+    pub fn of_object(hash: Hash, object: &Object) -> Meta {
         let change = (object.kind == CHANGE.name())
             .then(|| Change::of_body(&object.body))
             .flatten();
@@ -270,18 +270,18 @@ impl MemoryStore {
 }
 
 impl Store for MemoryStore {
-    fn put(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
+    fn put_object(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
         lock(&self.objects)
             .entry(hash)
             .or_insert_with(|| object.clone());
         Ok(())
     }
 
-    fn get(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
+    fn get_object(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
         Ok(lock(&self.objects).get(hash).cloned())
     }
 
-    fn has(&self, hash: &Hash) -> Result<bool, StoreError> {
+    fn has_object(&self, hash: &Hash) -> Result<bool, StoreError> {
         Ok(lock(&self.objects).contains_key(hash))
     }
 
@@ -289,11 +289,11 @@ impl Store for MemoryStore {
         Ok(lock(&self.objects).keys().copied().collect())
     }
 
-    fn retain(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
+    fn retain_objects(&self, keep: &KeepIf<'_>) -> Result<usize, StoreError> {
         let mut objects = lock(&self.objects);
         let mut gone = Vec::new();
         for (hash, object) in objects.iter() {
-            if !keep(&Meta::of(*hash, object))? {
+            if !keep(&Meta::of_object(*hash, object))? {
                 gone.push(*hash);
             }
         }
@@ -330,7 +330,7 @@ pub(crate) fn visible_names(dir: &Path) -> Result<Vec<String>, StoreError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::compose::{Cached, Kept, Layered, Placed};
+    use crate::compose::{CachedStore, KeptStore, LayeredStore, PlacedStore};
     use crate::loose::DirStore;
     use crate::recipe::{BLOB, VALUE, hash_bytes};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -357,13 +357,16 @@ pub(crate) mod tests {
         );
         let empty = put_object(store, Recipe::Fb1, BLOB, b"").unwrap();
         let json = put_object(store, Recipe::Fj1, VALUE, br#"{"a":[1,2]}"#).unwrap();
-        assert!(store.has(&hash).unwrap() && store.has(&empty).unwrap());
-        assert_eq!(store.get(&hash).unwrap().unwrap().body.as_ref(), b"hello");
-        assert_eq!(store.get(&empty).unwrap().unwrap().body.len(), 0);
-        assert_eq!(store.get(&json).unwrap().unwrap().kind, "value");
+        assert!(store.has_object(&hash).unwrap() && store.has_object(&empty).unwrap());
+        assert_eq!(
+            store.get_object(&hash).unwrap().unwrap().body.as_ref(),
+            b"hello"
+        );
+        assert_eq!(store.get_object(&empty).unwrap().unwrap().body.len(), 0);
+        assert_eq!(store.get_object(&json).unwrap().unwrap().kind, "value");
         let missing = hash_bytes(BLOB, b"never put");
-        assert!(!store.has(&missing).unwrap());
-        assert_eq!(store.get(&missing).unwrap(), None);
+        assert!(!store.has_object(&missing).unwrap());
+        assert_eq!(store.get_object(&missing).unwrap(), None);
         let mut held = store.hashes().unwrap();
         held.sort();
         let mut want = vec![hash, empty, json];
@@ -383,13 +386,13 @@ pub(crate) mod tests {
         every_store_keeps_what_its_given(store);
         let empty = hash_bytes(BLOB, b"");
         let change = |meta: &Meta| Ok(meta.kind == "change" || meta.hash == empty);
-        assert_eq!(store.retain(&change).unwrap(), 2);
+        assert_eq!(store.retain_objects(&change).unwrap(), 2);
         assert_eq!(store.hashes().unwrap().len(), 2);
-        assert!(store.has(&empty).unwrap());
-        assert!(!store.has(&hash_bytes(BLOB, b"hello")).unwrap());
-        assert_eq!(store.get(&hash_bytes(BLOB, b"hello")).unwrap(), None);
-        assert_eq!(store.retain(&change).unwrap(), 0);
-        let refused = store.retain(&|_| Err(StoreError::User("no".into())));
+        assert!(store.has_object(&empty).unwrap());
+        assert!(!store.has_object(&hash_bytes(BLOB, b"hello")).unwrap());
+        assert_eq!(store.get_object(&hash_bytes(BLOB, b"hello")).unwrap(), None);
+        assert_eq!(store.retain_objects(&change).unwrap(), 0);
+        let refused = store.retain_objects(&|_| Err(StoreError::User("no".into())));
         assert_eq!(refused, Err(StoreError::User("no".into())));
         assert_eq!(store.hashes().unwrap().len(), 2, "a refusal drops nothing");
     }
@@ -399,16 +402,19 @@ pub(crate) mod tests {
         let root = scratch("drop");
         every_store_drops_what_it_isnt_to_keep(&DirStore::new(&root));
         fs::remove_dir_all(&root).unwrap();
-        every_store_drops_what_it_isnt_to_keep(&Cached::new(Arc::new(MemoryStore::new()), 1 << 20));
-        every_store_drops_what_it_isnt_to_keep(&Layered::new(
+        every_store_drops_what_it_isnt_to_keep(&CachedStore::new(
+            Arc::new(MemoryStore::new()),
+            1 << 20,
+        ));
+        every_store_drops_what_it_isnt_to_keep(&LayeredStore::new(
             Arc::new(MemoryStore::new()),
             Arc::new(MemoryStore::new()),
         ));
-        every_store_drops_what_it_isnt_to_keep(&Placed::new(
+        every_store_drops_what_it_isnt_to_keep(&PlacedStore::new(
             Box::new(|meta| Ok(usize::from(meta.size > 8))),
             vec![Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new())],
         ));
-        every_store_drops_what_it_isnt_to_keep(&Kept::new(
+        every_store_drops_what_it_isnt_to_keep(&KeptStore::new(
             Box::new(|_| Ok(true)),
             Arc::new(MemoryStore::new()),
         ));
@@ -417,11 +423,11 @@ pub(crate) mod tests {
     fn a_store_that_cant_drop_says_so() {
         struct Forever(MemoryStore);
         impl Store for Forever {
-            fn put(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
-                self.0.put(hash, object)
+            fn put_object(&self, hash: Hash, object: &Object) -> Result<(), StoreError> {
+                self.0.put_object(hash, object)
             }
-            fn get(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
-                self.0.get(hash)
+            fn get_object(&self, hash: &Hash) -> Result<Option<Object>, StoreError> {
+                self.0.get_object(hash)
             }
             fn hashes(&self) -> Result<Vec<Hash>, StoreError> {
                 self.0.hashes()
@@ -429,7 +435,7 @@ pub(crate) mod tests {
         }
         let store = Forever(MemoryStore::new());
         assert!(matches!(
-            store.retain(&|_| Ok(true)),
+            store.retain_objects(&|_| Ok(true)),
             Err(StoreError::User(_))
         ));
     }

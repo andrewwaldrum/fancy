@@ -18,10 +18,10 @@ names: those are only for finding what to re-pin), so it changes when
 the thing changes or when it is re-pinned to a new version of something
 it uses. That is what makes it reactive: change `g`, and `f`'s pin on it
 is stale; re-pin it, and `f` has a new hash, so whatever uses `f` is
-stale in turn. `plan` says what a whole set should be, and each one's
+stale in turn. `plan_updates` says what a whole set should be, and each one's
 `become` makes it so:
 
-    >>> for name, spec in plan(nodes, {"numpy": "2.0"}).items():
+    >>> for name, spec in plan_updates(nodes, {"numpy": "2.0"}).items():
     ...     nodes[name].become(spec)
 
 The graph work (hashes, components, the plan) is the Rust core's
@@ -62,15 +62,15 @@ Pins = Mapping[Name, "Hash | None"]
 EMPTY = {"content": None, "depends": {}}
 
 
-def hash_of(content: Hash | None, depends: Pins) -> Hash:
+def hash_of_node(content: Hash | None, depends: Pins) -> Hash:
     """A dependent's pedigree: the hash of `{"content": content,
     "depends": its pinned versions, sorted}` as a value. The names aren't
     in it (they only find what to re-pin); a pin that's None is gone."""
-    return _core.hash_of(content, list(depends.values()))
+    return _core.hash_of_node(content, list(depends.values()))
 
 
 class Node(Protocol):
-    """Anything with content and pins: a Dependent, or a plain Spec."""
+    """Anything with content and pins: a Dependent, or a plain NodeSpec."""
 
     @property
     def content(self) -> Hash | None: ...
@@ -80,7 +80,7 @@ class Node(Protocol):
 
 
 @dataclass(frozen=True)
-class Spec:
+class NodeSpec:
     """A content hash and pins as plain data: what a Dependent should be."""
 
     content: Hash | None
@@ -88,7 +88,7 @@ class Spec:
 
     @property
     def hash(self) -> Hash:
-        return hash_of(self.content, self.depends)
+        return hash_of_node(self.content, self.depends)
 
 
 @dataclass(frozen=True)
@@ -133,23 +133,23 @@ class Dependent(Value):
     @property
     def content(self) -> Hash | None:
         """The hash of the thing itself."""
-        return self.log.current()["content"]
+        return self.log.current_state()["content"]
 
     @property
     def depends(self) -> dict[Name, Hash]:
         """Each name it uses, and the version it's pinned to."""
-        return dict(self.log.current()["depends"])
+        return dict(self.log.current_state()["depends"])
 
     @property
     def hash(self) -> Hash:
         """Its pedigree: the hash of its content and all its pins."""
-        state = self.log.current()
-        return hash_of(state["content"], state["depends"])
+        state = self.log.current_state()
+        return hash_of_node(state["content"], state["depends"])
 
-    def spec(self) -> Spec:
-        state = self.log.current()
+    def spec(self) -> NodeSpec:
+        state = self.log.current_state()
         # Copied: the log steps its state in place, so a kept dict would change.
-        return Spec(state["content"], dict(state["depends"]))
+        return NodeSpec(state["content"], dict(state["depends"]))
 
     # --- writing ---
 
@@ -183,16 +183,16 @@ class Dependent(Value):
 # region: a set of dependents, the reactive part
 
 
-def components(nodes: Mapping[Name, Node]) -> list[list[Name]]:
+def find_components(nodes: Mapping[Name, Node]) -> list[list[Name]]:
     """The nodes grouped into strongly connected components (a cycle, or
     one node), each after the components it uses (Tarjan's algorithm,
     without recursion, so deep chains are fine)."""
-    return _core.components(nodes)
+    return _core.find_components(nodes)
 
 
 def dependency_order(nodes: Mapping[Name, Node]) -> list[Name]:
     """The names, each after the ones it uses (cycles kept together)."""
-    return [name for members in components(nodes) for name in members]
+    return [name for members in find_components(nodes) for name in members]
 
 
 def component_hash(
@@ -202,14 +202,16 @@ def component_hash(
     return _core.component_hash(nodes, list(members), dict(current))
 
 
-def plan(nodes: Mapping[Name, Node], external: Pins = {}) -> dict[Name, Spec]:
+def plan_updates(
+    nodes: Mapping[Name, Node], external: Pins = {}
+) -> dict[Name, NodeSpec]:
     """What every node should be. Its content stays; each pin on another
     node is set to that node's planned hash (or, inside a cycle, the
     cycle's component hash); each pin on an `external` name is set to that
     version, or dropped if it's None. Pins on names in neither are kept as
     they are. Nothing is written: each node's `become` makes it so."""
-    planned = _core.plan(nodes, dict(external))
-    return {name: Spec(content, depends) for name, (content, depends) in planned}
+    planned = _core.plan_updates(nodes, dict(external))
+    return {name: NodeSpec(content, depends) for name, (content, depends) in planned}
 
 
 # endregion
