@@ -30,20 +30,19 @@ import json
 import shlex
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
-from pathlib import Path
 from typing import Any, Literal
 
-from fancy_types.change import Change, Hash
-from fancy_types.versioned import Memo, Versioned
-
-from .commands import NothingToCommit, delete_work_file, write_work_file
-from .objects import (
+from fancy_data_store.objects import (
     Id,
     load_blob,
     read_kind,
     save_blob,
     save_value,
 )
+from fancy_types.change import Change, Hash
+from fancy_types.versioned import Memo, Versioned
+
+from .commands import NothingToCommit, delete_work_file, write_work_file
 from .repo import (
     Repo,
     RepoError,

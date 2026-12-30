@@ -3,10 +3,9 @@
 import json
 import unittest
 
-from fancy_types.hashing import is_hash
-
 from conflux.vcs import domains as dom
-from conflux.vcs.objects import instance_id
+from fancy_data_store.objects import instance_id
+from fancy_types.hashing import is_hash
 from test_vcs_cli import Sandbox
 
 FILES = {"src/a.py": "b1", "src/pkg/b.py": "b2", "docs/i.md": "b3", "top": "b4"}

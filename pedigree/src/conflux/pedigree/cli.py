@@ -30,10 +30,11 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from fancy_types.hashing import short_of
+
 from . import store as st
 from . import store_versioning as sv
 from . import workbook as wb

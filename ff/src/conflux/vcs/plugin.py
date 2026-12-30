@@ -38,9 +38,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, get_args
 
-from fancy_types.lists import as_list  # noqa: F401 (plugins import it from here)
-
 from fancy_types.hashing import short_of
+from fancy_types.lists import as_list  # noqa: F401 (plugins import it from here)
 
 from .repo import Repo
 

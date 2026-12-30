@@ -4,10 +4,10 @@ import random
 import unittest
 
 from conflux.vcs import commands as cmd
-from conflux.vcs.files import Line, insert_with_ids, render
-from conflux.vcs.history import tree_at
-from conflux.vcs.objects import load_commit
 from conflux.vcs.repo import RepoError, head_commit, init_repo, order_of, resolve
+from fancy_data_store.files import Line, insert_with_ids, render
+from fancy_data_store.history import tree_at
+from fancy_data_store.objects import load_commit
 from test_vcs_cli import Sandbox
 
 

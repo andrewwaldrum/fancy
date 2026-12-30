@@ -29,10 +29,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from fancy_types.change import OrderKey, clock_order
-from fancy_types.store import Refs, dir_refs
-
-from .objects import (
+from fancy_data_store.objects import (
     Files,
     Id,
     blob_id,
@@ -41,6 +38,8 @@ from .objects import (
     load_instance,
     read_object,
 )
+from fancy_types.change import OrderKey, clock_order
+from fancy_types.store import Refs, dir_refs
 
 DIR = ".cc"
 IGNORE_FILE = ".ccignore"

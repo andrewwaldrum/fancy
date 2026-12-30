@@ -1,16 +1,17 @@
-"""SourceControl: what the rest of conflux asks of a repository.
+"""SourceControl: what's asked of a repository of files.
 
-One interface, two implementations: `GitUtil` (git_util.py) and `CitUtil`
-(cit_util.py). Everything is read as data: a revision's files come
+One interface: `GitUtil` (git_util.py) here, and others where they live
+(ff's `CitUtil`). Everything is read as data: a revision's files come
 straight out of the repository's objects, never checked out.
 
-    find_source_control(start)   the nearest repository at or above start
+    find_source_control(start, kinds)   the nearest repository at or above
+                                        start, of one of those kinds
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -74,18 +75,20 @@ def is_under(path: str, roots: Iterable[str]) -> bool:
     return False
 
 
-def find_source_control(start: Path = Path(".")) -> SourceControl:
-    """The nearest repository at or above `start`: cit or git.
+def find_source_control(
+    start: Path = Path("."), kinds: Sequence[type[SourceControl]] | None = None
+) -> SourceControl:
+    """The nearest repository at or above `start`, of one of `kinds` (git by
+    default); in one folder, the first kind listed wins.
 
     Raises:
         SourceControlError: If there is none.
     """
-    from .cit_util import CitUtil
     from .git_util import GitUtil
 
     start = start.resolve()
     for folder in (start, *start.parents):
-        for kind in (CitUtil, GitUtil):
+        for kind in kinds or (GitUtil,):
             if (folder / kind.marker).exists():
                 return kind(folder)
     raise SourceControlError(f"no repository at or above {start}")

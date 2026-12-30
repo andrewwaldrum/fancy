@@ -1,10 +1,23 @@
-"""CitUtil: a cit repository as a SourceControl, read from its objects."""
+"""CitUtil: a cit repository as a SourceControl, read from its objects.
+
+    find_source_control(start)   the nearest cit or git repository
+"""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from .base import BlobId, RepoPath, SourceControl, SourceControlError, is_under
+from pathlib import Path
+
+from fancy_data_store.source_control import GitUtil
+from fancy_data_store.source_control import find_source_control as find_kind
+from fancy_data_store.source_control.base import (
+    BlobId,
+    RepoPath,
+    SourceControl,
+    SourceControlError,
+    is_under,
+)
 
 
 @dataclass(frozen=True)
@@ -20,8 +33,8 @@ class CitUtil(SourceControl):
             raise SourceControlError(str(error)) from None
 
     def list_files(self, rev: str) -> dict[RepoPath, BlobId]:
-        from conflux.vcs.objects import load_commit, load_instance
         from conflux.vcs.repo import RepoError, resolve
+        from fancy_data_store.objects import load_commit, load_instance
 
         repo = self.open()
         try:
@@ -32,7 +45,7 @@ class CitUtil(SourceControl):
         return {RepoPath(path): blob_id for path, blob_id in files.items()}
 
     def read_blobs(self, blob_ids: Iterable[BlobId]) -> dict[BlobId, bytes]:
-        from conflux.vcs.objects import load_blob
+        from fancy_data_store.objects import load_blob
 
         objects = self.open().objects
         return {b: load_blob(objects, b) for b in set(blob_ids)}
@@ -58,3 +71,16 @@ class CitUtil(SourceControl):
         found = status(self.open())
         changed = [*found.staged, *found.unstaged]
         return any(is_under(p, list(paths)) for p in changed)
+
+
+SOURCE_CONTROLS: tuple[type[SourceControl], ...] = (CitUtil, GitUtil)
+"""The kinds cit reads: itself, then git (a cit repository in a git one wins)."""
+
+
+def find_source_control(start: Path = Path(".")) -> SourceControl:
+    """The nearest cit or git repository at or above `start`.
+
+    Raises:
+        SourceControlError: If there is none.
+    """
+    return find_kind(start, SOURCE_CONTROLS)

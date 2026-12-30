@@ -11,9 +11,9 @@ from collections import Counter
 from conflux.vcs import commands as cmd
 from conflux.vcs import completers
 from conflux.vcs.blame import NotInRevision
-from conflux.vcs.history import log_order
 from conflux.vcs.plugin import Command, Context
 from conflux.vcs.repo import resolve
+from fancy_data_store.history import log_order
 
 
 def lines_by_author(ctx: Context, tip: str) -> Counter:

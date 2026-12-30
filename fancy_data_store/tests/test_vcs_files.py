@@ -3,9 +3,7 @@
 import random
 import unittest
 
-from fancy_types.change import Change, ordered
-from fancy_types.hashing import short_of
-from conflux.vcs.files import (
+from fancy_data_store.files import (
     UnknownLine,
     apply_change,
     encode_edit,
@@ -13,6 +11,8 @@ from conflux.vcs.files import (
     touched,
     tree_edit,
 )
+from fancy_types.change import Change, ordered
+from fancy_types.hashing import short_of
 
 
 def edit(tree, files, clock, replica="a"):

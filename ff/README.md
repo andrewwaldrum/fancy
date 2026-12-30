@@ -9,8 +9,7 @@ renames in [PLAN.md](../PLAN.md). Two tools plug into it:
 
 ```
 ff/
-  src/conflux/vcs/             cit: objects, files CRDT, history, repo, commands, cli
-  src/conflux/source_control/  git and cit behind one interface (SourceControl)
+  src/conflux/vcs/             cit: repo, commands, cli, plugins; cit_util (cit as a SourceControl)
   examples/                    runnable examples, and example plugins
   benchmarks/                  performance benchmarks and their reports
   scripts/                     cc_snapshot.py (a git repository as a cit one), ez_cit
@@ -23,6 +22,9 @@ Run from this directory, in the checkout's venv (`source init.sh` activates it):
 python examples/cc_example.py
 pytest -q
 ```
+
+Its plumbing (objects, the files CRDT, history, and reading git) is
+[fancy_data_store](../fancy_data_store/README.md).
 
 Squashing and keyframes (making a history smaller) are fancy_types'; see
 its README.

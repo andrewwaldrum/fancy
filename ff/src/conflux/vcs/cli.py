@@ -26,16 +26,25 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+from fancy_data_store.objects import MissingObject
+
 from . import commands as cmd
 from . import journal as jr
 from . import registry as reg
 from . import serve as srv
 from .complete import SHELLS, complete, global_prefix, script
-from .objects import MissingObject
 from .plugin import CliError, Command, Context, format_time, require
 from .registry import Registry, Source
-from .repo import ORDERS, Repo, RepoError, init_repo, locked, open_repo
-from .repo import read_config, write_config
+from .repo import (
+    ORDERS,
+    Repo,
+    RepoError,
+    init_repo,
+    locked,
+    open_repo,
+    read_config,
+    write_config,
+)
 
 # ===================================================================
 # Who and when

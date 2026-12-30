@@ -15,13 +15,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from fancy_types import domains as core
+from fancy_data_store.objects import Files, Id, instance_id
 from fancy_types.domains import *  # noqa: F401,F403 (this module extends it)
 from fancy_types.domains import JSON, Configuration, Domain, KindRule, register_kind
-
 from fancy_types.hashing import short_of
 
-from .objects import Files, Id, instance_id
+from fancy_types import domains as core
 
 SHORT_HASH = 12
 

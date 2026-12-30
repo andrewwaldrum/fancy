@@ -3,17 +3,19 @@
 An issue tracker: Markdown files in `.ii/`, a repository of its own kept
 by [ff](../ff/README.md), with links between items (parents, blockers,
 commits, paths). `ii X` is `cit issues X`. Its code still sits in ff's
-`conflux.vcs` package (tracker, graph, ii, plugins/issues), until the
+`conflux.vcs` package (tracker, ii, plugins/issues), until the
 renames in [PLAN.md](../PLAN.md).
 
 ```
 ii/
   src/conflux/vcs/tracker.py          items, links, templates, its own repository
-  src/conflux/vcs/graph.py            dependency graphs: cycles, what's ready or blocked
   src/conflux/vcs/ii.py               the `ii` command: `cit issues ...`
   src/conflux/vcs/plugins/issues.py   the `issues` command, an ff plugin
   tests/                              unittest suite (uses ff's test Sandbox)
 ```
+
+Its dependency questions (cycles, what's ready or blocked) are
+`fancy_types.graph`'s; its items' history is read with fancy_data_store.
 
 Run from this directory, in the checkout's venv: `pytest -q`.
 

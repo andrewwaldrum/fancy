@@ -18,9 +18,9 @@ from pathlib import Path
 from conflux.vcs import commands as cmd
 from conflux.vcs import completers as comp
 from conflux.vcs import series as ser
-from conflux.vcs.objects import Commit, Id
 from conflux.vcs.plugin import CliError, Command, Context, format_time, short
 from conflux.vcs.repo import Repo
+from fancy_data_store.objects import Commit, Id
 
 STDIO = "-"
 

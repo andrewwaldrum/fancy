@@ -6,8 +6,8 @@
 #
 # Installs uv and black with Homebrew, makes .venv on python3.15 (kept if it
 # is there), and installs pytest and maturin into it, then the projects
-# editable: fancy_types (which builds the Rust core for this Python), ff,
-# pedigree, ii and star_seed. Run it again whenever; each step is safe to repeat.
+# editable: fancy_types (which builds the Rust core for this Python),
+# fancy_data_store, ff, pedigree, ii and star_seed. Run it again whenever; each step is safe to repeat.
 # It changes no file in the checkout but .venv and fancy_types' built core.
 
 # why="Today scripts run on 3.12 and Homebrew's `pytest` runs on 3.15, so each Rust
@@ -19,8 +19,8 @@
 # - `brew install uv black`. Black on PATH fixes the `format_file` hook, which
 #   finds no black today and errors on every Python edit.
 # - Makes `.venv` at the root on python3.15 (`.gitignore` already has `.venv/`).
-# - Installs pytest and maturin into it, then fancy_types, ff, pedigree, ii
-#   and star_seed editable in one resolve, so the others find `fancy-types`
+# - Installs pytest and maturin into it, then fancy_types, fancy_data_store,
+#   ff, pedigree, ii and star_seed editable in one resolve, so the others find `fancy-types`
 #   (and each other) here, not on PyPI.
 #   Installing fancy_types editable builds the core for 3.15 into
 #   `src/fancy_types/`.
@@ -81,6 +81,7 @@ function setup_python()
     # One resolve, so the others find fancy-types (and each other) here, not on PyPI.
     uv pip install --python "$_root/.venv/bin/python" pytest maturin \
         -e "$_root/fancy_types" \
+        -e "$_root/fancy_data_store" \
         -e "$_root/ff" \
         -e "$_root/pedigree" \
         -e "$_root/ii" \

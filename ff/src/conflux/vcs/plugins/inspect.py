@@ -5,14 +5,13 @@ from __future__ import annotations
 import json
 import sys
 
-from fancy_types.change import Change
-from fancy_types.hashing import short_of
-
 from conflux.vcs import commands as cmd
 from conflux.vcs import completers as comp
-from conflux.vcs.files import touched
-from conflux.vcs.objects import find_prefix, read_object
 from conflux.vcs.plugin import CliError, Command, Context, short
+from fancy_data_store.files import touched
+from fancy_data_store.objects import find_prefix, read_object
+from fancy_types.change import Change
+from fancy_types.hashing import short_of
 
 
 def rev_option(p) -> None:

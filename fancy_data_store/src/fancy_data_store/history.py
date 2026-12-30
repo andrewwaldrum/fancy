@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from fancy_types.change import Change, OrderKey, ordered, replay, find_required
+from fancy_types.change import Change, OrderKey, find_required, ordered, replay
 
 from .files import Tree, apply_change, render, touched
 from .objects import (

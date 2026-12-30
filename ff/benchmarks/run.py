@@ -40,6 +40,10 @@ HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parent
 sys.path[:0] = [str(HERE), str(PROJECT / "src")]
 
+from conflux.vcs.cit_util import find_source_control  # noqa: E402
+from conflux.vcs.cli import run_captured  # noqa: E402
+from conflux.vcs.repo import DIR  # noqa: E402
+from fancy_data_store.source_control import SourceControlError  # noqa: E402
 from generate import (  # noqa: E402
     KB,
     MB,
@@ -53,10 +57,6 @@ from generate import (  # noqa: E402
     parse_size,
     show_size,
 )
-
-from conflux.source_control import SourceControlError, find_source_control  # noqa: E402
-from conflux.vcs.cli import run_captured  # noqa: E402
-from conflux.vcs.repo import DIR  # noqa: E402
 
 REPORTS = HERE / "reports"
 

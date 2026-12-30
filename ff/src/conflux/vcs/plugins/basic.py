@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from conflux.vcs import commands as cmd
 from conflux.vcs import completers as comp
-from conflux.vcs.history import log_order
-from conflux.vcs.objects import Commit, Id, load_commit, subject_of
 from conflux.vcs.plugin import CliError, Command, Context, as_list, format_time, short
 from conflux.vcs.repo import (
     Repo,
@@ -15,6 +13,8 @@ from conflux.vcs.repo import (
     resolve,
     status,
 )
+from fancy_data_store.history import log_order
+from fancy_data_store.objects import Commit, Id, load_commit, subject_of
 from fancy_types.hashing import short_of
 
 # ===================================================================

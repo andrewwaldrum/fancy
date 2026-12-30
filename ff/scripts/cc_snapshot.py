@@ -19,10 +19,10 @@ import getpass
 import shutil
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
-from collections.abc import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -32,12 +32,12 @@ COUNTDOWN = 5
 from conflux.vcs import commands as cc  # noqa: E402
 from conflux.vcs import journal as jr  # noqa: E402
 from conflux.vcs.cli import execute  # noqa: E402
-from conflux.source_control import (  # noqa: E402
+from conflux.vcs.repo import DIR, Repo, RepoError, init_repo  # noqa: E402
+from fancy_data_store.source_control import (  # noqa: E402
     GitUtil,
     SourceControlError,
     find_git_root,
 )
-from conflux.vcs.repo import DIR, Repo, RepoError, init_repo  # noqa: E402
 
 RelPath = Path
 

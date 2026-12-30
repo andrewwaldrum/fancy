@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fancy-data-store"
+version = "0.1.0"
+description = "Versioned data at rest: content-addressed objects and their histories, the plumbing under ff; built on fancy_types."
+requires-python = ">=3.10"
+dependencies = ["fancy-types"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+markers = ["performance: a timing with a bound; scripts/test_performance runs these"]
+addopts = "-m 'not performance'"
+testpaths = ["tests"]
+pythonpath = ["src", "../fancy_types/src"]
+
+[tool.black]
+line-length = 88
+target-version = ["py310"]

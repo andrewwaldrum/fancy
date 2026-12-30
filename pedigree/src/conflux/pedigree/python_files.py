@@ -4,7 +4,7 @@ Not conflux's `vcs.files.Tree` (a file as a CRDT of lines): this is just
 each file's text, keyed by path relative to where the command runs, and
 how to name the module each one is imported as. It comes from the work
 tree, or from a revision read straight out of the nearest repository's
-objects (cit or git, see `conflux.source_control`): nothing is checked
+objects (cit or git, see `fancy_data_store.source_control`): nothing is checked
 out or written to disk.
 
     read_python_files(paths)            from disk
@@ -18,8 +18,9 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath
 
+from conflux.vcs.cit_util import find_source_control
+from fancy_data_store.source_control import SourceControlError, is_under
 from fancy_types.lists import as_list
-from conflux.source_control import SourceControlError, find_source_control, is_under
 
 SKIPPED_DIRS = frozenset({"__pycache__", "build", "dist", "node_modules"})
 

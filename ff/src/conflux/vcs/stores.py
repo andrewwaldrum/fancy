@@ -15,9 +15,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from fancy_data_store.objects import Id
+
 from . import commands as cmd
 from . import domains as dom
-from .objects import Id
 from .repo import Repo, init_repo, is_repo_dir, locked, open_repo
 
 
@@ -41,11 +42,6 @@ def declare(project: Repo, path: str, name: str) -> bool:
     name = name if name not in taken else f"{name}-store"
     cmd.edit_domains(project, lambda ds: dom.add(ds, dom.Domain(name, "store", path)))
     return True
-
-
-def open_store(project: Repo, path: str) -> Repo | None:
-    root = project.root / path
-    return open_repo(root) if is_repo_dir(root) else None
 
 
 def commit_all(repo: Repo, message: str, *, author: str, time: int) -> Id | None:

@@ -36,10 +36,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal, get_args
 
-from fancy_types.change import Change, OrderKey, ordered
-
-from .blame import carried_origins, holders, own_origin
-from .files import (
+from fancy_data_store.files import (
     ABSENT,
     Edit,
     FileOps,
@@ -53,8 +50,17 @@ from .files import (
     render,
     touched,
 )
-from .history import build, change_ids, load_changes, next_clock, save_tree
-from .objects import Commit, Id
+from fancy_data_store.history import (
+    build,
+    change_ids,
+    load_changes,
+    next_clock,
+    save_tree,
+)
+from fancy_data_store.objects import Commit, Id
+from fancy_types.change import Change, OrderKey, ordered
+
+from .blame import carried_origins, holders, own_origin
 
 Strategy = Literal["blame", "diff"]
 STRATEGIES: tuple[str, ...] = get_args(Strategy)

@@ -28,7 +28,7 @@ it has its own history and remotes. Edits to the files are committed in
 `.ii` the next time the tracker is used (or by `cit serve`).
 
 This module reads and writes the files and answers questions about them;
-graph.py answers the dependency questions.
+fancy_types.graph answers the dependency questions.
 """
 
 from __future__ import annotations
@@ -42,19 +42,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import commands as cmd
-from . import domains as dom
-from . import graph
+from fancy_data_store.history import walk
+from fancy_data_store.objects import Commit, Id
+
+from fancy_types import graph
+
 from . import stores
-from .history import walk
-from .objects import Commit, Id
 from .repo import (
     Repo,
     RepoError,
-    init_repo,
     is_repo_dir,
     list_refs,
-    locked,
     open_repo,
     status,
 )
@@ -246,16 +244,6 @@ def require_store(project: Repo) -> Store:
     return store
 
 
-def store_domains(project: Repo) -> list[dom.Domain]:
-    return stores.store_domains(project, STORE)
-
-
-def declare(project: Repo) -> bool:
-    """Declares .ii as a store domain, unless it is. Returns whether it
-    was added."""
-    return stores.declare(project, STORE, DOMAIN)
-
-
 def setup(root: Path) -> None:
     """The starting files of a new tracker."""
     for name, text in STARTING_TEMPLATES.items():
@@ -284,9 +272,6 @@ def write_file(path: Path, text: str) -> None:
     path.write_text(text)
 
 
-commit_all = stores.commit_all
-
-
 def save_edits(store: Store, *, author: str, time: int) -> Id | None:
     """Commits edits made to the files since the tracker last ran."""
     st = status(store.repo)
@@ -294,7 +279,7 @@ def save_edits(store: Store, *, author: str, time: int) -> Id | None:
     if not changed:
         return None
     names = ", ".join(Path(p).stem for p in changed[:5])
-    return commit_all(store.repo, f"edit {names}", author=author, time=time)
+    return stores.commit_all(store.repo, f"edit {names}", author=author, time=time)
 
 
 def load_items(store: Store) -> dict[ItemId, Item]:
@@ -368,7 +353,7 @@ def new_item(
     text = f"title: {title}\n{text}"
     path = store.items_dir / f"{item_id}.md"
     write_file(path, text)
-    commit_all(store.repo, f"new {item_id}: {title}", author=author, time=time)
+    stores.commit_all(store.repo, f"new {item_id}: {title}", author=author, time=time)
     return parse_item(path, text, store.settings.links)
 
 
@@ -384,7 +369,7 @@ def edit(
     """Applies a change to an item's file and commits it."""
     text = change(item.path.read_text())
     write_file(item.path, text)
-    commit_all(store.repo, message, author=author, time=time)
+    stores.commit_all(store.repo, message, author=author, time=time)
     return parse_item(item.path, text, store.settings.links)
 
 
@@ -549,5 +534,5 @@ def import_items(
                 body if new == old else with_field(body, "was", old),
             )
     added = sum(1 for v in result.values() if v)
-    commit_all(store.repo, f"import {added} item(s)", author=author, time=time)
+    stores.commit_all(store.repo, f"import {added} item(s)", author=author, time=time)
     return result

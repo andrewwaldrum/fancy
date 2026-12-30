@@ -30,10 +30,10 @@ from pathlib import Path
 import pytest
 
 from . import store as st
-from .store_versioning import commit_store
+from .python_files import is_package_on_disk, module_name
 from .scan import scan
 from .state import Pedigree, closure, observe
-from .python_files import is_package_on_disk, module_name
+from .store_versioning import commit_store
 
 TAG = "Tested.Unit"
 PARAMETERS = re.compile(r"\[.*\]$")

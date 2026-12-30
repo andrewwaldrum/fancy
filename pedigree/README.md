@@ -83,8 +83,9 @@ scripts/echo_notice step "what"    # "[step] what", in colour on a terminal
 scripts/replace_once FILE OLD NEW  # replace the first OLD, literally
 ```
 
-Revisions are read through `conflux.source_control`: `find_source_control`
-gives the nearest repository as a `GitUtil` or a `CitUtil`, which answer the
+Revisions are read through fancy_data_store's `source_control`: ff's
+`find_source_control` (`conflux.vcs.cit_util`) gives the nearest repository
+as a `GitUtil` or a `CitUtil`, which answer the
 same questions (`list_files(rev)`, `read_blobs`, `read_files(rev)`,
 `list_work_files`, `head_commit`, `current_branch`, `is_dirty(paths)`), so
 pedigree, `cc_snapshot.py`, and the benchmarks never call git themselves.

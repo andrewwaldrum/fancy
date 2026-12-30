@@ -14,14 +14,8 @@ from functools import partial
 from pathlib import Path
 from typing import Literal
 
-from fancy_types.change import Change
-
-from . import domains as dom
-from . import history as hist
-from . import squash as sq
-from .blame import BlameLine, NotInRevision, blame
-from .files import apply_change, as_text, encode_edit, render, tree_edit
-from .objects import (
+from fancy_data_store.files import apply_change, as_text, encode_edit, render, tree_edit
+from fancy_data_store.objects import (
     Commit,
     Files,
     Id,
@@ -37,9 +31,15 @@ from .objects import (
     save_instance,
     write_raw,
 )
+from fancy_types.change import Change
+
+from fancy_data_store import history as hist
+
+from . import domains as dom
+from . import squash as sq
+from .blame import BlameLine, NotInRevision, blame
 from .repo import (
     DIR,
-    is_repo_dir,
     Repo,
     RepoError,
     advance_head,
@@ -50,6 +50,7 @@ from .repo import (
     head_files,
     init_repo,
     is_bare,
+    is_repo_dir,
     list_refs,
     open_repo,
     order_of,

@@ -26,9 +26,10 @@ Separate projects in one checkout. Run each one's commands from its own folder. 
 | folder | what | needs |
 |---|---|---|
 | `fancy_types` | conflict-free data types, on a Rust core | the core built |
-| `ff` | version control (command `cit` for now) | `fancy_types` |
-| `pedigree` | a hash per Python definition, and tags on them | `fancy_types`, `ff` |
-| `ii` | issue tracking, an `ff` plugin | `fancy_types`, `ff` |
+| `fancy_data_store` | versioned data at rest: objects, histories, reading git; ff's plumbing | `fancy_types` |
+| `ff` | version control (command `cit` for now): the porcelain | `fancy_data_store` |
+| `pedigree` | a hash per Python definition, and tags on them | `fancy_data_store`, `ff` |
+| `ii` | issue tracking, an `ff` plugin | `fancy_data_store`, `ff` |
 | `star_seed` | the game, its peers synced by `fancy_types` | `fancy_types` |
 
 `ff`, `pedigree` and `ii` were one project, conflux: their code still shares the `conflux` namespace package (`conflux.vcs`, `conflux.pedigree`) until the renames in `PLAN.md`.
@@ -37,7 +38,7 @@ Separate projects in one checkout. Run each one's commands from its own folder. 
 
 ## Commands
 - One test file, from the project's folder: `pytest -q tests/test_vcs_cli.py`
-- `fancy_types`, `ff`, `pedigree`, `ii`: `pytest -q` (seconds each)
+- `fancy_types`, `fancy_data_store`, `ff`, `pedigree`, `ii`: `pytest -q` (seconds each)
 - `star_seed`: `pytest -q tests` (over a minute; name one file while working)
 - Rust, in `fancy_types`: `cargo test`, `cargo clippy --workspace`, `cargo fmt`
 - Build the core, in `fancy_types`: `scripts/build_core` (for the venv's Python)
@@ -46,6 +47,6 @@ Separate projects in one checkout. Run each one's commands from its own folder. 
 
 ## Gotchas
 - Python loads a built copy of the Rust. After changing Rust, build it again before running Python, or the tests check the old code.
-- A change to `fancy_types` can break `ff`, `pedigree`, `ii` and `star_seed`: run their tests too. A change to `ff` can break `pedigree` and `ii`.
+- A change breaks what's built on it, so run their tests too: `fancy_types` is under all the others (`star_seed` included), `fancy_data_store` under `ff`, `pedigree` and `ii`, and `ff` under `pedigree` and `ii`.
 - Name a content address `hash`, not `digest`.
 - Hashes and stores have no backwards compatibility: make old ones again, don't write migrations.

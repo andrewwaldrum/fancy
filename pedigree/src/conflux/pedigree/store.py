@@ -34,11 +34,13 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from fancy_types import domains as dom
+from conflux.vcs.cit_util import find_source_control
+from fancy_data_store.source_control import SourceControlError
 from fancy_types.dependent import Dependent, NodeSpec
 from fancy_types.hashing import Hash, is_hash
 from fancy_types.lists import as_list
-from conflux.source_control import SourceControlError, find_source_control
+
+from fancy_types import domains as dom
 
 from .state import Pedigree, empty
 

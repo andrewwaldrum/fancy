@@ -1,7 +1,6 @@
-"""The issue tracker: graph.py, tracker.py, the issues plugin, and ii."""
+"""The issue tracker: tracker.py, the issues plugin, and ii."""
 
 import io
-import json
 import os
 import subprocess
 import sys
@@ -9,7 +8,6 @@ import unittest
 from pathlib import Path
 
 from conflux.vcs import cli, ii
-from conflux.vcs import graph as g
 from conflux.vcs import registry as reg
 from conflux.vcs import serve as srv
 from conflux.vcs import tracker as tr
@@ -17,30 +15,6 @@ from conflux.vcs.complete import complete
 from conflux.vcs.repo import open_repo
 from sources import python_path
 from test_vcs_cli import Sandbox
-
-
-class GraphTests(unittest.TestCase):
-    EDGES = (
-        g.Edge("a", "depends", "b"),
-        g.Edge("b", "depends", "c"),
-        g.Edge("a", "depends", "d"),
-        g.Edge("x", "parent", "a"),
-    )
-
-    def test_walk(self):
-        found = list(g.walk(self.EDGES, "a", "depends"))
-        self.assertEqual(found, [("b", 1), ("c", 2), ("d", 1)])
-        self.assertEqual(
-            g.reachable(self.EDGES, "c", "depends", reverse=True), ["b", "a"]
-        )
-        self.assertEqual(g.sources(self.EDGES, "a", "parent"), ["x"])
-
-    def test_cycles_and_waiting(self):
-        self.assertEqual(g.cycles(self.EDGES, "depends"), [])
-        looped = self.EDGES + (g.Edge("c", "depends", "a"),)
-        self.assertEqual(g.cycles(looped, "depends"), [["a", "b", "c"]])
-        done = {"c"}.__contains__
-        self.assertEqual(g.waiting_on(self.EDGES, "a", "depends", done), ["b", "d"])
 
 
 class ItemFileTests(unittest.TestCase):

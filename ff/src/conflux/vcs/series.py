@@ -25,14 +25,14 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from fancy_types.change import Change, OrderKey, ordered
-
-from fancy_types.hashing import short_of
-
-from . import history as hist
-from .commands import files_of, require_clean, switch_files
-from .files import ID_LENGTH, LineId, UnknownLine, decode_edit, line_change
-from .objects import (
+from fancy_data_store.files import (
+    ID_LENGTH,
+    LineId,
+    UnknownLine,
+    decode_edit,
+    line_change,
+)
+from fancy_data_store.objects import (
     Commit,
     Id,
     load_instance,
@@ -40,6 +40,12 @@ from .objects import (
     save_commit,
     subject_of,
 )
+from fancy_types.change import Change, OrderKey, ordered
+from fancy_types.hashing import short_of
+
+from fancy_data_store import history as hist
+
+from .commands import files_of, require_clean, switch_files
 from .repo import (
     Repo,
     RepoError,

@@ -18,13 +18,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fancy_data_store.files import (
+    ID_LENGTH,
+    decode_edit,
+    line_change,
+    live_lines,
+    touched,
+)
+from fancy_data_store.history import build, change_ids, load_changes, walk
+from fancy_data_store.objects import Commit, Id
 from fancy_types.change import Change, OrderKey, ordered
-
 from fancy_types.hashing import short_of
-
-from .files import ID_LENGTH, decode_edit, line_change, live_lines, touched
-from .history import build, change_ids, load_changes, walk
-from .objects import Commit, Id
 
 
 class NotInRevision(LookupError):

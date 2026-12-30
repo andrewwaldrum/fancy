@@ -32,11 +32,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TextIO
 
+from fancy_data_store.history import log_order
 from fancy_types.hashing import short_of
 
 from . import commands as cmd
 from . import journal as jr
-from .history import log_order
 from .repo import (
     Repo,
     RepoError,

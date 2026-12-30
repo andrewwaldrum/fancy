@@ -9,7 +9,6 @@ from pathlib import Path
 from unittest import mock
 
 from conflux.vcs.cli import main
-from conflux.vcs.objects import load_commit
 from conflux.vcs.repo import (
     head_commit,
     open_repo,
@@ -18,6 +17,7 @@ from conflux.vcs.repo import (
     write_config,
     write_ref,
 )
+from fancy_data_store.objects import load_commit
 
 
 class Sandbox(unittest.TestCase):

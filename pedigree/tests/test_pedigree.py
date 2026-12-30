@@ -9,14 +9,13 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from fancy_types.hashing import json_hash
-
 from conflux.pedigree import empty, observe, pedigrees, scan
 from conflux.pedigree import store as st
 from conflux.pedigree import workbook as wb
-from conflux.pedigree.scan import scan_python_files
 from conflux.pedigree.cli import main
 from conflux.pedigree.link import UNKNOWN, index, match, needs
+from conflux.pedigree.scan import scan_python_files
+from fancy_types.hashing import json_hash
 from sources import python_path
 
 AB12, CD34 = json_hash("ab12"), json_hash("cd34")
@@ -385,8 +384,8 @@ class CommandTests(Fixture):
 class VcsTests(Fixture):
     def test_init_makes_a_cit_store_and_writes_commit(self):
         from conflux.vcs import commands as cmd
-        from conflux.vcs.history import log_order
         from conflux.vcs.repo import head_commit, init_repo, open_repo, work_paths
+        from fancy_data_store.history import log_order
 
         project = init_repo(self.root)
         pp = self.root / ".pp"
