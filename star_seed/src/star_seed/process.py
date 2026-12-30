@@ -12,6 +12,11 @@
     POST /view      {"x": X, "z": Z}: where the page's camera is, so the
                     world loads round it too (see render.py)
 
+A peer listens on this machine only, or with `lan` on every address, so
+a phone on the same network can show it (the iOS app, ios/). Its peers
+are on this machine, at 127.0.0.1; /config gives the page their URLs at
+the host the page reached, so the page finds them from anywhere.
+
 Three threads: the game loop (RUNTIME.ticks_per_second), the sync loop (pulls
 from every other peer each RUNTIME.sync_seconds), and the HTTP server. They
 share the game behind one lock; fetching over the network happens
@@ -28,7 +33,7 @@ import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlsplit
 
 from .net import (
     Remote,
@@ -65,21 +70,81 @@ from .world import generate_world
 from .config import RUNTIME
 
 
-def is_port_free(port: int) -> bool:
-    """Whether a peer could listen on a local port now (binding it as the
-    peer's server does)."""
+# region the host: where a peer listens, and where the page finds it
+
+Host = str
+LOOPBACK: Host = "127.0.0.1"
+EVERY_ADDRESS: Host = "0.0.0.0"
+LOOPBACK_NAMES = (LOOPBACK, "localhost", "::1")
+
+
+def listen_host_of(lan: bool) -> Host:
+    """Where a peer listens: on every address with `lan`, else this machine."""
+    return EVERY_ADDRESS if lan else LOOPBACK
+
+
+def lan_addresses() -> list[Host]:
+    """This machine's IPv4 addresses a phone on its network could use: its
+    name's first (its Wi-Fi or wired ones), then the default route's (which
+    may be a VPN's). Not the loopback; empty if it has none. Nothing is
+    sent: connecting a UDP socket only picks the route."""
+    found: list[Host] = []
+    try:
+        found += socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        pass
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))  # TEST-NET-1: never answered
+            found.append(probe.getsockname()[0])
+        except OSError:
+            pass
+    return [a for a in dict.fromkeys(found) if not a.startswith("127.")]
+
+
+def lan_address() -> Host:
+    """The address to show for this machine on its network, or the loopback."""
+    return next(iter(lan_addresses()), LOOPBACK)
+
+
+def url_at(url: str, host: Host) -> str:
+    """The URL with a loopback host swapped for `host`; any other as it is."""
+    parts = urlsplit(url)
+    if parts.hostname not in LOOPBACK_NAMES:
+        return url
+    named = f"[{host}]" if ":" in host else host
+    port = f":{parts.port}" if parts.port else ""
+    return parts._replace(netloc=f"{named}{port}").geturl()
+
+
+def views_seen_from(views: list[dict], host_header: str | None) -> list[dict]:
+    """The views as a page sees them that reached this peer by `host_header`
+    (the request's Host): the peers on this machine are at that host too."""
+    host = urlsplit(f"//{host_header}").hostname if host_header else None
+    if not host or host in LOOPBACK_NAMES:
+        return views
+    return [{**view, "url": url_at(view["url"], host)} for view in views]
+
+
+def is_port_free(port: int, host: Host = LOOPBACK) -> bool:
+    """Whether a peer could listen on a port at `host` now (binding it as
+    the peer's server does)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            probe.bind(("127.0.0.1", port))
+            probe.bind((host, port))
         except OSError:
             return False
     return True
 
 
-def ports_in_use(ports: list[int]) -> list[int]:
-    """The ports no peer could listen on now."""
-    return [port for port in ports if not is_port_free(port)]
+def ports_in_use(ports: int | list[int], host: Host = LOOPBACK) -> list[int]:
+    """The ports no peer could listen on at `host` now."""
+    ports = [ports] if isinstance(ports, int) else ports
+    return [port for port in ports if not is_port_free(port, host)]
+
+
+# endregion
 
 
 PAGE = Path(__file__).parent / "web" / "index.html"
@@ -221,7 +286,8 @@ class PeerHandler(BaseHTTPRequestHandler):
             self.send_body(PAGE.read_bytes(), "text/html; charset=utf-8")
         elif url.path == "/config":
             game = self.server.game
-            config = {"name": game.peer.name, "views": game.views}
+            views = views_seen_from(game.views, self.headers.get("Host"))
+            config = {"name": game.peer.name, "views": views}
             self.send_json(config)
         elif url.path == "/sync":
             query = parse_qs(url.query)
@@ -259,6 +325,7 @@ class PeerHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.BAD_REQUEST)
             return
         self.send_response(HTTPStatus.NO_CONTENT)
+        self.send_header("Access-Control-Allow-Origin", "*")  # the page posts to every peer
         self.end_headers()
 
     def send_body(self, body: bytes, kind: str) -> None:
@@ -303,10 +370,15 @@ def catch_up(peer: Peer, remotes: list[Remote]) -> None:
 
 
 def run_peer(
-    recipe: Recipe, port: int, others: list[tuple[str, str]], runs: Path
+    recipe: Recipe,
+    port: int,
+    others: list[tuple[str, str]],
+    runs: Path,
+    host: Host = LOOPBACK,
 ) -> None:
-    """Runs one peer until interrupted. `others` are (name, url) pairs.
-    Resumes from its store under `runs`, which it holds while it runs.
+    """Runs one peer, listening at `host`, until interrupted. `others` are
+    (name, url) pairs. Resumes from its store under `runs`, which it holds
+    while it runs.
 
     Raises:
         StoreError: If another process is running this peer.
@@ -324,15 +396,16 @@ def run_peer(
     if peer.ledger.base_clock != loaded:
         compact_store(store, peer.ledger)
     start_peer(peer)
-    views = [{"name": name, "url": f"http://127.0.0.1:{port}"}] + [
+    views = [{"name": name, "url": f"http://{LOOPBACK}:{port}"}] + [
         {"name": other, "url": url} for other, url in others
     ]
     game = PeerGame(peer, remotes, views, store)
     for loop in (game.tick_forever, game.sync_forever):
         threading.Thread(target=loop, daemon=True).start()
-    server = PeerServer(("127.0.0.1", port), game)
+    server = PeerServer((host, port), game)
     held_changes = peer.ledger.change_count()
-    print(f"{name}: http://127.0.0.1:{port}  store {store}  ({held_changes} changes)")
+    shown = lan_address() if host == EVERY_ADDRESS else LOOPBACK
+    print(f"{name}: http://{shown}:{port}  store {store}  ({held_changes} changes)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

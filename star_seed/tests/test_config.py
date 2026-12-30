@@ -375,7 +375,7 @@ def test_play_hands_its_options_to_its_peers(tmp_path, monkeypatch):
             pass
 
     monkeypatch.setattr(subprocess, "Popen", Child)
-    monkeypatch.setattr("star_seed.process.ports_in_use", lambda ports: [])
+    monkeypatch.setattr("star_seed.process.ports_in_use", lambda ports, host: [])
     argv = ["play", "--players", "2", "--terrain", "hills", "--caves", "worms"]
     assert cli.main(argv) == 0
     assert [a[4] for a in started] == ["you", "player-1"]
@@ -384,6 +384,30 @@ def test_play_hands_its_options_to_its_peers(tmp_path, monkeypatch):
         assert argv[argv.index("--caves") + 1] == "worms"
         assert argv[argv.index("--players") + 1] == "2"
 
+
+
+@pytest.mark.parametrize("lan", [False, True])
+def test_play_on_the_lan_listens_everywhere(monkeypatch, lan):
+    import subprocess
+
+    started, checked = [], []
+
+    class Child:
+        def __init__(self, argv):
+            started.append(argv)
+
+        def poll(self):
+            return 0
+
+        terminate = wait = lambda self: None
+
+    monkeypatch.setattr(subprocess, "Popen", Child)
+    monkeypatch.setattr(
+        "star_seed.process.ports_in_use", lambda ports, host: checked.append(host) or []
+    )
+    assert cli.main(["play", "--players", "2"] + (["--lan"] if lan else [])) == 0
+    assert checked == ["0.0.0.0" if lan else "127.0.0.1"]
+    assert all(("--lan" in argv) == lan for argv in started) and len(started) == 2
 
 def test_the_players_follow_the_config(tmp_path):
     from star_seed.session import peer_names, player_names, strategy_for

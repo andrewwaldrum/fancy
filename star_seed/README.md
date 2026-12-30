@@ -30,6 +30,7 @@ the sky over a far ridge: warm toward it, starry and cool away from it.
 scripts/star_seed play                 # you and each player a process; open http://127.0.0.1:8090
 scripts/star_seed play --seed 3        # another world
 scripts/star_seed play --players 5     # you and four bot players
+scripts/star_seed play --lan           # listen on the network too: for the iOS app
 scripts/star_seed headless --ticks 600 # the same peers in one process, no view
 scripts/star_seed replay runs/*        # each stored world's final state
 scripts/star_seed world_gen --seed 3   # the world options, the starts, and a map
@@ -38,6 +39,17 @@ scripts/star_seed play --config mine.json  # your own numbers (any action)
 scripts/build_native                   # the hot geometry in Rust (optional: needs cargo)
 pytest tests                           # (conftest finds fancy_types beside it)
 ```
+
+**On an iPhone or iPad.** `ios/` is an app that shows the game, full
+screen, with touch controls: a stick to fly, a finger dragged over the
+view to look or steer, a tap to follow (or blast, flying the ship), two
+fingers to pinch, and buttons for climbing, docking and the menus. The
+game still runs on the Mac: `play --lan` listens on the network and
+prints the addresses to type into the app (the phone on the same Wi-Fi;
+a VPN's address won't reach it). Open `ios/StarSeed.xcodeproj` in Xcode,
+pick your team under Signing (and a bundle identifier of your own if
+`fancy.starseed` is taken), and run it on the phone. The touch controls
+are the page's own, so `?touch=1` shows them in a desktop browser too.
 
 **World gen.** `world.terrain` is `salt_flat` (the default) or `hills`
 (the old rolling land, ridged mountains where it's high); `world.caves`

@@ -2,6 +2,7 @@
 
 python -m star_seed play                 a peer process for you and each player; open the page
 python -m star_seed play --seed 3        another world (its own store)
+python -m star_seed play --lan           listen on the network too: for the iOS app
 python -m star_seed peer NAME --port P --peer NAME=URL ...   one peer
 python -m star_seed headless --ticks 600 the peers in one process, no view
 python -m star_seed replay runs/*        each stored world's final state
@@ -16,6 +17,7 @@ so `play` gives its peers its own.
 from __future__ import annotations
 
 import argparse
+import socket
 import subprocess
 import sys
 import time
@@ -51,15 +53,18 @@ def recipe_of(seed: int, name: str) -> Recipe:
     return Recipe(name, WorldSpec(seed), name == YOU, strategy=strategy_for(name))
 
 
-def play(seed: int, config: Path | None, options: WorldGenOptions) -> int:
+def play(
+    seed: int, config: Path | None, options: WorldGenOptions, lan: bool = False
+) -> int:
     """You and the players (PLANS.players, you among them), each its own
-    process, linked over HTTP. Nothing starts if a port is taken."""
-    from .process import ports_in_use
+    process, linked over HTTP; with `lan`, listening on the network too.
+    Nothing starts if a port is taken."""
+    from .process import LOOPBACK, lan_addresses, listen_host_of, ports_in_use
 
     names = peer_names()
     ports = {n: RUNTIME.first_port + i for i, n in enumerate(names)}
-    urls = {n: f"http://127.0.0.1:{port}" for n, port in ports.items()}
-    busy = ports_in_use(list(ports.values()))
+    urls = {n: f"http://{LOOPBACK}:{port}" for n, port in ports.items()}
+    busy = ports_in_use(list(ports.values()), listen_host_of(lan))
     if busy:
         print(
             f"star_seed: port{'s' if len(busy) > 1 else ''} "
@@ -75,11 +80,15 @@ def play(seed: int, config: Path | None, options: WorldGenOptions) -> int:
         if config is not None:
             argv += ["--config", str(config.resolve())]
         argv += cli_flags_of(options) + ["--players", str(PLANS.players)]
+        argv += ["--lan"] if lan else []
         for other in names:
             if other != name:
                 argv += ["--peer", f"{other}={urls[other]}"]
         children.append(subprocess.Popen(argv))
     print(f"star_seed: open {urls[YOU]}  (seed {seed}; Ctrl-C stops all {len(names)})")
+    if lan:
+        hosts = [*lan_addresses(), socket.gethostname()]
+        print(f"  on the network (the iOS app): {'  '.join(f'{h}:{ports[YOU]}' for h in hosts)}")
     for name in names:
         print(f"  {name}: {store_of(RUNS, recipe_of(seed, name))}")
     try:
@@ -96,14 +105,15 @@ def play(seed: int, config: Path | None, options: WorldGenOptions) -> int:
 
 
 def run_one_peer(args) -> None:
-    from .process import ports_in_use, run_peer
+    from .process import listen_host_of, ports_in_use, run_peer
 
     others = [tuple(p.split("=", 1)) for p in args.peer]
-    if ports_in_use([args.port]):
+    host = listen_host_of(args.lan)
+    if ports_in_use(args.port, host):
         print(f"star_seed: port {args.port} in use", file=sys.stderr)
         sys.exit(1)
     try:
-        run_peer(recipe_of(args.seed, args.name), args.port, others, RUNS)
+        run_peer(recipe_of(args.seed, args.name), args.port, others, RUNS, host)
     except StoreError as error:
         print(f"star_seed: {error}", file=sys.stderr)
         sys.exit(1)
@@ -170,12 +180,14 @@ def build_parser() -> argparse.ArgumentParser:
     actions = parser.add_subparsers(dest="action", required=True)
     sub = actions.add_parser("play", help="run you and the players as processes")
     sub.add_argument("--seed", type=int, default=7)
+    add_lan_argument(sub)
     add_config_argument(sub)
     sub = actions.add_parser("peer", help="run one peer")
     sub.add_argument("name")
     sub.add_argument("--port", type=int, required=True)
     sub.add_argument("--seed", type=int, default=7)
     sub.add_argument("--peer", action="append", default=[], help="NAME=URL")
+    add_lan_argument(sub)
     add_config_argument(sub)
     sub = actions.add_parser("headless", help="all peers in one process, no view")
     sub.add_argument("--ticks", type=int, default=600)
@@ -192,6 +204,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--width", type=int, default=96, help="characters across the map")
     add_config_argument(sub)
     return parser
+
+
+def add_lan_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--lan",
+        action="store_true",
+        help="listen on the network too, so a phone can show it (the iOS app)",
+    )
 
 
 def add_config_argument(parser: argparse.ArgumentParser) -> None:
@@ -226,7 +246,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"star_seed: {error}", file=sys.stderr)
         return 1
     if args.action == "play":
-        return play(args.seed, args.config, world_gen_options_of(args))
+        return play(args.seed, args.config, world_gen_options_of(args), args.lan)
     elif args.action == "world_gen":
         print(world_gen_report(args.seed, args.span, args.width))
     elif args.action == "peer":

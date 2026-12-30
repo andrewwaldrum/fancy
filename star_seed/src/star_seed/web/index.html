@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>STAR SEED</title>
 <style>
   html, body { margin: 0; height: 100%; background: #07031a; overflow: hidden;
@@ -76,6 +77,40 @@
   .opt kbd { color: #fff; min-width: 1.2em; } .opt span { min-width: 8em; }
   .opt b { color: #00f0ff; text-shadow: 0 0 6px #0af; }
   .opt:hover b { color: #fff; }
+  /* Touch (a phone or tablet, or ?touch=1): the view fills the screen, a stick and buttons over it. */
+  body.touch { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  body.touch #title, body.touch #help, body.touch #lock, body.touch .label, body.touch .view kbd { display: none !important; }
+  body.touch #main { inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left); border-width: 1px; }
+  body.touch #status { left: calc(env(safe-area-inset-left) + 8px); right: calc(env(safe-area-inset-right) + 8px);
+    top: calc(env(safe-area-inset-top) + 4px); z-index: 4; font-size: 9px; letter-spacing: 1px; pointer-events: none;
+    flex-direction: column; align-items: flex-start; gap: 2px; right: 150px; }
+  body.touch .team { margin-right: 10px; }
+  body.touch .team s { width: 40px; }
+  body.touch #views { top: 52px; bottom: auto; gap: 6px; }
+  body.touch .view { padding: 6px 8px; font-size: 10px; letter-spacing: 1px; }
+  body.touch #minimap { top: 8px; bottom: auto; width: 130px; height: 130px; }
+  body.touch #options { right: auto; left: 50%; bottom: auto; top: 50%; transform: translate(-50%, -50%); }
+  body.touch .opt { padding: 7px 0; }
+  #touch { display: none; position: fixed; inset: 0; z-index: 5; pointer-events: none; }
+  body.touch #touch { display: block; }
+  #touch > * { pointer-events: auto; position: absolute; }
+  #stick { left: calc(env(safe-area-inset-left) + 28px); bottom: calc(env(safe-area-inset-bottom) + 24px);
+    width: 132px; height: 132px; border-radius: 50%; border: 2px solid #00f0ff; box-shadow: 0 0 12px #00f0ff,
+    inset 0 0 18px rgba(0,240,255,.25); background: rgba(7,3,26,.35); }
+  #stick i { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px;
+    border-radius: 50%; background: rgba(0,240,255,.35); border: 2px solid #9ff; box-shadow: 0 0 10px #00f0ff; }
+  #pads { right: calc(env(safe-area-inset-right) + 20px); bottom: calc(env(safe-area-inset-bottom) + 20px);
+    display: grid; grid-template-columns: repeat(3, 58px); grid-template-rows: repeat(2, 58px); gap: 10px; }
+  #menu { left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 20px);
+    display: flex; gap: 8px; }
+  #touch button { font: inherit; font-size: 11px; letter-spacing: 1px; color: #9ff; background: rgba(7,3,26,.55);
+    border: 2px solid #00f0ff; border-radius: 10px; box-shadow: 0 0 8px #00f0ff; padding: 0; touch-action: none; }
+  #menu button { padding: 8px 10px; font-size: 10px; border-radius: 6px; }
+  #touch button.fire { grid-row: span 2; border-color: #ff2bd6; color: #ffd0f4; box-shadow: 0 0 12px #ff2bd6;
+    font-size: 13px; border-radius: 50%; align-self: center; height: 96px; }
+  #touch button.down { background: rgba(0,240,255,.3); color: #fff; }
+  body:not(.player-mode) #touch .ship-only { opacity: .35; }
 </style>
 </head>
 <body>
@@ -88,6 +123,18 @@
 <div id="options"><h3>GRAPHICS</h3></div>
 <div id="help"><span id="keys"></span> &nbsp; <b>TAB/F1-F9</b> REPLICA &nbsp; <b>V</b> OBSERVE/PLAY
   &nbsp; <b>N</b> NEXT BOT &nbsp; <b>M</b> MAP &nbsp; <b>T</b> TAGS &nbsp; <b>X</b> UNDERGROUND &nbsp; <b>G</b> GRAPHICS &nbsp; <b>P</b> CUT LINK</div>
+<div id="touch">
+  <div id="stick"><i></i></div>
+  <div id="pads">
+    <button data-hold="Space">UP</button><button data-press="KeyB" class="ship-only">DOCK</button>
+    <button data-fire class="fire ship-only">FIRE</button>
+    <button data-hold="ShiftLeft">DOWN</button><button data-press="KeyN">NEXT</button>
+  </div>
+  <div id="menu">
+    <button data-press="KeyV">PLAY/VIEW</button><button data-press="Tab">REPLICA</button>
+    <button data-press="KeyM">MAP</button><button data-press="KeyG">GFX</button>
+  </div>
+</div>
 <script id="mesher">
 "use strict";
 // The mesher: what the page and its Web Worker share (this script is the worker's source too).
@@ -1707,6 +1754,7 @@ function drawKeys() {
     player: `<span class="mode">PLAYER</span> &nbsp; <b>CLICK</b> STEER, THEN BLAST &nbsp; <b>ESC</b> FREE THE MOUSE &nbsp; <b>W/S</b> FLY &nbsp; <b>A/D</b> STRAFE &nbsp; <b>B</b> DOCK`,
   };
   document.getElementById("keys").innerHTML = keys[pilot.mode];
+  document.body.classList.toggle("player-mode", pilot.mode === "player");
 }
 
 // =================================================================== the map
@@ -1726,6 +1774,9 @@ const minimap = {
     canvas.addEventListener("mousedown", (e) => { dragging = true; this.click(e, true); e.stopPropagation(); });
     addEventListener("mousemove", (e) => { if (dragging) this.click(e, false); });
     addEventListener("mouseup", () => { dragging = false; });
+    const touched = (first) => (e) => { e.preventDefault(); e.stopPropagation(); this.click(e.touches[0], first); };
+    canvas.addEventListener("touchstart", touched(true), { passive: false });
+    canvas.addEventListener("touchmove", touched(false), { passive: false });
   },
 
   // From the page's pixels to the world's (x, z).
@@ -1932,6 +1983,13 @@ function send(message) {
 
 const isLocked = () => view && document.pointerLockElement === view.canvas;
 
+function blastAtCrosshair() {
+  if (pilot.mode !== "player") return;
+  const box = view.canvas.getBoundingClientRect();
+  const ray = view.rayAt(box.left + box.width / 2, box.top + box.height / 2);
+  if (ray) send({ blast: ray });
+}
+
 function startInput() {
   const canvas = view.canvas;
   let press = null;   // where a press on the view began, and whether it's dragged since
@@ -1957,9 +2015,7 @@ function startInput() {
     if (!click || e.target !== canvas) return;
     if (pilot.mode === "player") {
       if (!isLocked()) { canvas.requestPointerLock(); return; }   // click to steer
-      const box = canvas.getBoundingClientRect();   // steering: blast at the crosshair
-      const ray = view.rayAt(box.left + box.width / 2, box.top + box.height / 2);
-      if (ray) send({ blast: ray });
+      blastAtCrosshair();   // steering: blast at the crosshair
       return;
     }
     const picked = view.pickAt(e.clientX, e.clientY);
@@ -1981,23 +2037,27 @@ function startInput() {
 
 addEventListener("keydown", (e) => {
   if (MOVE_KEYS[e.code] || LOOK_KEYS[e.code]) { held.add(e.code); e.preventDefault(); }
-  if (e.code === "Tab") { e.preventDefault(); if (!e.repeat) showReplica((shownIndex + (e.shiftKey ? replicas.length - 1 : 1)) % replicas.length); }
+  if (e.code === "Tab") e.preventDefault();
   const fkey = /^F(\d)$/.exec(e.code);
   if (fkey && +fkey[1] <= replicas.length) { e.preventDefault(); showReplica(+fkey[1] - 1); }
-  if (e.repeat) return;
-  if (e.code === "KeyV") {
+  if (!e.repeat) pressKey(e.code, e.key, e.shiftKey);
+});
+// What pressing a key does once (a held key's motion is in `held`): the keyboard's, and the touch buttons'.
+function pressKey(code, key = "", shift = false) {
+  if (code === "Tab" && replicas.length) showReplica((shownIndex + (shift ? replicas.length - 1 : 1)) % replicas.length);
+  if (code === "KeyV") {
     if (pilot.mode === "player") setMode("observer");
     else { showReplica(0); setMode("player"); }
   }
-  if (e.code === "KeyN") followNextBot();
-  if (e.code === "Escape" && pilot.mode === "follow") setMode("observer");
-  if (e.code === "KeyM") minimap.open = !minimap.open;
-  if (e.code === "KeyB" && pilot.mode === "player") send({ dock: true });
-  if (e.code === "KeyP") send({ isolate: true });
-  if (e.code === "KeyG") document.getElementById("options").classList.toggle("open");
-  const option = OPTIONS.find((o) => o.hotkey === e.key.toUpperCase());
+  if (code === "KeyN") followNextBot();
+  if (code === "Escape" && pilot.mode === "follow") setMode("observer");
+  if (code === "KeyM") minimap.open = !minimap.open;
+  if (code === "KeyB" && pilot.mode === "player") send({ dock: true });
+  if (code === "KeyP") send({ isolate: true });
+  if (code === "KeyG") document.getElementById("options").classList.toggle("open");
+  const option = OPTIONS.find((o) => o.hotkey === key.toUpperCase());
   if (option) cycleOption(option.key);
-});
+}
 addEventListener("keyup", (e) => held.delete(e.code));
 addEventListener("blur", () => held.clear());
 // The player's ship: what the keys ask, and the heading the mouse turned to, each tick.
@@ -2009,12 +2069,123 @@ setInterval(() => {
   if (Object.keys(message).length) send(message);
 }, TICK_MS);
 
+// =================================================================== touch
+// On a touch screen (or with ?touch=1): the left stick flies (W/S/A/D), a finger dragged over the view
+// looks or steers, a tap follows what's under it (or blasts, flying the ship), two fingers pinch
+// nearer or further, and the buttons hold or press the keys they're named for.
+const TOUCH_LOOK = 0.006;       // radians a pixel of a finger's drag
+const STICK_DEAD = 0.35;        // how far the stick goes before it moves you (of its reach)
+const IS_TOUCH = matchMedia("(pointer: coarse)").matches || new URLSearchParams(location.search).has("touch");
+
+// Which of the stick's keys are held at (dx, dy), each -1 to 1 of its reach (dy down).
+function stickKeys(dx, dy) {
+  return [dy < -STICK_DEAD && "KeyW", dy > STICK_DEAD && "KeyS", dx < -STICK_DEAD && "KeyA", dx > STICK_DEAD && "KeyD"]
+    .filter(Boolean);
+}
+
+function zoomPilot(scale) {   // > 1 nearer
+  if (pilot.mode === "follow") pilot.distance = Math.max(3, Math.min(60, pilot.distance / scale));
+  else if (pilot.mode === "observer") {
+    const forward = facing(pilot.yaw, pilot.pitch), step = Math.log(scale) * 20;
+    pilot.eye = pilot.eye.map((c, i) => c + forward[i] * step);
+  }
+}
+
+function startStick(stick) {
+  const knob = stick.querySelector("i");
+  let finger = null, keys = [];
+  const move = (touch) => {
+    const box = stick.getBoundingClientRect(), reach = box.width / 2;
+    let dx = (touch.clientX - box.left - reach) / reach, dy = (touch.clientY - box.top - reach) / reach;
+    const length = Math.hypot(dx, dy);
+    if (length > 1) { dx /= length; dy /= length; }
+    knob.style.transform = `translate(${dx * reach * 0.6}px, ${dy * reach * 0.6}px)`;
+    for (const k of keys) held.delete(k);
+    keys = stickKeys(dx, dy);
+    for (const k of keys) held.add(k);
+  };
+  const own = (e) => [...e.changedTouches].find((t) => t.identifier === finger);
+  stick.addEventListener("touchstart", (e) => {
+    e.preventDefault();
+    if (finger === null) { finger = e.changedTouches[0].identifier; move(e.changedTouches[0]); }
+  }, { passive: false });
+  stick.addEventListener("touchmove", (e) => { e.preventDefault(); const t = own(e); if (t) move(t); }, { passive: false });
+  const end = (e) => {
+    if (!own(e)) return;
+    finger = null; knob.style.transform = "";
+    for (const k of keys) held.delete(k);
+    keys = [];
+  };
+  stick.addEventListener("touchend", end);
+  stick.addEventListener("touchcancel", end);
+}
+
+function startButtons(root) {
+  for (const button of root.querySelectorAll("button")) {
+    const down = (e) => {
+      e.preventDefault(); button.classList.add("down");
+      if (button.dataset.hold) held.add(button.dataset.hold);
+      if (button.dataset.press) pressKey(button.dataset.press);
+      if ("fire" in button.dataset) blastAtCrosshair();
+    };
+    const up = () => { button.classList.remove("down"); if (button.dataset.hold) held.delete(button.dataset.hold); };
+    button.addEventListener("touchstart", down, { passive: false });
+    button.addEventListener("touchend", up);
+    button.addEventListener("touchcancel", up);
+    button.addEventListener("click", (e) => { if (!e.sourceCapabilities?.firesTouchEvents) { down(e); up(); } });
+  }
+}
+
+// A finger on the view: drag to look (or steer), tap to follow (or blast); two fingers pinch.
+function startViewTouch(canvas) {
+  const fingers = new Map();   // identifier -> { x, y, startX, startY, dragged }
+  let pinch = null;
+  const spread = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  canvas.addEventListener("touchstart", (e) => {
+    e.preventDefault();
+    for (const t of e.changedTouches) fingers.set(t.identifier, { x: t.clientX, y: t.clientY, startX: t.clientX, startY: t.clientY, dragged: false });
+    pinch = fingers.size === 2 ? spread() : null;
+  }, { passive: false });
+  canvas.addEventListener("touchmove", (e) => {
+    e.preventDefault();
+    for (const t of e.changedTouches) {
+      const f = fingers.get(t.identifier);
+      if (!f) continue;
+      if (Math.hypot(t.clientX - f.startX, t.clientY - f.startY) > CLICK_SLOP * 2) f.dragged = true;
+      if (fingers.size === 1 && f.dragged) turnPilot((t.clientX - f.x) * TOUCH_LOOK, -(t.clientY - f.y) * TOUCH_LOOK);
+      f.x = t.clientX; f.y = t.clientY;
+    }
+    if (pinch && fingers.size === 2) { const now = spread(); zoomPilot(now / pinch); pinch = now; }
+  }, { passive: false });
+  const end = (e) => {
+    for (const t of e.changedTouches) {
+      const f = fingers.get(t.identifier);
+      fingers.delete(t.identifier);
+      if (!f || f.dragged || pinch || e.type === "touchcancel") continue;
+      if (pilot.mode === "player") blastAtCrosshair();
+      else { const picked = view.pickAt(t.clientX, t.clientY); if (picked) setMode("follow", picked.key); }
+    }
+    if (fingers.size < 2) pinch = null;
+  };
+  canvas.addEventListener("touchend", end);
+  canvas.addEventListener("touchcancel", end);
+}
+
+function startTouch() {
+  if (!IS_TOUCH) return;
+  document.body.classList.add("touch");
+  startStick(document.getElementById("stick"));
+  startButtons(document.getElementById("touch"));
+  startViewTouch(view.canvas);
+}
+
 drawOptions();
 drawKeys();
 view = new View(document.getElementById("main"));
 minimap.start(document.getElementById("minimap"));
 mesher.start();
 startInput();
+startTouch();
 fetch("/config").then((r) => r.json()).then((config) => {
   config.views.forEach((v, i) => replicas.push(new Replica(v, i)));
   drawViews();
