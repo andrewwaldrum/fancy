@@ -1,0 +1,15 @@
+{
+  "id": 1,
+  "name": "Jane Doe",
+  "age": 28,
+  "isEmployed": true,
+  "department": "Engineering",
+  "skills": ["JavaScript", "Python", "JSON"],
+  "address": {
+    "street": "123 Main St",
+    "city": "San Francisco",
+    "state": "CA",
+    "zip": "94105"
+  },
+  "manager": null
+}

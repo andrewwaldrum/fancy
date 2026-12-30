@@ -1,0 +1,17 @@
+{
+
+    "data": "$ref:234asdf", 
+    "more_data": "$ref:asd43sxaf",
+    "structured_complex_data" : "$ref:bsd12af",
+    "__metadata__": {
+        "complexity": "4",
+        "__databank__":  
+        { 
+            "_comments": "This section contains references to other objects",
+            "$ref:234asdf":  "string_content" , 
+            "$ref:asd43sxaf":  "more_string_content",
+            "$ref:bsd12af":  ["complex_item", "$ref:xsdfgdf","last_item"],
+            "$ref:xsdfgdf":  "extra_complex_item"
+        }   
+    }
+}
