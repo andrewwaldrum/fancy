@@ -272,7 +272,7 @@ def mutate(
     mutation: Mutation = Mutation(),
     *,
     tag: str = "m",
-    exclude: Iterable[str] = (".cc",),
+    exclude: Iterable[str] = (".ff",),
     max_size: Bytes = 64 * KB,
 ) -> MutationStats:
     """Edits the files under `root`, deterministically for the same files

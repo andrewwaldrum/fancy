@@ -1,4 +1,4 @@
-"""Source control: git and cit answer the same questions the same way."""
+"""Source control: git and ff answer the same questions the same way."""
 
 import shutil
 import subprocess
@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
 
-from conflux.vcs.cit_util import CitUtil, find_source_control
 from fancy_data_store.source_control import GitUtil, SourceControlError
+from ff.ff_util import FfUtil, find_source_control
 
 FILES = {"a.txt": "one\n", "src/b.py": "x = 1\n", "src/sub/c.py": "y = 2\n"}
 
@@ -28,14 +28,15 @@ def make_git(root: Path) -> GitUtil:
     return GitUtil(root)
 
 
-def make_cit(root: Path) -> CitUtil:
-    from conflux.vcs import commands as cmd
-    from conflux.vcs.repo import init_repo
+def make_ff(root: Path) -> FfUtil:
+    from ff.repo import init_repo
+
+    from ff import commands as cmd
 
     repo = init_repo(root)
     cmd.add(repo, ["."])
     cmd.commit(repo, "c", author="t", time=1)
-    return CitUtil(root)
+    return FfUtil(root)
 
 
 class SameInterfaceTests(unittest.TestCase):
@@ -43,7 +44,7 @@ class SameInterfaceTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name).resolve()
         self.repos = {}
-        for name, make in (("git", make_git), ("cit", make_cit)):
+        for name, make in (("git", make_git), ("ff", make_ff)):
             if name == "git" and shutil.which("git") is None:
                 continue
             root = self.base / name
@@ -63,7 +64,7 @@ class SameInterfaceTests(unittest.TestCase):
         for repo in self.each():
             files = repo.read_files("HEAD")
             texts = {str(p): data.decode() for p, data in files.items()}
-            # cit tracks its own domains file; git doesn't have one.
+            # ff tracks its own domains file; git doesn't have one.
             texts.pop("domains.jsonl", None)
             self.assertEqual(texts, FILES)
 

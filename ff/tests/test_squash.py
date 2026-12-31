@@ -3,12 +3,13 @@
 import random
 import unittest
 
-from conflux.vcs import commands as cmd
-from conflux.vcs.repo import RepoError, head_commit, init_repo, order_of, resolve
 from fancy_data_store.files import Line, insert_with_ids, render
 from fancy_data_store.history import tree_at
 from fancy_data_store.objects import load_commit
-from test_vcs_cli import Sandbox
+from ff.repo import RepoError, head_commit, init_repo, order_of, resolve
+from ff.testing import Sandbox
+
+from ff import commands as cmd
 
 
 class InsertWithIdsTests(unittest.TestCase):
@@ -268,23 +269,23 @@ class CliTests(Sandbox):
     def test_blame_and_squash_commands(self):
         repo = self.init()
         self.commit_file(repo, "f.txt", "one\n", "base")
-        self.run_cc(repo, "tag", "base")
+        self.run_ff(repo, "tag", "base")
         self.commit_file(repo, "f.txt", "one\ntwo\n", "add two")
         self.commit_file(repo, "f.txt", "one\ntwo\nthree\n", "add three")
-        lines = self.run_cc(repo, "blame", "f.txt").splitlines()
+        lines = self.run_ff(repo, "blame", "f.txt").splitlines()
         self.assertEqual(len(lines), 3)
         self.assertIn("(tester", lines[0])
-        out = self.run_cc(repo, "squash", "base")
+        out = self.run_ff(repo, "squash", "base")
         self.assertIn("Squashed 2 changes (blame)", out)
-        self.assertEqual(len(self.run_cc(repo, "log", "--oneline").splitlines()), 2)
-        self.assertIn("<-", self.run_cc(repo, "blame", "f.txt").splitlines()[2])
-        err = self.run_cc(repo, "squash", "HEAD", ok=False)
+        self.assertEqual(len(self.run_ff(repo, "log", "--oneline").splitlines()), 2)
+        self.assertIn("<-", self.run_ff(repo, "blame", "f.txt").splitlines()[2])
+        err = self.run_ff(repo, "squash", "HEAD", ok=False)
         self.assertIn("must come before", err)
         # A squash is journaled, and undoing it brings the commits back.
-        self.run_cc(repo, "undo")
-        self.assertEqual(len(self.run_cc(repo, "log", "--oneline").splitlines()), 3)
-        self.run_cc(repo, "squash", "base", "--strategy", "diff", "-m", "one commit")
-        self.assertIn("one commit", self.run_cc(repo, "log", "--oneline"))
+        self.run_ff(repo, "undo")
+        self.assertEqual(len(self.run_ff(repo, "log", "--oneline").splitlines()), 3)
+        self.run_ff(repo, "squash", "base", "--strategy", "diff", "-m", "one commit")
+        self.assertIn("one commit", self.run_ff(repo, "log", "--oneline"))
 
 
 if __name__ == "__main__":

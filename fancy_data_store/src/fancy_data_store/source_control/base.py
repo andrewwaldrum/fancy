@@ -1,7 +1,7 @@
 """SourceControl: what's asked of a repository of files.
 
 One interface: `GitUtil` (git_util.py) here, and others where they live
-(ff's `CitUtil`). Everything is read as data: a revision's files come
+(ff's `FfUtil`). Everything is read as data: a revision's files come
 straight out of the repository's objects, never checked out.
 
     find_source_control(start, kinds)   the nearest repository at or above
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 BlobId = str
-"""A file's content id in its repository (git's sha1, cit's hash)."""
+"""A file's content id in its repository (git's sha1, ff's hash)."""
 
 RepoPath = PurePosixPath
 """A path relative to the repository's root."""
@@ -33,7 +33,7 @@ class SourceControl(ABC):
     root: Path
 
     marker = ""
-    """The folder at the root that makes it a repository: ".git", ".cc"."""
+    """The folder at the root that makes it a repository: ".git", ".ff"."""
 
     @abstractmethod
     def list_files(self, rev: str) -> dict[RepoPath, BlobId]:

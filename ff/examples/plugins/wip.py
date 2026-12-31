@@ -1,13 +1,14 @@
-"""`cit wip`: stage everything and commit it as work in progress. A plugin
-that writes: it's journaled like any command, `cit undo` takes it back,
+"""`ff wip`: stage everything and commit it as work in progress. A plugin
+that writes: it's journaled like any command, `ff undo` takes it back,
 and replay after an earlier undo runs it again.
 
 It's built from other commands' functions, the way most plugins will be.
 """
 
-from conflux.vcs import commands as cmd
-from conflux.vcs.plugin import Command, Context, short
-from conflux.vcs.repo import status
+from ff.plugin import Command, Context, short
+from ff.repo import status
+
+from ff import commands as cmd
 
 
 def message(changed: list[str], note: str | None) -> str:

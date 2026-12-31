@@ -1,14 +1,15 @@
-"""`cit todo`: TODO and FIXME lines in the tracked files, with who wrote
+"""`ff todo`: TODO and FIXME lines in the tracked files, with who wrote
 them. A read-only plugin with its own options and completions.
 
-    cit todo                    # every TODO and FIXME at HEAD
-    cit todo src --tag FIXME    # just FIXMEs under src
+    ff todo                    # every TODO and FIXME at HEAD
+    ff todo src --tag FIXME    # just FIXMEs under src
 """
 
-from conflux.vcs import commands as cmd
-from conflux.vcs import completers
-from conflux.vcs.plugin import Command, Context, as_list, short
-from conflux.vcs.repo import resolve
+from ff.plugin import Command, Context, as_list, short
+from ff.repo import resolve
+
+from ff import commands as cmd
+from ff import completers
 
 TAGS = ("TODO", "FIXME", "XXX", "HACK")
 

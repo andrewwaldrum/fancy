@@ -3,7 +3,7 @@
 #
 #   pedigree_log                the last 5 commits, here
 #   pedigree_log 20
-#   pedigree_log 3 src/conflux/vcs
+#   pedigree_log 3 src/ff
 
 PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
 

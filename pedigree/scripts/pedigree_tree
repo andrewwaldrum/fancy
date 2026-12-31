@@ -2,7 +2,7 @@
 # pedigree_tree - print each definition's pedigree as it is at a revision.
 #
 #   pedigree_tree main
-#   pedigree_tree HEAD~3 src/conflux/vcs
+#   pedigree_tree HEAD~3 src/ff
 #   pedigree_tree v1.0 src | grep fancy_types.change
 
 PATH="$(cd "$(dirname "$0")" && pwd):$PATH"

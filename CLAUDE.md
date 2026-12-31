@@ -27,17 +27,17 @@ Separate projects in one checkout. Run each one's commands from its own folder. 
 |---|---|---|
 | `fancy_types` | conflict-free data types, on a Rust core | the core built |
 | `fancy_data_store` | versioned data at rest: objects, histories, reading git; ff's plumbing | `fancy_types` |
-| `ff` | version control (command `cit` for now): the porcelain | `fancy_data_store` |
+| `ff` | version control, command `ff`: the porcelain | `fancy_data_store` |
 | `pedigree` | a hash per Python definition, and tags on them | `fancy_data_store`, `ff` |
 | `ii` | issue tracking, an `ff` plugin | `fancy_data_store`, `ff` |
 | `star_seed` | the game, its peers synced by `fancy_types` | `fancy_types` |
 
-`ff`, `pedigree` and `ii` were one project, conflux: their code still shares the `conflux` namespace package (`conflux.vcs`, `conflux.pedigree`) until the renames in `PLAN.md`.
+Packages are named for their projects: `ff`, `ii`, `pedigree`, `fancy_data_store`. `ii` and `pedigree` keep their own stores (`.ii`, `.pp`), declared as store domains of an ff project. Tests that run ff use `ff.testing`.
 
-`az` is a git submodule with its own CLAUDE.md. `cc-copy`, `ff_playground` and `runs` are ignored by git: don't read or edit them as source.
+`az` is a git submodule with its own CLAUDE.md. `cc-copy`, `ff-copy`, `ff_playground` and `runs` are ignored by git: don't read or edit them as source.
 
 ## Commands
-- One test file, from the project's folder: `pytest -q tests/test_vcs_cli.py`
+- One test file, from the project's folder: `pytest -q tests/test_cli.py`
 - `fancy_types`, `fancy_data_store`, `ff`, `pedigree`, `ii`: `pytest -q` (seconds each)
 - `star_seed`: `pytest -q tests` (over a minute; name one file while working)
 - Rust, in `fancy_types`: `cargo test`, `cargo clippy --workspace`, `cargo fmt`

@@ -16,46 +16,37 @@ Validated = Verified + Requirements(Results_match)
 # Plan: fancy_data_store, ff, pedigree and ii as their own projects
 
 conflux was one project holding three tools. It's now four projects beside
-`fancy_types`: the data store (plumbing), and three tools on it.
+`fancy_types`: the data store (plumbing), and three tools on it, each with
+its own package.
 
-| folder | what | code (for now) | needs |
+| folder | what | package | needs |
 |---|---|---|---|
 | `fancy_data_store` | versioned data at rest: objects, histories, reading git | `fancy_data_store` | `fancy_types` |
-| `ff` | version control, command `cit`: the porcelain | `conflux.vcs` | `fancy_data_store` |
-| `pedigree` | a hash per Python definition, and tags | `conflux.pedigree` | `fancy_data_store`, `ff` |
-| `ii` | issue tracking | `conflux.vcs.tracker`, `.ii`, `.plugins.issues` | `fancy_data_store`, `ff` |
+| `ff` | version control, command `ff`: the porcelain | `ff` | `fancy_data_store` |
+| `pedigree` | a hash per Python definition, and tags | `pedigree` | `fancy_data_store`, `ff` |
+| `ii` | issue tracking, command `ii` | `ii` (`tracker`, `cli`, `ff_plugin`) | `fancy_data_store`, `ff` |
 
-`graph` (typed edges: walks, cycles, what's waiting) is now `fancy_types.graph`,
+`graph` (typed edges: walks, cycles, what's waiting) is `fancy_types.graph`,
 beside `dependent`, which does the same kind of work for pins. Only ii's
 tracker uses it.
 
-**Moved into fancy_data_store:**
+**In fancy_data_store:**
 - `objects`, `files` (the files CRDT) and `history` (the commit graph);
 - `source_control`, as files in a repository read as data. It has git only:
   `find_source_control(start, kinds)` takes the kinds to look for.
-- ff's cit kind, `CitUtil`, is ff's own (`conflux.vcs.cit_util`), with a
-  `find_source_control` that looks for cit, then git. pedigree and ff's
-  benchmarks use that one.
-
-**Still conflux:** the tools' modules kept their dotted names. `conflux`,
-`conflux.vcs` and `conflux.vcs.plugins` are namespace packages spread over
-ff, pedigree and ii. Their `__init__.py` files held only docstrings; those
-are in git (`git show HEAD:conflux/src/conflux/vcs/__init__.py`, and the
-same for `conflux/__init__.py` and `vcs/plugins/__init__.py`), ready to be
-the new packages' docstrings. `tests/sources.py`, in all three, finds every
-part of the namespace: a namespace package has no `__file__`.
+- ff's own kind, `FfUtil`, is in `ff.ff_util`, with a `find_source_control`
+  that looks for ff, then git. pedigree and ff's benchmarks use that one.
 
 ## What is still joined
 
-- **ff loads ii.** `registry.BUILTIN` lists `conflux.vcs.plugins.issues`, so
-  `cit` needs ii installed. ff's `pyproject.toml` doesn't name ii (that
-  would be a cycle), and its pytest `pythonpath` adds `../ii/src`.
-- **ii's code lives in ff's package**, `conflux.vcs`, and imports its
-  internals: `commands`, `completers`, `domains`, `plugin`, `repo`, `stores`.
-- **ii's tests use ff's test `Sandbox`** (`ff/tests/test_vcs_cli.py`), through
-  `../ff/tests` on their `pythonpath`.
-- **pedigree reaches into ff** in two places: `cit_util` (reading cit
-  revisions) and `store_versioning` (`.pp` as a cit store). The rest of
+- **ff loads ii.** `registry.BUILTIN` lists `ii.ff_plugin`, so `ff` needs ii
+  installed. ff's `pyproject.toml` doesn't name ii (that would be a cycle),
+  and its pytest `pythonpath` adds `../ii/src`. ff's `commit --issue`
+  completes ids from `ii.tracker`. Step 3 undoes both.
+- **ii imports ff's internals**: `commands`, `completers`, `plugin`, `repo`,
+  `stores`. Its tests use `ff.testing`.
+- **pedigree reaches into ff** in two places: `ff_util` (reading ff
+  revisions) and `store_versioning` (`.pp` as an ff store). The rest of
   pedigree works on plain folders and git.
 - **The data store is still shaped by files.** Its functions take an
   objects folder (`Path`), not a store. See step 2.
@@ -75,58 +66,30 @@ default:
 - A `store` domain is a repository of its own. The project names it, but
   the project's commits don't carry it. From there the tool manages it, not
   ff: ff's burden ends at the declaration (`stores.py`: `declare`,
-  `init_store`, `commit_all`; `cit serve` syncs it).
+  `init_store`, `commit_all`; `ff serve` syncs it).
 - The project's manager can move a tool's domain somewhere else, or fold it
   into the project's own history. That's a change to `domains.jsonl`, not to
   the tool.
-- For now they stay separate, so each is easy to look at (`cit -C .ii log`)
+- For now they stay separate, so each is easy to look at (`ff -C .ii log`)
   while the tools are young.
 
-## 1. Renames
+## 1. Renames (done 2026-12-30)
 
-Renames come after the data store's shape (step 2) settles. Do one project
-at a time, the data store and ff first, since the others import them. Run
-every suite after each step. There's no backward compatibility, so make
-old repositories again rather than migrating them.
-
-**fancy_data_store**
-- Its tests are still named for ff (`test_vcs_files`, `test_vcs_objects`).
-- Its docstrings still say cit and cc in places.
-
-**ff**
-- Package `conflux.vcs` becomes `ff` (`ff/src/ff/`). Make the old
-  `vcs/__init__.py` docstring `ff/__init__.py`'s, less the modules that moved.
-- Command `cit` becomes `ff`: `[project.scripts]`, the `cit completion`
-  output, `shell/cit.bash` and `shell/cit.zsh` (to `ff.bash` and `ff.zsh`),
-  and about 120 mentions of `cit` in help text and docstrings.
-- Repository folder `.cc` becomes `.ff`: `repo.DIR`, `IGNORE_FILE`
-  (`.ccignore` to `.ffignore`), `CitUtil.marker`, and `.cc/config.json` in
-  help text.
-- Environment variables `CIT_CONFIG` and `CIT_CACHE` become `FF_CONFIG` and
-  `FF_CACHE`, and `~/.config/cit` and `~/.cache/cit` become `.../ff`
-  (`registry.user_config_path`, `index_path`).
-- Names:
-  - `CitUtil` becomes `FfUtil` and `cit_util.py` becomes `ff_util.py`;
-  - in pedigree, `is_cit_store` becomes `is_ff_store`;
-  - `scripts/ez_cit` becomes `ez_ff`, `cc_snapshot.py` becomes
-    `ff_snapshot.py`, and `examples/cc_example.py` becomes `ff_example.py`;
-  - the remaining `cc` names and docstrings (about 26) follow.
-- Give ff a public test helper, `ff.testing` (`Sandbox` from
-  `test_vcs_cli.py`), so ii and pedigree stop importing ff's tests.
-
-**pedigree**
-- `conflux.pedigree` becomes `pedigree` (`pedigree/src/pedigree/`), with
-  scripts `pedigree=pedigree.cli:main` and pytest11
-  `pedigree=pedigree.pytest_plugin`.
-- `store_versioning` ("the one place pedigree meets cit") becomes the ff
-  plugin of step 3.
-
-**ii**
-- `conflux.vcs.tracker`, `.ii` and `.plugins.issues` become `ii.tracker`,
-  `ii.cli` and `ii.ff_plugin` (`ii/src/ii/`), with script `ii=ii.cli:main`.
-
-After all of them, the `conflux` namespace is empty and the
-`tests/sources.py` copies collapse back to one line each.
+- Packages: `conflux.vcs` is `ff`; `conflux.pedigree` is `pedigree`;
+  `conflux.vcs.tracker`, `.ii` and `.plugins.issues` are `ii.tracker`,
+  `ii.cli` and `ii.ff_plugin`. The `conflux` namespace is gone.
+- Command `cit` is `ff` (shell completion in `ff/src/ff/shell/ff.bash` and
+  `ff.zsh`). The repository folder `.cc` is `.ff`, `.ccignore` is
+  `.ffignore`, and `CIT_CONFIG`, `CIT_CACHE`, `CC_AUTHOR`, `CC_TIME` are
+  `FF_CONFIG`, `FF_CACHE`, `FF_AUTHOR`, `FF_TIME` (`~/.config/ff`,
+  `~/.cache/ff`). Old `.cc` repositories aren't read: make them again.
+- `CitUtil` is `FfUtil` (`ff_util.py`); pedigree's `is_cit_store` is
+  `is_ff_store`; scripts `ez_ff`, `ff_snapshot.py` (into `ff-copy` by
+  default) and `examples/ff_example.py`.
+- `ff.testing` holds `Sandbox` and `python_path(*modules)`; the
+  `tests/sources.py` copies are gone.
+- Test files: the data store's `test_files` and `test_objects`; ff's
+  `test_cli` and `test_refs`.
 
 ## 2. fancy_data_store: data, not files
 
@@ -142,7 +105,7 @@ The data store composes those into what tools need:
 
 - **Stores, not folders.** `objects`, `history` and the rest take a
   `Repository` (store and refs) instead of an objects `Path`. ff's repository
-  opens one at `.cc/` (packs today); tests and tools can use memory.
+  opens one at `.ff/` (packs today); tests and tools can use memory.
 - **Logs, not hand-written files.** ff's journal is a Versioned that
   `save_journal` writes as JSON by hand. It becomes a log at rest
   (`at_rest.save`/`load` under `refs/journal`), and so does any tool's
@@ -183,10 +146,10 @@ The steps:
 
   `ff issues ...` and `ff pedigree ...` then work in that project, and a
   clone gets them by having the tool installed.
-- **Standalone too.** `ii` stays its own command (today it's `cit issues`
+- **Standalone too.** `ii` stays its own command (today it's `ff issues`
   with the words moved about). With no ff project, it keeps its data in a
   store of its own. `pedigree` keeps working on plain folders and git with
-  no ff repository; it needs ff only to read cit revisions, and that's an
+  no ff repository; it needs ff only to read ff revisions, and that's an
   optional extra (`pedigree[ff]`).
 - **One-way dependencies.** ii and pedigree depend on fancy_data_store, and
   on ff only to plug in. ff depends on neither, so its suite runs without

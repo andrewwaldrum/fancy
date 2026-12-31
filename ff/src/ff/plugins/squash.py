@@ -1,0 +1,52 @@
+"""`ff squash`: replace the commits after BASE with one. A plugin that
+writes: undo puts the commits back, and replay squashes again."""
+
+from __future__ import annotations
+
+from fancy_types.hashing import short_of
+
+from ff import commands as cmd
+from ff import completers as comp
+from ff.plugin import Command, Context, short
+from ff.repo import head_commit
+from ff.squash import STRATEGIES
+
+
+def run(ctx: Context) -> None:
+    a = ctx.args
+    old = head_commit(ctx.repo)
+    result = cmd.squash(
+        ctx.repo,
+        a.base,
+        author=ctx.author,
+        time=ctx.time,
+        strategy=a.strategy,
+        message=a.message,
+    )
+    print(
+        f"Squashed {result.squashed} changes ({a.strategy}): "
+        f"{short(old)} -> {short(head_commit(ctx.repo))}, same instance "
+        f"{short_of(result.commit.instance)}"
+    )
+
+
+def options(p) -> None:
+    p.add_argument("base", help="the last commit to keep as it is")
+    p.add_argument("-m", "--message")
+    p.add_argument(
+        "--strategy",
+        choices=STRATEGIES,
+        default="blame",
+        help="blame: keep line identity and authors (default); diff: a fresh patch",
+    )
+
+
+COMMANDS = [
+    Command(
+        "squash",
+        "replace the commits after BASE with one (same files)",
+        run,
+        options,
+        complete={"base": comp.revisions},
+    )
+]

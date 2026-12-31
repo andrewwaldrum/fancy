@@ -4,14 +4,13 @@ A hash for every definition in some Python code, which changes when it or
 anything it depends on changes; and tags on those hashes that hold while
 it's all unchanged. Built on [fancy_types](../fancy_types/README.md); it
 reads code from git or [ff](../ff/README.md) (its `source_control`) and
-keeps its store, `.pp`, as an ff store. Its code is still
-`conflux.pedigree`, until the renames in [PLAN.md](../PLAN.md).
+keeps its store, `.pp`, as an ff store.
 
 ```
 pedigree/
-  src/conflux/pedigree/   scan, link, state, store, workbook, cli, pytest plugin
-  scripts/                pedigree_diff, _good, _log, _tree, _unit; example_workflow (a tour)
-  tests/                  unittest suite
+  src/pedigree/   scan, link, state, store, workbook, cli, pytest plugin
+  scripts/        pedigree_diff, _good, _log, _tree, _unit; example_workflow (a tour)
+  tests/          unittest suite
 ```
 
 Run from this directory, in the checkout's venv: `pytest -q`.
@@ -26,19 +25,19 @@ that hold while nothing under them changes.
 ```sh
 pedigree list                          # every definition here: hash, file:line, name
 pedigree diff main                     # what moved from main to the work tree, and why
-pedigree diff HEAD~3 HEAD src          # between revisions (git or cit), under src
+pedigree diff HEAD~3 HEAD src          # between revisions (git or ff), under src
 pedigree record src tests              # save into .pp; show what moved
-pedigree show conflux.vcs.repo.Repo   # its pedigree, tags, and pins
+pedigree show ff.repo.Repo   # its pedigree, tags, and pins
 pedigree tag Dev.Good --at v1.0        # everything as it was at a revision
 pedigree find Dev.Good                 # what has a tag now
 pedigree workbook --out quality.csv    # tags as CSV: edit it in a spreadsheet ...
 pedigree ingest quality.csv            # ... then read it back: changed cells become events
-pedigree init                          # make .pp a cit store
+pedigree init                          # make .pp an ff store
 pytest --pedigree    # tag Tested.Unit per test
 ```
 
 Revisions are read from the nearest repository's objects (git's
-`ls-tree`/`cat-file`, or cit's commits, instances, and blobs); nothing is
+`ls-tree`/`cat-file`, or ff's commits, instances, and blobs); nothing is
 checked out.
 
 - **Versions** (`Domains`): a definition's own version is its code as
@@ -53,7 +52,7 @@ checked out.
   snapshot; `events/<ab>/<hash>.jsonl` is append-only, one event per line
   ("Tested.Unit" true, by whom, when, a note). Tags are booleans, not
   levels: the latest event for a tag decides. After `pedigree init`, `.pp`
-  is a cit store like `.ii`: each write is committed there, and `cit serve`
+  is an ff store like `.ii`: each write is committed there, and `ff serve`
   syncs it.
 
 - **Tested.Unit, per test**: with the pytest plugin, each passing test
@@ -77,16 +76,16 @@ scripts/pedigree_good HEAD src     # tag every definition at a revision Dev.Good
 scripts/pedigree_diff main         # what moved between revisions (or the work tree)
 scripts/pedigree_log 5 src         # what moved at each of the last 5 git commits
 scripts/pedigree_tree v1.0 src     # every pedigree at a revision
-scripts/ez_cit status              # cit, pedigree, python from this src
+scripts/ez_ff status              # ff, pedigree, python from this src
 scripts/ez_pedigree status         # (`source init.sh` puts scripts/ on PATH)
 scripts/echo_notice step "what"    # "[step] what", in colour on a terminal
 scripts/replace_once FILE OLD NEW  # replace the first OLD, literally
 ```
 
 Revisions are read through fancy_data_store's `source_control`: ff's
-`find_source_control` (`conflux.vcs.cit_util`) gives the nearest repository
-as a `GitUtil` or a `CitUtil`, which answer the
+`find_source_control` (`ff.ff_util`) gives the nearest repository
+as a `GitUtil` or a `FfUtil`, which answer the
 same questions (`list_files(rev)`, `read_blobs`, `read_files(rev)`,
 `list_work_files`, `head_commit`, `current_branch`, `is_dirty(paths)`), so
-pedigree, `cc_snapshot.py`, and the benchmarks never call git themselves.
+pedigree, `ff_snapshot.py`, and the benchmarks never call git themselves.
 

@@ -8,7 +8,7 @@ GitUtil                git, through the git command
 find_source_control    the nearest of the kinds asked for (git by default)
 
 Other kinds implement SourceControl where they live: ff's is
-`conflux.vcs.cit_util.CitUtil`.
+`ff.ff_util.FfUtil`.
 """
 
 from .base import (

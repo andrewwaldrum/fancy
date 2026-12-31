@@ -33,7 +33,7 @@ class Row:
         return self.new / self.old
 
 
-def times(report: dict, kind: str = "cit") -> dict[Key, float]:
+def times(report: dict, kind: str = "ff") -> dict[Key, float]:
     """Each step's wall time, by (scenario, step), for steps of `kind`."""
     return {
         (s["name"], step["op"]): step["seconds"]
@@ -43,7 +43,7 @@ def times(report: dict, kind: str = "cit") -> dict[Key, float]:
     }
 
 
-def rows(old: dict, new: dict, kind: str = "cit") -> list[Row]:
+def rows(old: dict, new: dict, kind: str = "ff") -> list[Row]:
     a, b = times(old, kind), times(new, kind)
     keys = list(a) + [k for k in b if k not in a]
     return [Row(s, op, a.get((s, op)), b.get((s, op))) for s, op in keys]
@@ -99,7 +99,7 @@ def describe(report: dict) -> str:
 def compare(old: dict, new: dict, threshold: float = 0.1) -> str:
     found = rows(old, new)
     lines = [
-        "# cit performance comparison",
+        "# ff performance comparison",
         "",
         f"- old: {describe(old)}",
         f"- new: {describe(new)}",

@@ -9,17 +9,21 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from conflux.vcs import cli
-from conflux.vcs import registry as reg
-from conflux.vcs.complete import complete
-from conflux.vcs.repo import open_repo, read_config, write_config
-from sources import python_path
-from test_vcs_cli import Sandbox
+from ff.complete import complete
+from ff.repo import open_repo, read_config, write_config
+from ff.testing import Sandbox, python_path
+
+import fancy_data_store
+import fancy_types
+import ff
+import ii
+from ff import cli
+from ff import registry as reg
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "plugins"
 
 HELLO = """
-from conflux.vcs.plugin import Command
+from ff.plugin import Command
 
 def run(ctx):
     print(f"hello {ctx.args.who} from {SCOPE}")
@@ -36,8 +40,8 @@ class PluginTests(Sandbox):
         super().setUp()
         self.repo = self.init()
 
-    def cc(self, *args, ok=True):
-        return self.run_cc(self.repo, *args, ok=ok)
+    def ff(self, *args, ok=True):
+        return self.run_ff(self.repo, *args, ok=ok)
 
     def plugin_file(self, name, scope="project", source=HELLO):
         text = f"SCOPE = {scope!r}\n" + textwrap.dedent(source)
@@ -56,15 +60,15 @@ class PluginTests(Sandbox):
         self.assertEqual(registry.commands["commit"].scope, "builtin")
         self.assertEqual(registry.commands["undo"].scope, "core")
         self.assertEqual(registry.problems, ())
-        listed = self.cc("plugin")
+        listed = self.ff("plugin")
         self.assertRegex(listed, r"blame\s+builtin")
 
     def test_project_plugin_file(self):
         self.plugin_file("repo/tools/hello.py")
         self.project_plugins("tools/hello.py")
-        self.assertEqual(self.cc("hello", "world"), "hello world from project\n")
+        self.assertEqual(self.ff("hello", "world"), "hello world from project\n")
         code, out = cli.run_captured(self.root / self.repo, ["hello", "-h"])
-        self.assertIn("usage: cit hello [-h] [who]", out)
+        self.assertIn("usage: ff hello [-h] [who]", out)
         # Project plugins are for this repository only.
         other = self.init("other")
         code, out = cli.run_captured(self.root / other, ["hello"])
@@ -75,14 +79,14 @@ class PluginTests(Sandbox):
         self.plugin_file("mine/hello.py", "user")
         self.plugin_file("mine/_private.py", "user", "raise SystemExit('skipped')")
         self.user_plugins("mine/")  # a path needs a "/" (or .py): else a module
-        self.assertIn("from user", self.cc("hello"))
+        self.assertIn("from user", self.ff("hello"))
         self.init("other")
-        self.assertIn("from user", self.run_cc("other", "hello"))
+        self.assertIn("from user", self.run_ff("other", "hello"))
         # A project plugin replaces the user's.
         self.plugin_file("repo/hello.py")
         self.project_plugins("hello.py")
-        self.assertIn("from project", self.cc("hello"))
-        self.assertRegex(self.cc("plugin"), r"hello\s+project .*\(replaces user\)")
+        self.assertIn("from project", self.ff("hello"))
+        self.assertRegex(self.ff("plugin"), r"hello\s+project .*\(replaces user\)")
 
     def test_a_plugin_can_replace_a_builtin_but_not_the_core(self):
         source = HELLO.replace('"hello"', '"blame"') + textwrap.dedent("""
@@ -90,9 +94,9 @@ class PluginTests(Sandbox):
             """)
         self.plugin_file("repo/p.py", source=source)
         self.project_plugins("p.py")
-        out = self.cc("blame", "x")
+        out = self.ff("blame", "x")
         self.assertEqual(out, "hello x from project\n")
-        err = self.cc("undo", ok=False)
+        err = self.ff("undo", ok=False)
         self.assertIn("can't replace the core command 'undo'", err)
 
     def test_broken_plugins_warn_and_the_rest_works(self):
@@ -111,22 +115,22 @@ class PluginTests(Sandbox):
 
     def test_plugin_add_and_rm(self):
         self.write("repo/sub/x", "")
-        self.run_cc(f"{self.repo}/sub", "plugin", "add", str(EXAMPLES / "wip.py"))
+        self.run_ff(f"{self.repo}/sub", "plugin", "add", str(EXAMPLES / "wip.py"))
         repo = open_repo(self.root / self.repo)
         [spec] = read_config(repo)["plugins"]
         self.assertTrue(Path(spec).is_absolute())  # outside the repository
-        self.assertIn("already listed", self.cc("plugin", "add", spec, ok=False))
+        self.assertIn("already listed", self.ff("plugin", "add", spec, ok=False))
         self.plugin_file("repo/hello.py")
-        self.cc("plugin", "add", "hello.py")
+        self.ff("plugin", "add", "hello.py")
         self.assertEqual(read_config(repo)["plugins"][1], "hello.py")
-        self.cc("plugin", "rm", "hello.py")
+        self.ff("plugin", "rm", "hello.py")
         self.assertNotIn("hello.py", read_config(repo)["plugins"])
         self.plugin_file("repo/bad.py", source="x = 1")
-        self.assertIn("no COMMANDS", self.cc("plugin", "add", "bad.py", ok=False))
-        self.cc("plugin", "add", "--user", str(EXAMPLES / "stats.py"))
+        self.assertIn("no COMMANDS", self.ff("plugin", "add", "bad.py", ok=False))
+        self.ff("plugin", "add", "--user", str(EXAMPLES / "stats.py"))
         user = json.loads(self.read("user-config.json"))
         self.assertEqual(user["plugins"], [str(EXAMPLES / "stats.py")])
-        self.assertIn("isn't listed", self.cc("plugin", "rm", "nope", ok=False))
+        self.assertIn("isn't listed", self.ff("plugin", "rm", "nope", ok=False))
 
 
 class LazyLoadingTests(Sandbox):
@@ -134,7 +138,7 @@ class LazyLoadingTests(Sandbox):
 
     COUNTING = """
 from pathlib import Path
-from conflux.vcs.plugin import Command
+from ff.plugin import Command
 
 with open(Path(__file__).with_name("imports.log"), "a") as log:
     log.write("x")
@@ -146,12 +150,12 @@ COMMANDS = [Command("hello", HELP, lambda ctx: print("hi"), effect="reads")]
         super().setUp()
         self.repo = self.init()
 
-    def cit(self, *argv, show="", ok=True):
-        """Runs cit in a new process; then prints the names in sys.modules
+    def ff(self, *argv, show="", ok=True):
+        """Runs ff in a new process; then prints the names in sys.modules
         that contain `show`."""
         code = (
             "import sys\n"
-            "from conflux.vcs import cli\n"
+            "from ff import cli\n"
             "try:\n"
             f"    status = cli.main({['-C', str(self.root / self.repo), *argv]!r})\n"
             "except SystemExit as exit:  # -h\n"
@@ -163,18 +167,18 @@ COMMANDS = [Command("hello", HELP, lambda ctx: print("hi"), effect="reads")]
             [sys.executable, "-c", code],
             capture_output=True,
             text=True,
-            env={**os.environ, "PYTHONPATH": python_path()},
+            env={**os.environ, "PYTHONPATH": python_path(ff, ii, fancy_data_store, fancy_types)},
         )
         self.assertEqual(done.returncode == 0, ok, done.stderr)
         return done.stdout + done.stderr
 
     def test_only_the_used_builtin_is_imported(self):
-        self.cit("status")  # the first run fills the index
-        out = self.cit("status", show="vcs.plugins.")
-        self.assertIn("['conflux.vcs.plugins.basic']", out)
-        self.assertIn("[]", self.cit("-h", show="vcs.plugins."))
-        self.assertIn("squash", self.cit("-h"))
-        self.assertIn("--strategy", self.cit("squash", "-h"))
+        self.ff("status")  # the first run fills the index
+        out = self.ff("status", show="ff.plugins.")
+        self.assertIn("['ff.plugins.basic']", out)
+        self.assertIn("[]", self.ff("-h", show="ff.plugins."))
+        self.assertIn("squash", self.ff("-h"))
+        self.assertIn("--strategy", self.ff("squash", "-h"))
 
     def test_a_plugin_is_imported_when_used_or_changed(self):
         imports = self.root / "repo" / "tools" / "imports.log"
@@ -182,18 +186,18 @@ COMMANDS = [Command("hello", HELP, lambda ctx: print("hi"), effect="reads")]
         self.write("repo/tools/hello.py", "HELP = 'say hi'\n" + self.COUNTING)
         repo = open_repo(self.root / self.repo)
         write_config(repo, {**read_config(repo), "plugins": ["tools/hello.py"]})
-        self.cit("status")
+        self.ff("status")
         self.assertEqual(count(), 1)  # new: imported once for the index
-        self.cit("status")
-        self.assertIn("say hi", self.cit("-h"))
+        self.ff("status")
+        self.assertIn("say hi", self.ff("-h"))
         self.assertEqual(count(), 1)  # from the index
-        self.assertIn("hi", self.cit("hello"))
+        self.assertIn("hi", self.ff("hello"))
         self.assertEqual(count(), 2)  # used
         self.write("repo/tools/hello.py", "HELP = 'say hello'\n" + self.COUNTING)
-        self.assertIn("say hello", self.cit("-h"))
+        self.assertIn("say hello", self.ff("-h"))
         self.assertEqual(count(), 3)  # changed
-        self.cit("plugin")
-        self.assertEqual(count(), 4)  # cit plugin imports them all afresh
+        self.ff("plugin")
+        self.assertEqual(count(), 4)  # ff plugin imports them all afresh
         # A plugin that breaks after it was indexed fails only its command.
         self.write("repo/tools/helper.py", "")
         self.write(
@@ -203,11 +207,11 @@ COMMANDS = [Command("hello", HELP, lambda ctx: print("hi"), effect="reads")]
             "import helper\nHELP = helper.HELP\n" + self.COUNTING,
         )
         self.write("repo/tools/helper.py", "HELP = 'ok'\n")
-        self.cit("status")
+        self.ff("status")
         self.write("repo/tools/helper.py", "raise RuntimeError('broken helper')\n")
-        self.cit("status")
-        err = self.cit("hello", ok=False)
-        self.assertIn("cit: project plugin", err)
+        self.ff("status")
+        err = self.ff("hello", ok=False)
+        self.assertIn("ff: project plugin", err)
         self.assertIn("broken helper", err)
 
 
@@ -216,46 +220,46 @@ class ExamplePluginTests(Sandbox):
         super().setUp()
         self.repo = self.init()
         for name in ("wip", "todo", "stats"):
-            self.run_cc(self.repo, "plugin", "add", str(EXAMPLES / f"{name}.py"))
+            self.run_ff(self.repo, "plugin", "add", str(EXAMPLES / f"{name}.py"))
 
     def test_wip_is_journaled_and_undone(self):
         self.commit_file(self.repo, "a.txt", "a\n")
-        self.assertIn("nothing to save", self.run_cc(self.repo, "wip", ok=False))
+        self.assertIn("nothing to save", self.run_ff(self.repo, "wip", ok=False))
         self.write("repo/b.txt", "b\n")
-        self.assertIn("saved 1 file", self.run_cc(self.repo, "wip"))
-        self.assertIn("wip: b.txt", self.run_cc(self.repo, "log", "--oneline"))
-        self.assertIn("wip", self.run_cc(self.repo, "journal"))
-        self.run_cc(self.repo, "undo")
-        self.assertNotIn("wip:", self.run_cc(self.repo, "log", "--oneline"))
+        self.assertIn("saved 1 file", self.run_ff(self.repo, "wip"))
+        self.assertIn("wip: b.txt", self.run_ff(self.repo, "log", "--oneline"))
+        self.assertIn("wip", self.run_ff(self.repo, "journal"))
+        self.run_ff(self.repo, "undo")
+        self.assertNotIn("wip:", self.run_ff(self.repo, "log", "--oneline"))
         self.assertEqual(self.read("repo/b.txt"), "b\n")  # the file stays
 
     def test_wip_replays_after_an_earlier_undo(self):
         self.commit_file(self.repo, "a.txt", "a\n")
-        self.run_cc(self.repo, "branch", "x")
+        self.run_ff(self.repo, "branch", "x")
         self.write("repo/b.txt", "b\n")
-        self.run_cc(self.repo, "wip", "-m", "later")
+        self.run_ff(self.repo, "wip", "-m", "later")
         number = [
             line.split()[0].rstrip("x")
-            for line in self.run_cc(self.repo, "journal").splitlines()
+            for line in self.run_ff(self.repo, "journal").splitlines()
             if line.endswith("branch x")
         ][0]
-        out = self.run_cc(self.repo, "undo", number)
+        out = self.run_ff(self.repo, "undo", number)
         self.assertIn("re-ran: wip -m later", out)
-        self.assertIn("wip: later", self.run_cc(self.repo, "log", "--oneline"))
-        self.assertNotIn("x", self.run_cc(self.repo, "branch"))
+        self.assertIn("wip: later", self.run_ff(self.repo, "log", "--oneline"))
+        self.assertNotIn("x", self.run_ff(self.repo, "branch"))
 
     def test_todo_and_stats(self):
         self.commit_file(self.repo, "src/a.py", "x = 1  # TODO: fix\ny = 2\n")
         self.commit_file(self.repo, "notes.md", "FIXME later\n")
-        out = self.run_cc(self.repo, "todo")
+        out = self.run_ff(self.repo, "todo")
         self.assertIn("src/a.py:1  tester", out)
         self.assertIn("notes.md:1", out)
-        self.assertNotIn("notes", self.run_cc(self.repo, "todo", "src"))
-        self.assertIn("no XXX lines", self.run_cc(self.repo, "todo", "--tag", "XXX"))
-        stats = self.run_cc(self.repo, "stats").splitlines()
+        self.assertNotIn("notes", self.run_ff(self.repo, "todo", "src"))
+        self.assertIn("no XXX lines", self.run_ff(self.repo, "todo", "--tag", "XXX"))
+        stats = self.run_ff(self.repo, "stats").splitlines()
         self.assertEqual(stats[1].split(), ["tester", "2", "3"])
         # Read-only plugin commands never re-run on replay.
-        self.assertIn("stats", self.run_cc(self.repo, "journal"))
+        self.assertIn("stats", self.run_ff(self.repo, "journal"))
 
 
 class CompletionTests(Sandbox):
@@ -264,9 +268,9 @@ class CompletionTests(Sandbox):
         self.repo = self.init()
         self.commit_file(self.repo, "src/app.py", "x\n")
         self.commit_file(self.repo, "notes.md", "n\n")
-        self.run_cc(self.repo, "branch", "feature")
-        self.run_cc(self.repo, "tag", "v1")
-        self.run_cc(self.repo, "domain", "add", "numpy", "external", "--value", "1")
+        self.run_ff(self.repo, "branch", "feature")
+        self.run_ff(self.repo, "tag", "v1")
+        self.run_ff(self.repo, "domain", "add", "numpy", "external", "--value", "1")
         self.cwd = self.root / self.repo
 
     def complete(self, *words, cwd=None):
@@ -310,7 +314,7 @@ class CompletionTests(Sandbox):
         self.assertEqual(self.complete("domain", "add", "x", "f"), ["folder"])
         self.assertEqual(self.complete("domain", "add", "n"), [])  # a new name
         numbers = self.complete("undo", "")
-        count = len(self.run_cc(self.repo, "journal").splitlines()) - 1  # not 0
+        count = len(self.run_ff(self.repo, "journal").splitlines()) - 1  # not 0
         self.assertEqual(numbers, [str(n) for n in range(1, count + 1)])
 
     def test_directory_option(self):
@@ -323,25 +327,25 @@ class CompletionTests(Sandbox):
 
     def test_completion_command_and_entry_point(self):
         self.assertIn(
-            "complete -F _cit_complete cit",
-            self.run_cc(self.repo, "completion", "bash"),
+            "complete -F _ff_complete ff",
+            self.run_ff(self.repo, "completion", "bash"),
         )
         self.assertIn(
-            "compdef _cit_complete cit", self.run_cc(self.repo, "completion", "zsh")
+            "compdef _ff_complete ff", self.run_ff(self.repo, "completion", "zsh")
         )
         done = subprocess.run(
-            [sys.executable, "-m", "conflux.vcs", "__complete", "--", "merge", "fe"],
+            [sys.executable, "-m", "ff", "__complete", "--", "merge", "fe"],
             cwd=self.cwd,
             capture_output=True,
             text=True,
-            env={**os.environ, "PYTHONPATH": python_path()},
+            env={**os.environ, "PYTHONPATH": python_path(ff, ii, fancy_data_store, fancy_types)},
         )
         self.assertEqual(done.stdout, "feature\n")
         done = subprocess.run(
-            [sys.executable, "-m", "conflux.vcs", "__complete", "--", "-C", "s"],
+            [sys.executable, "-m", "ff", "__complete", "--", "-C", "s"],
             cwd=self.cwd,
             capture_output=True,
             text=True,
-            env={**os.environ, "PYTHONPATH": python_path()},
+            env={**os.environ, "PYTHONPATH": python_path(ff, ii, fancy_data_store, fancy_types)},
         )
         self.assertEqual(done.stdout, "src/\n")

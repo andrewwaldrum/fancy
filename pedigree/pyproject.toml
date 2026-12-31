@@ -7,19 +7,19 @@ name = "pedigree"
 version = "0.1.0"
 description = "A hash for every definition in some Python code, which changes when anything it depends on does; built on fancy_types."
 requires-python = ">=3.10"
-# fancy-data-store: source_control (files in a repository). ff: reading cit
-# revisions (CitUtil), and the .pp store as a cit store.
+# fancy-data-store: source_control (files in a repository). ff: reading ff
+# revisions (FfUtil), and the .pp store as an ff store.
 dependencies = ["fancy-types", "fancy-data-store", "ff"]
 
 [project.scripts]
-pedigree = "conflux.pedigree.cli:main"
+pedigree = "pedigree.cli:main"
 
 [project.entry-points.pytest11]
-pedigree = "conflux.pedigree.pytest_plugin"
+pedigree = "pedigree.pytest_plugin"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-namespaces = true   # conflux is shared with ff and ii, for now
+namespaces = false
 
 [tool.pytest.ini_options]
 markers = ["performance: a timing with a bound; scripts/test_performance runs these"]

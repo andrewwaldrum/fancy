@@ -1,7 +1,7 @@
-"""Performance benchmarks for cit, with a report to compare against later.
+"""Performance benchmarks for ff, with a report to compare against later.
 
 Each scenario generates a file tree (see generate.py), then runs a fixed
-sequence of cit commands on it, timing each: init, add, commit, status,
+sequence of ff commands on it, timing each: init, add, commit, status,
 log, edits, diff, branch, checkout, merge, verify, blame, squash, undo,
 clone, and journal. Every command goes through the command line in this
 process, as a user's would, so the journal is included.
@@ -40,10 +40,10 @@ HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parent
 sys.path[:0] = [str(HERE), str(PROJECT / "src")]
 
-from conflux.vcs.cit_util import find_source_control  # noqa: E402
-from conflux.vcs.cli import run_captured  # noqa: E402
-from conflux.vcs.repo import DIR  # noqa: E402
 from fancy_data_store.source_control import SourceControlError  # noqa: E402
+from ff.cli import run_captured  # noqa: E402
+from ff.ff_util import find_source_control  # noqa: E402
+from ff.repo import DIR  # noqa: E402
 from generate import (  # noqa: E402
     KB,
     MB,
@@ -155,7 +155,7 @@ class Step:
 
     Attributes:
         op: What ran, e.g. "commit" or "mutate".
-        kind: "cit" for a cit command, "setup" for generating or editing.
+        kind: "ff" for an ff command, "setup" for generating or editing.
         seconds: Wall time.
         cpu: CPU time of this process.
         ok: Whether it succeeded.
@@ -189,7 +189,7 @@ def timed(op: str, kind: str, action: Callable[[], tuple[bool, str]]) -> Step:
     )
 
 
-def cit(root: Path, *argv: str) -> Callable[[], tuple[bool, str]]:
+def ff(root: Path, *argv: str) -> Callable[[], tuple[bool, str]]:
     def run() -> tuple[bool, str]:
         code, out = run_captured(root, list(argv))
         return code == 0, "" if code == 0 else out
@@ -236,31 +236,31 @@ def plan(scenario: Scenario, root: Path, clone: Path, seed: int):
         return setup(lambda: mutate(root, seed, m, tag=tag, exclude=(DIR,)))
 
     return [
-        ("init", "cit", cit(root, "init")),
-        ("add all", "cit", cit(root, "add", ".")),
-        ("commit initial", "cit", cit(root, "commit", "-m", "initial")),
-        ("tag", "cit", cit(root, "tag", "base")),
-        ("status clean", "cit", cit(root, "status")),
-        ("log", "cit", cit(root, "log", "--oneline")),
+        ("init", "ff", ff(root, "init")),
+        ("add all", "ff", ff(root, "add", ".")),
+        ("commit initial", "ff", ff(root, "commit", "-m", "initial")),
+        ("tag", "ff", ff(root, "tag", "base")),
+        ("status clean", "ff", ff(root, "status")),
+        ("log", "ff", ff(root, "log", "--oneline")),
         ("mutate", "setup", edits("e1")),
-        ("status dirty", "cit", cit(root, "status")),
-        ("diff", "cit", cit(root, "diff")),
-        ("add changes", "cit", cit(root, "add", ".")),
-        ("commit changes", "cit", cit(root, "commit", "-m", "edit 1")),
-        ("checkout -b side", "cit", cit(root, "checkout", "-b", "side")),
+        ("status dirty", "ff", ff(root, "status")),
+        ("diff", "ff", ff(root, "diff")),
+        ("add changes", "ff", ff(root, "add", ".")),
+        ("commit changes", "ff", ff(root, "commit", "-m", "edit 1")),
+        ("checkout -b side", "ff", ff(root, "checkout", "-b", "side")),
         ("mutate side", "setup", edits("side")),
-        ("commit side", "cit", cit(root, "commit", "-am", "side")),
-        ("checkout main", "cit", cit(root, "checkout", "main")),
+        ("commit side", "ff", ff(root, "commit", "-am", "side")),
+        ("checkout main", "ff", ff(root, "checkout", "main")),
         ("mutate main", "setup", edits("main")),
-        ("add main", "cit", cit(root, "add", ".")),
-        ("commit main", "cit", cit(root, "commit", "-m", "main")),
-        ("merge side", "cit", cit(root, "merge", "side")),
-        ("verify", "cit", cit(root, "verify")),
-        ("blame largest", "cit", lambda: cit(root, "blame", largest_text(root))()),
-        ("squash", "cit", cit(root, "squash", "base")),
-        ("undo squash", "cit", cit(root, "undo")),
-        ("clone", "cit", cit(root.parent, "clone", str(root), str(clone))),
-        ("journal", "cit", cit(root, "journal")),
+        ("add main", "ff", ff(root, "add", ".")),
+        ("commit main", "ff", ff(root, "commit", "-m", "main")),
+        ("merge side", "ff", ff(root, "merge", "side")),
+        ("verify", "ff", ff(root, "verify")),
+        ("blame largest", "ff", lambda: ff(root, "blame", largest_text(root))()),
+        ("squash", "ff", ff(root, "squash", "base")),
+        ("undo squash", "ff", ff(root, "undo")),
+        ("clone", "ff", ff(root.parent, "clone", str(root), str(clone))),
+        ("journal", "ff", ff(root, "journal")),
     ]
 
 
@@ -330,7 +330,7 @@ def run_isolated(
     scenario: Scenario, seed: int, timeout: float, keep: Path | None
 ) -> ScenarioResult:
     """Runs a scenario in its own process and temporary directory."""
-    base = Path(tempfile.mkdtemp(prefix=f"cit-bench-{scenario.name}-"))
+    base = Path(tempfile.mkdtemp(prefix=f"ff-bench-{scenario.name}-"))
     results = base / "results.jsonl"
     results.touch()
     process = multiprocessing.get_context("spawn").Process(
@@ -398,7 +398,7 @@ def machine() -> dict:
 def markdown(report: dict) -> str:
     s = report["settings"]
     lines = [
-        f"# cit performance: {report['label']}",
+        f"# ff performance: {report['label']}",
         "",
         f"- created: {report['created']}",
         f"- source: {report['source']['branch']} {report['source']['commit'][:12]}"
@@ -430,7 +430,7 @@ def markdown(report: dict) -> str:
         ]
         for step in r["steps"]:
             mark = "" if step["ok"] else "FAILED " + step["detail"].splitlines()[-1:][0]
-            name = step["op"] if step["kind"] == "cit" else f"_{step['op']}_"
+            name = step["op"] if step["kind"] == "ff" else f"_{step['op']}_"
             lines.append(
                 f"| {name} | {step['seconds']:.3f} | {step['cpu']:.3f} | {mark} |"
             )
@@ -498,9 +498,9 @@ def run(
     for scenario in selected:
         progress(f"{scenario.name} ...")
         result = run_isolated(scenario, seed, timeout, keep)
-        cit_time = sum(s["seconds"] for s in result.steps if s["kind"] == "cit")
+        ff_time = sum(s["seconds"] for s in result.steps if s["kind"] == "ff")
         progress(
-            f"  {result.status}: {cit_time:.2f}s in cit, {result.seconds:.1f}s total"
+            f"  {result.status}: {ff_time:.2f}s in ff, {result.seconds:.1f}s total"
         )
         results.append(asdict(result))
     report = {
@@ -521,7 +521,7 @@ def run(
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Benchmark cit on generated trees.")
+    parser = argparse.ArgumentParser(description="Benchmark ff on generated trees.")
     parser.add_argument("--preset", choices=PRESETS, default="standard")
     parser.add_argument("--only", nargs="+", metavar="SCENARIO")
     parser.add_argument("--files", type=int, help="override the file count")

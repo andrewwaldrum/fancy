@@ -2,24 +2,24 @@
 
 A git-style version control system whose merges never conflict, built on
 the conflict-free data types in [fancy_types](../fancy_types/README.md).
-Its command is still `cit` and its code still `conflux.vcs`, until the
-renames in [PLAN.md](../PLAN.md). Two tools plug into it:
+Two tools plug into it:
 [pedigree](../pedigree/README.md) and the issue tracker
 [ii](../ii/README.md).
 
 ```
 ff/
-  src/conflux/vcs/             cit: repo, commands, cli, plugins; cit_util (cit as a SourceControl)
-  examples/                    runnable examples, and example plugins
-  benchmarks/                  performance benchmarks and their reports
-  scripts/                     cc_snapshot.py (a git repository as a cit one), ez_cit
-  tests/                       unittest suite
+  src/ff/       repo, commands, cli, plugins; ff_util (ff as a SourceControl);
+                testing (Sandbox, for tests of ff and of tools on it)
+  examples/     runnable examples, and example plugins
+  benchmarks/   performance benchmarks and their reports
+  scripts/      ff_snapshot.py (a git repository as an ff one), ez_ff
+  tests/        unittest suite
 ```
 
 Run from this directory, in the checkout's venv (`source init.sh` activates it):
 
 ```sh
-python examples/cc_example.py
+python examples/ff_example.py
 pytest -q
 ```
 
@@ -29,36 +29,36 @@ Its plumbing (objects, the files CRDT, history, and reading git) is
 Squashing and keyframes (making a history smaller) are fancy_types'; see
 its README.
 
-## cit
+## ff
 
-`cit` stores three kinds of things and the relationship between them:
+`ff` stores three kinds of things and the relationship between them:
 
 - **instance**: a snapshot of files, named by the hash of its content alone.
 - **change**: one edit to the files, a `fancy_types.change.Change` whose payload edits
   lines, so concurrent edits combine.
 - **commit**: an instance plus the history that makes it (parents and the
   changes it adds). Replaying the history in the repository's order rebuilds
-  the instance; `cit verify` checks this.
+  the instance; `ff verify` checks this.
 
 Many histories can reach the same instance, so an instance id can belong to
-several commits (`cit instance` lists them). A merge takes the union of two
+several commits (`ff instance` lists them). A merge takes the union of two
 histories, so it never conflicts: edits to different lines both land,
 concurrent replacements of one line keep both, and for binary files or
 remove-versus-edit the change that applies later wins. `merge` lists the
 files where it combined concurrent edits so you can review them.
 
 ```sh
-cit init | clone SRC [DIR] | add | rm | restore | status | commit -m MSG [-a]
-cit log | show | diff [--staged] [REV [REV]]
-cit branch | checkout [-b NEW] [TARGET] | merge REV | tag
-cit remote add NAME PATH | fetch | pull | push [REMOTE [BRANCH]]
-cit instance [REV]          # the instance and every commit that reaches it
-cit history [REV] [--minimal]  # changes in apply order (or a minimal set)
-cit verify [REV]            # replay history; check it builds the instance
-cit cat-file ID
+ff init | clone SRC [DIR] | add | rm | restore | status | commit -m MSG [-a]
+ff log | show | diff [--staged] [REV [REV]]
+ff branch | checkout [-b NEW] [TARGET] | merge REV | tag
+ff remote add NAME PATH | fetch | pull | push [REMOTE [BRANCH]]
+ff instance [REV]          # the instance and every commit that reaches it
+ff history [REV] [--minimal]  # changes in apply order (or a minimal set)
+ff verify [REV]            # replay history; check it builds the instance
+ff cat-file ID
 ```
 
-Remotes are local paths. Push to a bare repository (`cit init --bare`).
+Remotes are local paths. Push to a bare repository (`ff init --bare`).
 
 ### Domains and configurations
 
@@ -67,18 +67,18 @@ A project is described as a set of domains, each with a value:
 | kind        | is                               | its value                              |
 |-------------|----------------------------------|----------------------------------------|
 | `folder`    | a path in the work tree          | computed: the instance id of its files |
-| `submodule` | a nested cit repository at a path | the commit it is pinned to             |
+| `submodule` | a nested ff repository at a path | the commit it is pinned to             |
 | `external`  | a dependency (`--source pypi`)   | the version it is pinned to            |
 | `meta`      | metadata, or any kind of yours  | any JSON                               |
 | `store`     | a nested repository kept apart from commits (the issue tracker) | none: its history is its own |
 
 ```sh
-cit domain add project meta --value '{"name": "demo", "version": "0.1.0"}'
-cit domain add src folder --path src
-cit domain add numpy external --source pypi --value 1.26.4
-cit domain add lib submodule --path vendor/lib && cit domain pin lib
-cit domain                     # list the declarations
-cit config [REV] [--json]      # the configuration: one equation per domain
+ff domain add project meta --value '{"name": "demo", "version": "0.1.0"}'
+ff domain add src folder --path src
+ff domain add numpy external --source pypi --value 1.26.4
+ff domain add lib submodule --path vendor/lib && ff domain pin lib
+ff domain                     # list the declarations
+ff config [REV] [--json]      # the configuration: one equation per domain
 ```
 
 An equation is `domain=value` (`numpy=1.26.4`); a configuration is the
@@ -89,21 +89,21 @@ project as a dict of domains and values.
 Declarations live in `domains.jsonl`, a tracked file with one JSON object per
 line, so they version and merge with the code: concurrent edits to different
 domains both land, and concurrent assignments to the same domain show up as
-a conflict (`numpy=1.26.5 | 2.0.0`) until `cit domain set` picks one. A nested
-repository's files are skipped by the parent; `cit config` notes when it has
+a conflict (`numpy=1.26.5 | 2.0.0`) until `ff domain set` picks one. A nested
+repository's files are skipped by the parent; `ff config` notes when it has
 moved off its pin.
 
 ### Blame and squash
 
 ```sh
-cit blame PATH [REV]                     # who wrote each line
-cit squash BASE [--strategy blame|diff] [-m MSG]
+ff blame PATH [REV]                     # who wrote each line
+ff squash BASE [--strategy blame|diff] [-m MSG]
 ```
 
 A line's id starts with the hash of the change that wrote it, so blame
 reads each line's change straight from the replayed tree.
 
-`cit squash BASE` replaces the commits after BASE with one commit holding one
+`ff squash BASE` replaces the commits after BASE with one commit holding one
 change; the files (the instance) stay the same. Two strategies:
 
 - **diff**: the change from a diff of base's files to head's: a patch
@@ -116,7 +116,7 @@ change; the files (the instance) stay the same. Two strategies:
   a no-op, so the squash merges with the unsquashed history, or with work
   branched from a squashed commit, giving the same files as the original
   history. Blame still names the original authors, through the squash
-  commit (`squash<-original` in `cit blame`).
+  commit (`squash<-original` in `ff blame`).
 
 Either way the result is checked: base's history plus the new change must
 rebuild head's files.
@@ -124,39 +124,39 @@ rebuild head's files.
 ### Changes: show, save, replay
 
 ```sh
-cit changes [-n N] [-p] [REV]       # the last N commits that change files (10)
-cit export FILE [-n N] [REV]        # save the last N (1) to FILE ("-": stdout)
-cit replay FILE                     # add them to HEAD here
+ff changes [-n N] [-p] [REV]       # the last N commits that change files (10)
+ff export FILE [-n N] [REV]        # save the last N (1) to FILE ("-": stdout)
+ff replay FILE                     # add them to HEAD here
 ```
 
-`cit changes` lists the commits that add changes (merges add none), newest
+`ff changes` lists the commits that add changes (merges add none), newest
 first, with lines added and removed per file; `-p` shows each diff.
 
-`cit export` saves those commits as JSON: each one's author, time, message,
+`ff export` saves those commits as JSON: each one's author, time, message,
 and changes, plus every change their edits build on (the changes that wrote
 the lines they edit, through squashes too), so the file replays anywhere,
 even into an empty repository. Every change is checked against its id when
 it's read back.
 
-`cit replay` adds each saved commit to HEAD as a new commit with the same
+`ff replay` adds each saved commit to HEAD as a new commit with the same
 author, time, and message, bringing in any change it builds on that HEAD
 lacks. HEAD's history and the commit's changes are merged by union, so a
-replay never conflicts, like `cit merge`, but takes only those commits. A
+replay never conflicts, like `ff merge`, but takes only those commits. A
 commit HEAD already has is skipped, so replaying a file twice changes nothing;
 replayed onto the commit it was saved from, it rebuilds the same commit ids.
-Replay is journaled, so `cit undo` takes it back; a later undo may replay it
+Replay is journaled, so `ff undo` takes it back; a later undo may replay it
 again, so it reads a file, not stdin.
 
 ### Journal and undo
 
-Every cit command run in a repository is recorded in `.cc/journal.json`,
+Every ff command run in a repository is recorded in `.ff/journal.json`,
 including read-only and failed ones, and so is anything changed between
-commands without cit (edited files, a push arriving from another clone).
+commands without ff (edited files, a push arriving from another clone).
 
 ```sh
-cit journal            # numbered list; x marks an undone entry
-cit undo               # undo the last command that changed anything
-cit undo N             # undo entry N and replay everything after it
+ff journal            # numbered list; x marks an undone entry
+ff undo               # undo the last command that changed anything
+ff undo N             # undo entry N and replay everything after it
 ```
 
 The repository's state (HEAD, refs, index, config, work tree) is saved as
@@ -173,15 +173,15 @@ a push already sent.
 ### Serve and sync
 
 ```sh
-cit serve [--sync REMOTE]... [--interval S] [--settle S] [--sync-every S] [--max-wait S]
-cit sync [REMOTE]
+ff serve [--sync REMOTE]... [--interval S] [--settle S] [--sync-every S] [--max-wait S]
+ff sync [REMOTE]
 ```
 
-`cit serve` is an always-on cit. It polls the work tree; once changed files
+`ff serve` is an always-on ff. It polls the work tree; once changed files
 have been still for `--settle` seconds it stages and commits them as
 `save <files>`, so every change becomes a revision. On a terminal it redraws
 a status screen (files, recent revisions, journal, sync state, events, the
-last command's output) and takes cit commands at its prompt (`log`, `undo`,
+last command's output) and takes ff commands at its prompt (`log`, `undo`,
 `checkout -b idea`, ...; `help`, `quit`). Piped, it prints events as lines.
 All of its work goes through ordinary commands, so it is all in the journal.
 A bare `undo` typed into serve takes back the last save together with the
@@ -193,21 +193,21 @@ remote it has (`ii remote add origin ...`). Serve itself doesn't know what
 they are: it serves a list of repositories, and the first one takes the
 commands.
 
-`cit sync` fetches, then reconciles: fast-forward; *adopt* their commit if
+`ff sync` fetches, then reconciles: fast-forward; *adopt* their commit if
 its history already holds every change ours does (a history is its change
 set, so nothing is lost and no merge commit is needed; equal sets pick the
 smaller commit id); otherwise merge. It pushes to bare remotes. With
 `--sync`, serve runs it whenever the remote moved, so two servers stay in
 step through a bare hub or directly with each other, and settle on one
 commit instead of merging each other's merges. Commands take a lock in
-`.cc/lock`, so serve and another terminal never write at once.
+`.ff/lock`, so serve and another terminal never write at once.
 
-To try cit on a real project, `scripts/cc_snapshot.py` copies the files of the
+To try ff on a real project, `scripts/ff_snapshot.py` copies the files of the
 git repository you're in (everything git tracks or would track, never `.git`)
-into a subfolder, `cc-copy` by default, and commits them there with cit:
+into a subfolder, `ff-copy` by default, and commits them there with ff:
 
 ```sh
-python scripts/cc_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
+python scripts/ff_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
 ```
 
 ### Plugins and completion
@@ -218,8 +218,8 @@ each with its own options, completions, and journal effect. The core
 keeps only init, clone, journal, undo, serve, plugin, and completion.
 
 ```python
-from conflux.vcs import completers
-from conflux.vcs.plugin import Command, Context
+from ff import completers
+from ff.plugin import Command, Context
 
 def run(ctx: Context) -> None:          # ctx: args, repo, cwd, author, time
     print(ctx.args.rev)
@@ -238,23 +238,23 @@ their recorded ref changes, and `remote` commands run their `replay`
 function instead of contacting the remote.
 
 Commands load in four scopes, each able to replace the one before (except
-core): core, builtin (`conflux.vcs.plugins`), user, project. User plugins
-are listed under `"plugins"` in `~/.config/cit/config.json` (or
-`$CIT_CONFIG`), project plugins in `.cc/config.json`. An entry is a module
+core): core, builtin (`ff.plugins`), user, project. User plugins
+are listed under `"plugins"` in `~/.config/ff/config.json` (or
+`$FF_CONFIG`), project plugins in `.ff/config.json`. An entry is a module
 name, a `.py` file, or a folder of them (`tools/`); relative paths are
 relative to the config's folder (user) or the work tree (project). A plugin
 that fails to load is a warning, not an error.
 
 ```sh
-cit plugin                                   # every command and its scope
-cit plugin add examples/plugins/todo.py      # this repository
-cit plugin add examples/plugins/ --user      # every repository of yours
-cit plugin rm examples/plugins/todo.py
-eval "$(cit completion zsh)"                 # or bash; init.sh does this
-                                             # (the scripts: src/conflux/vcs/shell/)
+ff plugin                                   # every command and its scope
+ff plugin add examples/plugins/todo.py      # this repository
+ff plugin add examples/plugins/ --user      # every repository of yours
+ff plugin rm examples/plugins/todo.py
+eval "$(ff completion zsh)"                 # or bash; init.sh does this
+                                             # (the scripts: src/ff/shell/)
 ```
 
-Examples: the built-ins in `src/conflux/vcs/plugins/` (`blame`, `squash`,
+Examples: the built-ins in `src/ff/plugins/` (`blame`, `squash`,
 `domains`, and `remotes`, which shows the remote effects), and
 `examples/plugins/`: `stats` (commits and lines per author), `todo` (TODO
 lines with their authors), and `wip` (commit everything; undoable).
@@ -262,7 +262,7 @@ lines with their authors), and `wip` (commit everything; undoable).
 ### Performance benchmarks
 
 `benchmarks/` generates file trees procedurally (random, but the same bytes
-for the same seed) and times a fixed sequence of cit commands on each: init,
+for the same seed) and times a fixed sequence of ff commands on each: init,
 add, commit, status, diff, branch, checkout, merge, verify, blame, squash,
 undo, clone, and journal. Each scenario runs in its own process; the report
 records wall and CPU time per step, peak memory, and repository size.

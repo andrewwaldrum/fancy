@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# ez_ff - run ff from this project's src.
+#
+#   ez_ff status
+#   ez_ff -C .pp log
+
+PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
+
+function ez_ff()
+{
+    ez_python -m ff "$@"
+}
+
+ez_ff "$@"

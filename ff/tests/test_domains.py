@@ -1,12 +1,13 @@
-"""Domains: declarations, configurations, and the `cc domain` / `cc config` commands."""
+"""Domains: declarations, configurations, and the `ff domain` / `ff config` commands."""
 
 import json
 import unittest
 
-from conflux.vcs import domains as dom
 from fancy_data_store.objects import instance_id
 from fancy_types.hashing import is_hash
-from test_vcs_cli import Sandbox
+from ff.testing import Sandbox
+
+from ff import domains as dom
 
 FILES = {"src/a.py": "b1", "src/pkg/b.py": "b2", "docs/i.md": "b3", "top": "b4"}
 
@@ -167,48 +168,48 @@ class CliTests(Sandbox):
         self.write(f"{self.repo}/src/app.py", "print(1)\n")
         self.write(f"{self.repo}/docs/i.md", "# docs\n")
 
-    def cc(self, *args, ok=True):
-        return self.run_cc(self.repo, *args, ok=ok)
+    def ff(self, *args, ok=True):
+        return self.run_ff(self.repo, *args, ok=ok)
 
     def config(self, rev="work"):
-        return json.loads(self.cc("config", rev, "--json"))
+        return json.loads(self.ff("config", rev, "--json"))
 
     def test_declare_and_configure(self):
-        self.cc("domain", "add", "project", "meta", "--value", '{"name": "demo"}')
-        self.cc("domain", "add", "src", "folder", "--path", "src")
-        self.cc(
+        self.ff("domain", "add", "project", "meta", "--value", '{"name": "demo"}')
+        self.ff("domain", "add", "src", "folder", "--path", "src")
+        self.ff(
             "domain", "add", "numpy", "external", "--source", "pypi", "--value", "1.26"
         )
-        listed = self.cc("domain").splitlines()
+        listed = self.ff("domain").splitlines()
         self.assertEqual(
             [line.split()[0] for line in listed], ["numpy", "project", "src"]
         )
-        self.assertIn("?? domains.jsonl", self.cc("status", "-s"))
+        self.assertIn("?? domains.jsonl", self.ff("status", "-s"))
         project = self.config()["domains"]
         self.assertEqual(
             project["numpy"], {"kind": "external", "source": "pypi", "value": "1.26"}
         )
         self.assertEqual(project["project"]["value"], {"name": "demo"})
         self.assertTrue(is_hash(project["src"]["value"]))
-        out = self.cc("config")
+        out = self.ff("config")
         self.assertIn("numpy=1.26", out)
         self.assertIn('project={"name":"demo"}', out)
 
     def test_folder_path_relative_to_where_you_are(self):
-        self.run_cc(
+        self.run_ff(
             f"{self.repo}/src", "domain", "add", "here", "folder", "--path", "."
         )
         self.assertEqual(self.config()["domains"]["here"]["path"], "src")
-        self.run_cc(
+        self.run_ff(
             f"{self.repo}/src", "domain", "add", "root", "folder", "--path", ".."
         )
         self.assertEqual(self.config()["domains"]["root"]["path"], ".")
 
     def test_configuration_of_a_revision(self):
-        self.cc("domain", "add", "numpy", "external", "--value", "1")
-        self.cc("add", ".")
-        self.cc("commit", "-m", "declare")
-        self.cc("domain", "set", "numpy", "2")
+        self.ff("domain", "add", "numpy", "external", "--value", "1")
+        self.ff("add", ".")
+        self.ff("commit", "-m", "declare")
+        self.ff("domain", "set", "numpy", "2")
         self.assertEqual(self.config("HEAD")["domains"]["numpy"]["value"], "1")
         self.assertEqual(self.config()["domains"]["numpy"]["value"], "2")
         self.assertNotEqual(
@@ -217,68 +218,68 @@ class CliTests(Sandbox):
 
     def test_submodules(self):
         self.write(f"{self.repo}/vendor/lib/lib.py", "v1\n")
-        self.run_cc(f"{self.repo}/vendor/lib", "init")
-        self.run_cc(f"{self.repo}/vendor/lib", "add", "lib.py")
-        self.run_cc(f"{self.repo}/vendor/lib", "commit", "-m", "lib")
-        status = self.cc("status", "-s")
+        self.run_ff(f"{self.repo}/vendor/lib", "init")
+        self.run_ff(f"{self.repo}/vendor/lib", "add", "lib.py")
+        self.run_ff(f"{self.repo}/vendor/lib", "commit", "-m", "lib")
+        status = self.ff("status", "-s")
         self.assertNotIn("vendor", status)  # its files belong to it
-        self.cc("domain", "add", "gone", "submodule", "--path", "vendor/gone")
-        self.assertIn("vendor/gone is missing", self.cc("config"))
-        self.assertIn("no commit to pin", self.cc("domain", "pin", "gone", ok=False))
-        self.cc("domain", "add", "lib", "submodule", "--path", "vendor/lib")
-        self.cc("domain", "pin", "lib")
+        self.ff("domain", "add", "gone", "submodule", "--path", "vendor/gone")
+        self.assertIn("vendor/gone is missing", self.ff("config"))
+        self.assertIn("no commit to pin", self.ff("domain", "pin", "gone", ok=False))
+        self.ff("domain", "add", "lib", "submodule", "--path", "vendor/lib")
+        self.ff("domain", "pin", "lib")
         pinned = self.config()["domains"]["lib"]["value"]
         self.assertTrue(is_hash(pinned))
-        self.assertNotIn("cit domain pin", self.cc("config"))
+        self.assertNotIn("ff domain pin", self.ff("config"))
         self.write(f"{self.repo}/vendor/lib/lib.py", "v2\n")
-        self.run_cc(f"{self.repo}/vendor/lib", "commit", "-am", "v2")
-        self.assertIn("cit domain pin lib", self.cc("config"))
-        self.cc("domain", "pin", "lib")
+        self.run_ff(f"{self.repo}/vendor/lib", "commit", "-am", "v2")
+        self.assertIn("ff domain pin lib", self.ff("config"))
+        self.ff("domain", "pin", "lib")
         self.assertNotEqual(self.config()["domains"]["lib"]["value"], pinned)
-        self.assertIn("no submodule", self.cc("domain", "pin", "nope", ok=False))
+        self.assertIn("no submodule", self.ff("domain", "pin", "nope", ok=False))
 
     def test_concurrent_assignments_merge_into_a_conflict(self):
-        self.cc("domain", "add", "numpy", "external", "--value", "1")
-        self.cc("domain", "add", "pandas", "external", "--value", "1")
-        self.cc("add", ".")
-        self.cc("commit", "-m", "declare")
-        self.cc("branch", "other")
-        self.cc("domain", "set", "numpy", "2")
-        self.cc("commit", "-am", "numpy 2")
-        self.cc("checkout", "other")
-        self.cc("domain", "set", "numpy", "3")
-        self.cc("domain", "set", "pandas", "9")
-        self.cc("commit", "-am", "numpy 3, pandas 9")
-        self.cc("merge", "main")
+        self.ff("domain", "add", "numpy", "external", "--value", "1")
+        self.ff("domain", "add", "pandas", "external", "--value", "1")
+        self.ff("add", ".")
+        self.ff("commit", "-m", "declare")
+        self.ff("branch", "other")
+        self.ff("domain", "set", "numpy", "2")
+        self.ff("commit", "-am", "numpy 2")
+        self.ff("checkout", "other")
+        self.ff("domain", "set", "numpy", "3")
+        self.ff("domain", "set", "pandas", "9")
+        self.ff("commit", "-am", "numpy 3, pandas 9")
+        self.ff("merge", "main")
         project = self.config()["domains"]
         self.assertTrue(project["numpy"]["conflict"])
         self.assertEqual(sorted(project["numpy"]["value"]), ["2", "3"])
         self.assertEqual(
             project["pandas"]["value"], "9"
         )  # different domain: no conflict
-        self.assertIn("conflict: cit domain set numpy", self.cc("config"))
-        self.cc("domain", "set", "numpy", "3")
+        self.assertIn("conflict: ff domain set numpy", self.ff("config"))
+        self.ff("domain", "set", "numpy", "3")
         self.assertEqual(
             self.config()["domains"]["numpy"], {"kind": "external", "value": "3"}
         )
 
     def test_usage_and_errors(self):
-        self.assertIn("usage", self.cc("domain", "add", "x", ok=False))
+        self.assertIn("usage", self.ff("domain", "add", "x", ok=False))
         self.assertIn(
             "invalid domain name",
-            self.cc("domain", "add", "bad name", "meta", ok=False),
+            self.ff("domain", "add", "bad name", "meta", ok=False),
         )
-        self.cc("domain", "add", "x", "meta")
-        self.assertIn("already exists", self.cc("domain", "add", "x", "meta", ok=False))
-        self.assertIn("needs a path", self.cc("domain", "add", "f", "folder", ok=False))
-        self.assertIn("no domain", self.cc("domain", "set", "nope", "1", ok=False))
+        self.ff("domain", "add", "x", "meta")
+        self.assertIn("already exists", self.ff("domain", "add", "x", "meta", ok=False))
+        self.assertIn("needs a path", self.ff("domain", "add", "f", "folder", ok=False))
+        self.assertIn("no domain", self.ff("domain", "set", "nope", "1", ok=False))
         self.write(f"{self.repo}/domains.jsonl", "garbage\n")
-        self.assertIn("line 1", self.cc("config", ok=False))
+        self.assertIn("line 1", self.ff("config", ok=False))
 
     def test_domain_edits_are_journaled_and_undoable(self):
-        self.cc("domain", "add", "x", "meta", "--value", "1")
-        self.cc("domain", "set", "x", "2")
-        self.cc("undo")
+        self.ff("domain", "add", "x", "meta", "--value", "1")
+        self.ff("domain", "set", "x", "2")
+        self.ff("undo")
         self.assertEqual(self.config()["domains"]["x"]["value"], "1")
 
 

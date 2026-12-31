@@ -1,4 +1,4 @@
-"""The scripts in scripts/: bash that parses, and cc_snapshot's countdown."""
+"""The scripts in scripts/: bash that parses, and ff_snapshot's countdown."""
 
 import io
 import subprocess
@@ -10,7 +10,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import cc_snapshot as cs  # noqa: E402
+import ff_snapshot as cs  # noqa: E402
 
 
 class BashTests(unittest.TestCase):

@@ -8,7 +8,7 @@ PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
 
 function ez_pedigree()
 {
-    ez_python -m conflux.pedigree "$@"
+    ez_python -m pedigree "$@"
 }
 
 ez_pedigree "$@"

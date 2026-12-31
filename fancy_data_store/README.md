@@ -18,7 +18,7 @@ fancy_data_store/
   src/fancy_data_store/files.py           the files CRDT: changes that edit a tree of files
   src/fancy_data_store/history.py         the commit graph, and the changes behind an instance
   src/fancy_data_store/source_control/    files in a repository, read as data (git here;
-                                          ff's own kind is ff's CitUtil)
+                                          ff's own kind is ff's FfUtil)
   tests/                                  unittest suite
 ```
 

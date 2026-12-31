@@ -1,4 +1,4 @@
-# cit performance comparison
+# ff performance comparison
 
 - old: baseline-quick (2026-12-15T16:00:04+00:00, cfdt 5ddbf8c1307b, src modified)
 - new: plugins-quick (2026-12-15T21:41:49+00:00, cfdt 8f3d754e7939, src modified)

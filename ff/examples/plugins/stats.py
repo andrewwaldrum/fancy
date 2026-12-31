@@ -1,19 +1,20 @@
-"""`cit stats`: commits and surviving lines per author. A read-only plugin.
+"""`ff stats`: commits and surviving lines per author. A read-only plugin.
 
 Load it for one repository, or for all of yours:
 
-    cit plugin add examples/plugins/stats.py
-    cit plugin add examples/plugins/stats.py --user
+    ff plugin add examples/plugins/stats.py
+    ff plugin add examples/plugins/stats.py --user
 """
 
 from collections import Counter
 
-from conflux.vcs import commands as cmd
-from conflux.vcs import completers
-from conflux.vcs.blame import NotInRevision
-from conflux.vcs.plugin import Command, Context
-from conflux.vcs.repo import resolve
 from fancy_data_store.history import log_order
+from ff.blame import NotInRevision
+from ff.plugin import Command, Context
+from ff.repo import resolve
+
+from ff import commands as cmd
+from ff import completers
 
 
 def lines_by_author(ctx: Context, tip: str) -> Counter:

@@ -119,7 +119,7 @@ class RunTests(unittest.TestCase):
     @staticmethod
     def scenario(name, **seconds):
         steps = [
-            {"op": op, "kind": "cit", "seconds": s, "ok": True}
+            {"op": op, "kind": "ff", "seconds": s, "ok": True}
             for op, s in seconds.items()
         ]
         return {"name": name, "steps": steps}

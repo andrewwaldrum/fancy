@@ -8,6 +8,7 @@ build/
 dist/
 .pytest_cache/
 cc-copy/
+ff-copy/
 .zsh_history
 runs/*
 .claude/settings.local.json

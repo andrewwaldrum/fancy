@@ -12,14 +12,14 @@ requires-python = ">=3.10"
 dependencies = ["fancy-types", "fancy-data-store"]
 
 [project.scripts]
-cit = "conflux.vcs.cli:main"
+ff = "ff.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-namespaces = true   # conflux and conflux.vcs are shared with pedigree and ii, for now
+namespaces = false
 
 [tool.setuptools.package-data]
-"conflux.vcs" = ["shell/*"]
+"ff" = ["shell/*"]
 
 [tool.pytest.ini_options]
 markers = ["performance: a timing with a bound; scripts/test_performance runs these"]

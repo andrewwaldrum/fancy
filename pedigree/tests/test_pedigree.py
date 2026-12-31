@@ -9,14 +9,20 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from conflux.pedigree import empty, observe, pedigrees, scan
-from conflux.pedigree import store as st
-from conflux.pedigree import workbook as wb
-from conflux.pedigree.cli import main
-from conflux.pedigree.link import UNKNOWN, index, match, needs
-from conflux.pedigree.scan import scan_python_files
 from fancy_types.hashing import json_hash
-from sources import python_path
+from ff.testing import python_path
+from pedigree.cli import main
+from pedigree.link import UNKNOWN, index, match, needs
+from pedigree.scan import scan_python_files
+
+import fancy_data_store
+import fancy_types
+import ff
+import ii
+import pedigree
+from pedigree import empty, observe, pedigrees, scan
+from pedigree import store as st
+from pedigree import workbook as wb
 
 AB12, CD34 = json_hash("ab12"), json_hash("cd34")
 
@@ -382,10 +388,11 @@ class CommandTests(Fixture):
 
 
 class VcsTests(Fixture):
-    def test_init_makes_a_cit_store_and_writes_commit(self):
-        from conflux.vcs import commands as cmd
-        from conflux.vcs.repo import head_commit, init_repo, open_repo, work_paths
+    def test_init_makes_a_ff_store_and_writes_commit(self):
         from fancy_data_store.history import log_order
+        from ff.repo import head_commit, init_repo, open_repo, work_paths
+
+        from ff import commands as cmd
 
         project = init_repo(self.root)
         pp = self.root / ".pp"
@@ -416,7 +423,7 @@ def run_quiet(*args, cwd):
 
 class TreeTests(Fixture):
     def test_a_git_revision_scans_like_its_checkout(self):
-        from conflux.pedigree.python_files import (
+        from pedigree.python_files import (
             read_python_files,
             read_python_files_at,
         )
@@ -454,10 +461,11 @@ class TreeTests(Fixture):
             at_commit.nodes["pkg.base.Base"].hash, now.nodes["pkg.base.Base"].hash
         )
 
-    def test_a_cit_revision_is_read_from_objects(self):
-        from conflux.pedigree.python_files import read_python_files_at
-        from conflux.vcs import commands as cmd
-        from conflux.vcs.repo import init_repo
+    def test_a_ff_revision_is_read_from_objects(self):
+        from ff.repo import init_repo
+        from pedigree.python_files import read_python_files_at
+
+        from ff import commands as cmd
 
         repo = init_repo(self.root)
         cmd.add(repo, ["."])
@@ -477,8 +485,9 @@ class DiffAndWorkbookTests(Fixture):
         return code, out.getvalue()
 
     def commit(self):
-        from conflux.vcs import commands as cmd
-        from conflux.vcs.repo import init_repo, is_repo_dir, open_repo
+        from ff.repo import init_repo, is_repo_dir, open_repo
+
+        from ff import commands as cmd
 
         repo = open_repo(self.root) if is_repo_dir(self.root) else init_repo(self.root)
         cmd.add(repo, ["pkg"])
@@ -558,7 +567,7 @@ class PytestPluginTests(Fixture):
 
         env = {
             **os.environ,
-            "PYTHONPATH": python_path(),
+            "PYTHONPATH": python_path(pedigree, ff, ii, fancy_data_store, fancy_types),
             "PEDIGREE_PP": str(self.root / ".pp"),
             "PYTHONDONTWRITEBYTECODE": "1",  # edits within a second must show
         }

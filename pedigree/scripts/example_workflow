@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# example_workflow - a tour of cit and pedigree on a snapshot of this repository.
+# example_workflow - a tour of ff and pedigree on a snapshot of this repository.
 #
 #   example_workflow              work in a new temporary folder
 #   example_workflow ~/tmp/tour   work in a folder of your choosing (it must not exist)
 
-# This project's scripts, and ff's beside it (ez_cit, cc_snapshot.py).
+# This project's scripts, and ff's beside it (ez_ff, ff_snapshot.py).
 PATH="$(cd "$(dirname "$0")" && pwd):$(cd "$(dirname "$0")/../../ff/scripts" && pwd):$PATH"
 
 # Every step runs on the checkout's venv (ez_python): a pedigree pins the
 # standard library at the version that's running, so one Python for all.
 
 # Each step below is what you would type once `source init.sh` has made
-# the cit and pedigree commands; these two make them here.
-function cit()
+# the ff and pedigree commands; these two make them here.
+function ff()
 {
-    ez_cit "$@"
+    ez_ff "$@"
 }
 
 function pedigree()
@@ -39,23 +39,23 @@ function pause_until_keypress_or_timeout()
 function example_workflow_snapshot()
 {
     local _work="$1"
-    echo_notice "snapshot" "copy this git repository into a new cit repository"
-    ez_python "$(dirname "$0")/../../ff/scripts/cc_snapshot.py" --dest "$_work"
+    echo_notice "snapshot" "copy this git repository into a new ff repository"
+    ez_python "$(dirname "$0")/../../ff/scripts/ff_snapshot.py" --dest "$_work"
 }
 
 function example_workflow_state()
 {
     echo_notice "state" "the new repository"
-    cit status &&
-        cit log
+    ff status &&
+        ff log
 }
 
 function example_workflow_pedigree()
 {
-    echo_notice "pedigree" "make .pp a cit store, record the code, tag it all Dev.Good"
+    echo_notice "pedigree" "make .pp an ff store, record the code, tag it all Dev.Good"
     pedigree init &&
-        cit add domains.jsonl &&
-        cit commit -m "declare the pedigree store" &&
+        ff add domains.jsonl &&
+        ff commit -m "declare the pedigree store" &&
         pedigree record ff pedigree ii fancy_data_store fancy_types &&
         pedigree tag Dev.Good
 }
@@ -85,33 +85,33 @@ function example_workflow_commit()
 {
     echo_notice "commit" "the change, tested again"
     unit_tests &&
-        cit add fancy_types &&
-        cit commit -m "content_hash: say utf-8"
+        ff add fancy_types &&
+        ff commit -m "content_hash: say utf-8"
 }
 
 function example_workflow_branch()
 {
     local _main="$1"
     echo_notice "branch" "two commits on a branch, and one (docs only) on $_main"
-    cit branch feature &&
-        cit checkout feature &&
+    ff branch feature &&
+        ff checkout feature &&
         replace_once fancy_types/src/fancy_types/value.py 'f"Unknown edit: {kind!r}"' 'f"unknown edit: {kind!r}"' &&
-        cit add fancy_types &&
-        cit commit -m "value: lower-case error" &&
+        ff add fancy_types &&
+        ff commit -m "value: lower-case error" &&
         replace_once fancy_types/src/fancy_types/dependent.py 'return len(members) > 1 or' 'return 1 < len(members) or' &&
-        cit add fancy_types &&
-        cit commit -m "dependent: reorder a test" &&
-        cit checkout "$_main" &&
+        ff add fancy_types &&
+        ff commit -m "dependent: reorder a test" &&
+        ff checkout "$_main" &&
         replace_once fancy_types/src/fancy_types/change.py '"""Returns `value` unchanged."""' '"""`value`, unchanged."""' &&
-        cit add fancy_types &&
-        cit commit -m "change: docs only"
+        ff add fancy_types &&
+        ff commit -m "change: docs only"
 }
 
 function example_workflow_merge()
 {
-    echo_notice "merge" "the branch back (cit merges never conflict)"
-    cit merge feature &&
-        cit log
+    echo_notice "merge" "the branch back (ff merges never conflict)"
+    ff merge feature &&
+        ff log
 }
 
 function example_workflow_final()
@@ -120,7 +120,7 @@ function example_workflow_final()
     pedigree diff HEAD~1 HEAD ff pedigree ii fancy_data_store fancy_types &&
         unit_tests &&
         pedigree status &&
-        cit -C .pp log &&
+        ff -C .pp log &&
         pedigree workbook fancy_types.hashing fancy_types.value.apply_edit
 }
 
@@ -140,7 +140,7 @@ function example_workflow()
     cd "$_work" || return 1
     example_workflow_state || return 1
     pause_until_keypress_or_timeout "state complete"
-    _main="$(cit branch | sed -n 's/^\* //p')" || return 1
+    _main="$(ff branch | sed -n 's/^\* //p')" || return 1
     example_workflow_pedigree || return 1
     pause_until_keypress_or_timeout "pedigree complete"
     example_workflow_test || return 1

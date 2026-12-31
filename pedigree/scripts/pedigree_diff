@@ -4,7 +4,7 @@
 #   pedigree_diff HEAD                  the last commit -> the work tree, here
 #   pedigree_diff main cfdt             branch main -> branch cfdt
 #   pedigree_diff HEAD~3 HEAD src       only under src
-#   pedigree_diff main | grep conflux.vcs
+#   pedigree_diff main | grep ff
 
 PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
 
