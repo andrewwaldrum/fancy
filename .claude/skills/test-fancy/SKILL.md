@@ -11,7 +11,7 @@ Test what the current changes could have broken. With `all`, run everything: $AR
    - `fancy_data_store`: its own, then `ff`, `pedigree` and `ii`.
    - `ff`: its own, then `pedigree` and `ii`, which are built on it.
    - `pedigree`, `ii` or `star_seed`: its own.
-3. If Rust changed, build it before any Python runs:
+3. Activate the venv first (`source .venv/bin/activate` at the root): the scripts and `build_core` run the `python` on PATH. If Rust changed, build it before any Python runs:
    - `fancy_types/crates`: in `fancy_types`, run `cargo test`, `cargo clippy --workspace`, then `scripts/build_core`.
    - `star_seed/native`: `star_seed/scripts/build_native`.
 4. Run each suite from its own folder with `pytest -q`. For `star_seed` add `tests`; it takes over a minute, so run it last. These leave the timing tests out; if the change touches a hot path, also run `scripts/test_performance` from the root.

@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# ez_pedigree - run pedigree from this project's src.
+# ez_pedigree - run pedigree on the python in use (activate a venv that has pedigree installed).
 #
 #   ez_pedigree status
 #   ez_pedigree diff HEAD~1 HEAD src
 
-PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
-
 function ez_pedigree()
 {
-    ez_python -m pedigree "$@"
+    python -m pedigree "$@"
 }
 
 ez_pedigree "$@"

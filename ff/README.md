@@ -16,7 +16,7 @@ ff/
   tests/        unittest suite
 ```
 
-Run from this directory, in the checkout's venv (the root `init.sh` activates it; `ff/init.sh` only puts `scripts/` on the PATH and sets completion):
+Run from this directory, in the checkout's venv (`source ../.venv/bin/activate`; `init.sh` never activates it):
 
 ```sh
 python examples/ff_example.py

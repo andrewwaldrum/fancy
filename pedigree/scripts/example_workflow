@@ -4,11 +4,12 @@
 #   example_workflow              work in a new temporary folder
 #   example_workflow ~/tmp/tour   work in a folder of your choosing (it must not exist)
 
-# This project's scripts, and ff's beside it (ff, ff_repo_from_repo.py).
-PATH="$(cd "$(dirname "$0")" && pwd):$(cd "$(dirname "$0")/../../ff/scripts" && pwd):$PATH"
+# This project's scripts. ff's (ff, ff_repo_from_repo.py) come from the PATH:
+# source ff/init.sh, or the root init.sh.
+PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
 
-# Every step runs on the checkout's venv (ez_python): a pedigree pins the
-# standard library at the version that's running, so one Python for all.
+# Every step runs on the python in use (activate the venv first): a pedigree
+# pins the standard library at the version that's running, so one Python for all.
 
 # Each step below is what you would type once `source init.sh` has made
 # the pedigree command; this makes it here (ff is in ff/scripts).
@@ -21,7 +22,7 @@ function unit_tests()
 {
     # The snapshot's code, not the checkout's the venv has installed: the
     # plugin and the tests both import the code being tested.
-    PYTHONPATH=ff/src:pedigree/src:ii/src:fancy_data_store/src:fancy_types/src ez_python -m pytest -q --pedigree fancy_types/tests
+    PYTHONPATH=ff/src:pedigree/src:ii/src:fancy_data_store/src:fancy_types/src python -m pytest -q --pedigree fancy_types/tests
 }
 
 function pause_until_keypress_or_timeout()
@@ -35,7 +36,7 @@ function example_workflow_snapshot()
 {
     local _work="$1"
     echo_notice "snapshot" "copy this git repository into a new ff repository"
-    ez_python "$(dirname "$0")/../../ff/scripts/ff_repo_from_repo.py" --dest "$_work"
+    ff_repo_from_repo.py --dest "$_work"
 }
 
 function example_workflow_state()
@@ -123,6 +124,13 @@ function example_workflow()
 {
     local _work="$1"
     local _main
+    local _command
+    for _command in python ff ff_repo_from_repo.py; do
+        if ! command -v "$_command" >/dev/null; then
+            echo "example_workflow: no $_command on PATH (activate the venv; source init.sh)" >&2
+            return 1
+        fi
+    done
     if [[ -z "$_work" ]]; then
         _work="$(mktemp -d)/tour" || return 1
     fi

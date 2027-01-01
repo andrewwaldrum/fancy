@@ -27,7 +27,7 @@ neon: dark faces, glowing edges and a striped sun, fixed in
 the sky over a far ridge: warm toward it, starry and cool away from it.
 
 ```sh
-scripts/star_seed play                 # you and each player a process; open http://127.0.0.1:8090
+scripts/star_seed play                 # you and each player a process; open http://127.0.0.1:8090 (venv active)
 scripts/star_seed play --seed 3        # another world
 scripts/star_seed play --players 5     # you and four bot players
 scripts/star_seed play --lan           # listen on the network too: for the iOS app

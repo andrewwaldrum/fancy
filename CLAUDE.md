@@ -4,6 +4,7 @@
 - Name things with some specificity, subject_verb_object.  if a method then verb_object where appropriate.     
 - Focus on clean architecture with few options.  Classes are cheap, understanding is not.  
 - Let complexity be a composable dimension not an integral feature.     
+- Feed forward (PLAN.md, "Feed forward"): make new values, don't change old ones; emit results and let others react; a thing never holds its own hash; dependencies point one way, and a project never reaches up to its parents or across to its siblings.
 
 ## Testing
 - Test all edge cases, mins, maxes, malformed input, exceptions.
@@ -21,7 +22,7 @@
 - Before writing or changing a script, read `.claude/rules/bash.md`.
 
 # This repo
-Separate projects in one checkout. Run each one's commands from its own folder. One Python for all of them: the venv at `.venv` (Python 3.15), made by `scripts/setup_python`, with every project installed in it editable. `python` and `pytest` mean the venv's (`.venv/bin/python`, `.venv/bin/pytest`).
+Separate projects in one checkout. Run each one's commands from its own folder. One Python for all of them: the venv at `.venv` (Python 3.15), made by `scripts/setup_python`, with every project installed in it editable. Activate it (`source .venv/bin/activate`) before running anything: `python` and `pytest` mean the venv's, and every project's scripts and `build_core` run the `python` on PATH. The root `init.sh` puts each project's `scripts/` on PATH and never activates a venv.
 
 | folder | what | needs |
 |---|---|---|
@@ -41,7 +42,7 @@ Packages are named for their projects: `ff`, `ii`, `pedigree`, `fancy_data_store
 - `fancy_types`, `fancy_data_store`, `ff`, `pedigree`, `ii`: `pytest -q` (seconds each)
 - `star_seed`: `pytest -q tests` (over a minute; name one file while working)
 - Rust, in `fancy_types`: `cargo test`, `cargo clippy --workspace`, `cargo fmt`
-- Build the core, in `fancy_types`: `scripts/build_core` (for the venv's Python)
+- Build the core, in `fancy_types`: `scripts/build_core` (for the active `python`)
 - Build the game's native geometry, in `star_seed`: `scripts/build_native`
 - Timing tests, from the root: `scripts/test_performance` (Rust `#[ignore = "performance..."]` in release, Python `@pytest.mark.performance`). The unit suites above leave them out; mark a new timing test so too.
 

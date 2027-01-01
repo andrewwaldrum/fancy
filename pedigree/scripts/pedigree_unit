@@ -5,11 +5,9 @@
 #   pedigree_unit -k sync         some tests: only what they reach changes
 #   pedigree_unit -x tests/test_value.py
 
-PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
-
 function pedigree_unit()
 {
-    ez_python -m pytest --pedigree "$@"
+    python -m pytest --pedigree "$@"
 }
 
 pedigree_unit "$@" || exit 1

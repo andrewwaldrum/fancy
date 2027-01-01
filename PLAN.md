@@ -2,6 +2,51 @@
 the whole concept of operations here is the simplest thing can become the most complex and the complex thing can be split into simpler things.  a primitive is Now but a Versioned primitive has a history, if desired.  need more than one version?  branching provides additional management.  need to track content?  you have a file, then a verioned file, then a branched file, then dependency information on what the file provides, what it requires.  need to track work and attach a designed purpose to a file or a change?  add Issues.  need to prove worth?  add test data, other test or release events?  connect the dependency and purpose data into one instance and attach events and state to it.  this is the Vision behind these tools.  the next piece will be an explicit tool to manage the domain equation(<parts>=<states>) and be able to assign a quality to the smallest parts of each one and approach actual reliability.  files are a simple way to move and trade these 
 
 
+## Feed forward
+
+Each part works in its own domain and sends new information forward; what
+happens next is for others to decide. Rules that follow from it:
+
+- **A thing doesn't describe its own place.** A hashed object can't hold
+  its hash: the hash is for whoever refers to it. A value holds what it is;
+  others hold what they know about it (names, tags, pedigrees, issues).
+- **Make new, don't change old.** Functions take immutable values and
+  return new ones. Nothing shared is mutated, so independent work runs in
+  parallel, and something downstream combines the results.
+- **Emit, don't call back.** A process does its work and records what
+  happened: a commit, a tag, an event. Whoever cares reacts to that. The
+  producer doesn't know its consumers.
+- **Dependencies point one way.** `fancy_types` <- `fancy_data_store` <-
+  `ff` <- `ii`, `pedigree`; `fancy_types` <- `star_seed`. A lower layer
+  never imports, finds or configures what's built on it. (ff loading ii is
+  the one exception today; step 3 removes it.)
+- **A project knows only itself and what it declares it needs.** It doesn't
+  look for its siblings or the checkout's root. Its scripts run on the
+  `python` in use, so the caller chooses the environment: an activated venv
+  (known), or whatever the shell has (good luck). Only the root (`init.sh`,
+  `scripts/setup_python`) knows the whole checkout: it's where the parts are
+  put together.
+- **Siblings for now, dependencies later.** The projects sit side by side,
+  installed editable, so a change in `fancy_types` reaches everything at
+  once. That feedback is a convenience while they're young, not the design.
+  The goal is for each to take `fancy_types` as a versioned dependency
+  (step 4), so a change arrives when its user takes it.
+
+### The environment
+
+- The venv is conventional: `scripts/setup_python` makes `.venv` and
+  installs every project editable. Activating it
+  (`source .venv/bin/activate`) gives `python`, `pytest`, and each package's
+  command (`ff`, `ii`, `pedigree`, `star_seed`), which pip writes into
+  `.venv/bin` from `[project.scripts]`.
+- Each project's `scripts/` holds its command-line tools. They run
+  `python -m <package>` (or `python` with a file), so they work in any
+  environment that has the package. `ff/scripts/ff` and `.venv/bin/ff` run
+  the same code.
+- `init.sh` files only put `scripts/` folders on the PATH (and, for ff,
+  completion). They never activate a venv, so they're safe before or after
+  one, and they leave the prompt alone.
+
 # Plan: fancy_data_store, ff, pedigree and ii as their own projects
 
 conflux was one project holding three tools. It's now four projects beside

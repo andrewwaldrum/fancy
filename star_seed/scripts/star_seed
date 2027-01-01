@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# star_seed - run star_seed from this checkout, with fancy_types beside it.
+# star_seed - run star_seed on the python in use (activate a venv that has star_seed installed).
 #
 #   star_seed play
 #   star_seed play --seed 3 --players 4
 #   star_seed headless --ticks 600
 #   star_seed world_gen --seed 3 --terrain hills
 
-function star_seed()
+function star_seed_run()
 {
-    local _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 1
-
-    "$_root/.venv/bin/star_seed" "$@"
+    python -m star_seed "$@"
 }
 
-star_seed "$@" || exit 1
+star_seed_run "$@"

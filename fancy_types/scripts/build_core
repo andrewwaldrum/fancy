@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# build_core - build the Rust core's Python binding for the checkout's venv.
+# build_core - build the Rust core's Python binding for the python in use.
 #
 #   build_core
 #
-# Builds for `.venv/bin/python` at the root of the main checkout (see
-# scripts/setup_python there), into this src/fancy_types/. In the main
-# checkout that's where the editable install finds it; in a worktree, put
+# Builds for the `python` on PATH (activate the venv first), into this
+# src/fancy_types/, where an editable install finds it. In a worktree, put
 # the worktree's src dirs on PYTHONPATH.
 
 # VS Code started from the Dock may not have cargo on PATH.
@@ -15,18 +14,18 @@ function build_core()
 {
     local _root
     _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || return 1
-    local _common
     local _python
     local _suffix
-    # The main checkout's venv, from a worktree too: git's common dir is its .git.
-    _common="$(git -C "$_root" rev-parse --path-format=absolute --git-common-dir)" || return 1
-    _python="$(dirname "$_common")/.venv/bin/python"
+    _python="$(command -v python)" || {
+        echo "build_core: no python on PATH (activate a venv)" >&2
+        return 1
+    }
     if ! command -v cargo >/dev/null; then
         echo "build_core: no cargo" >&2
         return 1
     fi
     _suffix="$("$_python" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')" || {
-        echo "build_core: no venv python at $_python (run scripts/setup_python)" >&2
+        echo "build_core: $_python can't say its extension suffix" >&2
         return 1
     }
     local _name="libfancy_py.so"
