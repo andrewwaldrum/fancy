@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# example_workflow - a tour of ff and pedigree on a snapshot of this repository.
+# example_workflow - a tour of ff and pedigree on a copy of this repository.
 #
-#   example_workflow              work in a new temporary folder
-#   example_workflow ~/tmp/tour   work in a folder of your choosing (it must not exist)
+#   example_workflow
+#   WORKSPACE=~/tmp/ws example_workflow
+#
+# The copy is `$WORKSPACE/ff_copy_<hash>` (ff_repo_from_repo.py), and the
+# tour works on a copy of that, `$WORKSPACE/pedigree_tour_<hash>`: the hash
+# of the copy's name and this script, so the same code and the same tour
+# find the same folder. A finished tour is kept and not run again; a stopped
+# one is left as `pedigree_tour_<hash>.making-<pid>`, never under its key.
 
 # This project's scripts. ff's (ff, ff_repo_from_repo.py) come from the PATH:
 # source ff/init.sh, or the root init.sh.
@@ -25,6 +31,15 @@ function unit_tests()
     PYTHONPATH=ff/src:pedigree/src:ii/src:fancy_data_store/src:fancy_types/src python -m pytest -q --pedigree fancy_types/tests
 }
 
+function copy_built_core()
+{
+    # The copy holds what git tracks, and the built core is ignored: take
+    # the one the python in use loads.
+    local _core
+    _core="$(python -c 'import fancy_types._core as c; print(c.__file__)')" || return 1
+    cp -- "$_core" fancy_types/src/fancy_types/
+}
+
 function pause_until_keypress_or_timeout()
 {
     local _message="$1"
@@ -34,9 +49,8 @@ function pause_until_keypress_or_timeout()
 
 function example_workflow_snapshot()
 {
-    local _work="$1"
-    echo_notice "snapshot" "copy this git repository into a new ff repository"
-    ff_repo_from_repo.py --dest "$_work"
+    echo_notice "snapshot" "copy this git repository into a new ff repository" >&2
+    ff_repo_from_repo.py
 }
 
 function example_workflow_state()
@@ -91,14 +105,14 @@ function example_workflow_branch()
     echo_notice "branch" "two commits on a branch, and one (docs only) on $_main"
     ff branch feature &&
         ff checkout feature &&
-        replace_once fancy_types/src/fancy_types/value.py 'f"Unknown edit: {kind!r}"' 'f"unknown edit: {kind!r}"' &&
+        replace_once fancy_types/src/fancy_types/value.py '"a path needs at least one key"' '"a path needs one key at least"' &&
         ff add fancy_types &&
-        ff commit -m "value: lower-case error" &&
-        replace_once fancy_types/src/fancy_types/dependent.py 'return len(members) > 1 or' 'return 1 < len(members) or' &&
+        ff commit -m "value: reword an error" &&
+        replace_once fancy_types/src/fancy_types/dependent.py 'return dict(self.log.current_state()["depends"])' 'return {**self.log.current_state()["depends"]}' &&
         ff add fancy_types &&
-        ff commit -m "dependent: reorder a test" &&
+        ff commit -m "dependent: copy with a literal" &&
         ff checkout "$_main" &&
-        replace_once fancy_types/src/fancy_types/change.py '"""Returns `value` unchanged."""' '"""`value`, unchanged."""' &&
+        replace_once fancy_types/src/fancy_types/change.py '"""Orders changes by clock, then replica name (the default order)."""' '"""Orders changes by clock, then by replica name (the default order)."""' &&
         ff add fancy_types &&
         ff commit -m "change: docs only"
 }
@@ -122,7 +136,9 @@ function example_workflow_final()
 
 function example_workflow()
 {
-    local _work="$1"
+    local _copy
+    local _work
+    local _making
     local _main
     local _command
     for _command in python ff ff_repo_from_repo.py; do
@@ -131,16 +147,17 @@ function example_workflow()
             return 1
         fi
     done
-    if [[ -z "$_work" ]]; then
-        _work="$(mktemp -d)/tour" || return 1
-    fi
+    _copy="$(example_workflow_snapshot)" || return 1
+    _work="$(python -m fancy_types.workspace pedigree_tour "$(basename "$_copy")" "$(cat "$0")")" || return 1
     if [[ -e "$_work" ]]; then
-        echo "example_workflow: $_work exists" >&2
-        return 1
+        echo "have: explore it in $_work"
+        return 0
     fi
-    example_workflow_snapshot "$_work" || return 1
     pause_until_keypress_or_timeout "snapshot complete"
-    cd "$_work" || return 1
+    _making="$_work.making-$$"
+    cp -R -- "$_copy" "$_making" || return 1
+    cd "$_making" || return 1
+    copy_built_core || return 1
     example_workflow_state || return 1
     pause_until_keypress_or_timeout "state complete"
     _main="$(ff branch | sed -n 's/^\* //p')" || return 1
@@ -159,6 +176,7 @@ function example_workflow()
     example_workflow_merge || return 1
     pause_until_keypress_or_timeout "merge complete"
     example_workflow_final || return 1
+    mv -- "$_making" "$_work" || return 1
     echo
     echo "done: explore it in $_work"
 }

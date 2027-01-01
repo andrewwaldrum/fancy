@@ -47,6 +47,33 @@ happens next is for others to decide. Rules that follow from it:
   completion). They never activate a venv, so they're safe before or after
   one, and they leave the prompt alone.
 
+### The workspace
+
+Everything generated (game runs, repository copies, tours) goes in one
+place, a folder per result, named for what made it:
+
+    $WORKSPACE/<purpose>_<hash>/
+
+- **Hash the recipe; the hash is the key to the result.** The hash is of
+  the recipe, the JSON of everything that decides the result, so the same
+  recipe finds the same folder: a result made once is reused, and another
+  recipe never overwrites it. The result doesn't hold its key; its folder's
+  name is how others find it.
+- **`WORKSPACE`** names the root. The root `init.sh` sets it to the
+  checkout's `workspace/` unless it's set already. Unset, it's `workspace/`
+  at the base of the repository holding the current directory.
+- **Made beside, then moved in.** A result is made in
+  `<purpose>_<hash>.making-<pid>` and renamed into place when finished, so
+  a half-made result never has the recipe's name.
+- `fancy_types.workspace` holds it: `workspace_of(purpose, recipe)`, and
+  `python -m fancy_types.workspace PURPOSE [PART...]` for scripts.
+
+| purpose | made by | recipe |
+|---|---|---|
+| `star_seed_run` | a star_seed peer | its `Recipe`: name, world, ship, rules, strategy, numbers |
+| `ff_copy` | `ff_repo_from_repo.py` | each file's path and content hash, and the message |
+| `pedigree_tour` | pedigree's `example_workflow` | the `ff_copy` it starts from, and the script |
+
 # Plan: fancy_data_store, ff, pedigree and ii as their own projects
 
 conflux was one project holding three tools. It's now four projects beside
@@ -118,8 +145,8 @@ default:
   `FF_CONFIG`, `FF_CACHE`, `FF_AUTHOR`, `FF_TIME` (`~/.config/ff`,
   `~/.cache/ff`). Old `.cc` repositories aren't read: make them again.
 - `CitUtil` is `FfUtil` (`ff_util.py`); pedigree's `is_cit_store` is
-  `is_ff_store`; scripts `ff`, `ff_repo_from_repo.py` (into `ff-copy` by
-  default) and `examples/ff_example.py`.
+  `is_ff_store`; scripts `ff`, `ff_repo_from_repo.py` (into the
+  workspace) and `examples/ff_example.py`.
 - `ff.testing` holds `Sandbox` and `python_path(*modules)`; the
   `tests/sources.py` copies are gone.
 - Test files: the data store's `test_files` and `test_objects`; ff's

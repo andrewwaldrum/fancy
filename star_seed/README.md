@@ -32,7 +32,7 @@ scripts/star_seed play --seed 3        # another world
 scripts/star_seed play --players 5     # you and four bot players
 scripts/star_seed play --lan           # listen on the network too: for the iOS app
 scripts/star_seed headless --ticks 600 # the same peers in one process, no view
-scripts/star_seed replay runs/*        # each stored world's final state
+scripts/star_seed replay workspace/star_seed_run_*   # each stored world's final state
 scripts/star_seed world_gen --seed 3   # the world options, the starts, and a map
 scripts/star_seed play --terrain hills --caves worms   # the world gen options (any action)
 scripts/star_seed play --config mine.json  # your own numbers (any action)
@@ -146,7 +146,7 @@ the ground hides show as glowing ghosts.
   │ peer you :8090 │  │ peer player-1  │  │ peer player-2  │  … to player-N
   │ ship inputs    │  │ its bots       │  │ its bots       │  process.py
   │ Ledger         │◄─►  Ledger        │◄─►  Ledger        │  net.py
-  │ runs/<recipe>  │  │ runs/<recipe>  │  │ runs/<recipe>  │  store.py
+  │ store <recipe> │  │ store <recipe> │  │ store <recipe> │  store.py
   └────────────────┘  └────────────────┘  └────────────────┘
         GET /sync?since=N  (each pulls from the others)
 ```
@@ -278,7 +278,7 @@ the ground hides show as glowing ghosts.
   turns wanders off on a heading for 30, then tries again.
 - **Each peer has its own store, named by its recipe.** A `Recipe` is
   what's always true about a peer: its name, its world (seed and size),
-  whether it flies a ship, the rules' version, and its strategy. Its hash is the store's path, `runs/<id>`,
+  whether it flies a ship, the rules' version, and its strategy. Its hash names the store, `$WORKSPACE/star_seed_run_<id>` (`workspace/` at the repository's base when `WORKSPACE` is unset),
   so the same peer always finds its store and no two peers share one. A
   running peer holds its store's lock, so a second copy of the same peer
   stops before touching it; the lock goes when the process does, even
@@ -294,7 +294,7 @@ the ground hides show as glowing ghosts.
   it, and the keyframe before), so a store is about five files and holds
   only what the rolling sync still needs, and a load reads just that and
   replays it. (Stores from before this layout aren't read: start afresh.)
-  `replay runs/*` groups stores by
+  `replay workspace/star_seed_run_*` groups stores by
   world and replays each, from the newest keyframe among them, to the
   same final state hash whatever the order.
 - **Changes are compact lines** (`codec.py`). The effect kinds are known,

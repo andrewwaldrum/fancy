@@ -373,17 +373,17 @@ def run_peer(
     recipe: Recipe,
     port: int,
     others: list[tuple[str, str]],
-    runs: Path,
+    workspace: Path,
     host: Host = LOOPBACK,
 ) -> None:
     """Runs one peer, listening at `host`, until interrupted. `others` are
-    (name, url) pairs. Resumes from its store under `runs`, which it holds
+    (name, url) pairs. Resumes from its store in `workspace`, which it holds
     while it runs.
 
     Raises:
         StoreError: If another process is running this peer.
     """
-    name, store = recipe.name, store_of(runs, recipe)
+    name, store = recipe.name, store_of(workspace, recipe)
     open_store(store, recipe)
     held = lock_store(store)  # noqa: F841 - held until this process ends
     world = generate_world(recipe.spec)

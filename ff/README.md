@@ -204,10 +204,13 @@ commit instead of merging each other's merges. Commands take a lock in
 
 To try ff on a real project, `scripts/ff_repo_from_repo.py` copies the files of the
 git repository you're in (everything git tracks or would track, never `.git`)
-into a subfolder, `ff-copy` by default, and commits them there with ff:
+into the workspace, `$WORKSPACE/ff_copy_<hash>`, and commits them there with
+ff. The hash is of each file's path and content, and the message: the same
+files find the copy made before, and changed ones make a new one. It prints
+the copy's path.
 
 ```sh
-ff_repo_from_repo.py [--source DIR] [--dest NAME] [-m MSG]
+ff_repo_from_repo.py [--source DIR] [-m MSG]
 ```
 
 ### Plugins and completion

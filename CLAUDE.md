@@ -35,7 +35,7 @@ Separate projects in one checkout. Run each one's commands from its own folder. 
 
 Packages are named for their projects: `ff`, `ii`, `pedigree`, `fancy_data_store`. `ii` and `pedigree` keep their own stores (`.ii`, `.pp`), declared as store domains of an ff project. Tests that run ff use `ff.testing`.
 
-`az` is a git submodule with its own CLAUDE.md. `cc-copy`, `ff-copy`, `ff_playground` and `runs` are ignored by git: don't read or edit them as source.
+`az` is a git submodule with its own CLAUDE.md. Generated data goes in the workspace, `$WORKSPACE/<purpose>_<hash>/` (`fancy_types.workspace`; PLAN.md, "The workspace"): never write it anywhere else. `workspace` and the old `runs` are ignored by git: don't read or edit them as source.
 
 ## Commands
 - One test file, from the project's folder: `pytest -q tests/test_cli.py`

@@ -3,15 +3,16 @@
 Each peer has its own store, named by the hash of its recipe: what is
 always true about it (its name, its world, whether it flies a ship, its
 colony's strategy, and the rules its log was played under). A store is a
-fancy_types repository (`fancy_types.store`), git-like:
+fancy_types repository (`fancy_types.store`), git-like, in the workspace
+(`fancy_types.workspace`: `$WORKSPACE`, or `workspace/` at the repository's
+base) as `star_seed_run_<recipe id>`:
 
-    <runs>/<recipe id>/packs/<n>.pack    the recipe, the keyframe and the
-                                         changes after it, appended to one
-                                         file, by hash
-    <runs>/<recipe id>/refs/recipe       the Recipe the id is the hash of
-    <runs>/<recipe id>/refs/keyframe     the state at the latest clock every
-                                         peer agreed on: {"clock", "state"}
-    <runs>/<recipe id>/lock              held while a process runs the peer
+    <store>/packs/<n>.pack    the recipe, the keyframe and the changes after
+                              it, appended to one file, by hash
+    <store>/refs/recipe       the Recipe the id is the hash of
+    <store>/refs/keyframe     the state at the latest clock every peer
+                              agreed on: {"clock", "state"}
+    <store>/lock              held while a process runs the peer
 
 The same peer always finds the same store, and two different peers never
 share one. A second process for the same peer finds the store locked and
@@ -41,9 +42,9 @@ from pathlib import Path
 from typing import IO
 
 from fancy_types.change import Change
-from fancy_types.hashing import json_hash, short_of
 from fancy_types.squash import Keyframe
 from fancy_types.store import Repository, repository
+from fancy_types.workspace import recipe_key, workspace_of
 
 from .effects import RULES_VERSION, apply_effect, empty_state
 from .ledger import Journal, Ledger
@@ -53,8 +54,8 @@ from .config import PLANS, shared_hash
 RECIPE_REF = "recipe"
 KEYFRAME_REF = "keyframe"
 LOCK_FILE = "lock"
-RECIPE_ID_LENGTH = 16
-"""Hex digits of the recipe's hash in its store's name."""
+STORE_PURPOSE = "star_seed_run"
+"""A store's purpose in the workspace: its folder is `<purpose>_<recipe id>`."""
 
 
 class StoreError(ValueError):
@@ -101,12 +102,13 @@ def recipe_of_json(data: dict) -> Recipe:
 
 
 def recipe_id(recipe: Recipe) -> str:
-    return short_of(json_hash(recipe_json(recipe)), RECIPE_ID_LENGTH)
+    return recipe_key(recipe_json(recipe))
 
 
-def store_of(runs: Path, recipe: Recipe) -> Path:
-    """Where a peer's store is: the same path for the same recipe, always."""
-    return runs / recipe_id(recipe)
+def store_of(workspace: Path, recipe: Recipe) -> Path:
+    """Where a peer's store is in a workspace: the same path for the same
+    recipe, always."""
+    return workspace_of(STORE_PURPOSE, recipe_json(recipe), workspace)
 
 
 def home_of(store: Path) -> Repository:
@@ -278,7 +280,7 @@ def make_ledger(world: World, replica: str, journal: Journal | None = None) -> L
 
 
 def stores_by_world(stores: list[Path]) -> dict[WorldSpec, list[Path]]:
-    """Stores grouped by the world they're for, so `replay runs/*` replays
+    """Stores grouped by the world they're for, so `replay workspace/star_seed_run_*` replays
     each world on its own.
 
     Raises:

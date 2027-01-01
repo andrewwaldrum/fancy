@@ -1,14 +1,12 @@
 __pycache__/
 *.pyc
 .DS_Store
-ff_playground/
 .venv/
 *.egg-info/
 build/
 dist/
 .pytest_cache/
-cc-copy/
-ff-copy/
 .zsh_history
 runs/*
+workspace/
 .claude/settings.local.json

@@ -1,144 +1,168 @@
 #!/usr/bin/env python
-"""Copies a git repository's files into a subfolder and makes it an ff repository.
+"""Copies a git repository's files into the workspace as an ff repository.
 
 The copy holds every file git would track (committed, staged, or untracked
-but not ignored), never `.git`, and never the destination itself. The new ff
-repository gets one commit with all of them.
+but not ignored), never `.git`, an ff repository's folder, or the workspace.
+The new ff repository gets one commit with all of them.
 
 Usage:
-    ff_repo_from_repo.py [--source DIR] [--dest NAME] [-m MSG]
+    ff_repo_from_repo.py [--source DIR] [-m MSG]
 
-`--source` defaults to the git repository holding the current directory,
-`--dest` to `ff-copy` inside it. If the destination exists (an earlier
-snapshot), it is deleted after a 5 second countdown; Ctrl-C keeps it.
+`--source` defaults to the git repository holding the current directory.
+The copy goes to `$WORKSPACE/ff_copy_<hash>` (`workspace/` at the source's
+base when `WORKSPACE` is unset), where the hash is of the recipe: each
+file's path and content hash, and the message. The same files make the
+same folder, so a copy made before is reused, never remade or deleted.
+The folder's path is printed on stdout; what happened, on stderr.
 """
 
 from __future__ import annotations
 
 import argparse
 import getpass
+import os
 import shutil
 import sys
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
 
 from fancy_data_store.source_control import (
     GitUtil,
     SourceControlError,
     find_git_root,
 )
+from fancy_types.hashing import object_id
+from fancy_types.workspace import workspace_of, workspace_root
 from ff.cli import execute
 from ff.repo import DIR, Repo, RepoError, init_repo
 
 from ff import commands as ff
 from ff import journal as jr
 
-COUNTDOWN = 5
-"""Seconds to wait before deleting an earlier snapshot."""
+# region names
+
+PURPOSE = "ff_copy"
+"""The copy's purpose in the workspace."""
 
 RelPath = Path
 
+Recipe = dict
+"""{"files": [[path, content hash], ...], "message": str}: all that
+decides a copy."""
+
 
 @dataclass(frozen=True)
-class Snapshot:
+class RepoCopy:
     source: Path
     dest: Path
     files: list[RelPath]
+    recipe: Recipe
+
+
+# endregion
+
+# region planning
 
 
 def is_inside(path: Path, folder: Path) -> bool:
     return path == folder or folder in path.parents
 
 
-def select_copyable(source: Path, dest: Path, files: list[RelPath]) -> list[RelPath]:
-    """The files to copy: existing regular files outside `.git`, the
-    destination, and any ff repository directory."""
+def select_copyable(
+    source: Path, workspace: Path, files: list[RelPath]
+) -> list[RelPath]:
+    """The files to copy: existing regular files outside `.git`, any ff
+    repository's folder, and the workspace."""
     skip = {".git", DIR}
     return sorted(
         f
         for f in files
         if not skip & set(f.parts)
-        and not is_inside(source / f, dest)
+        and not is_inside(source / f, workspace)
         and (source / f).is_file()
         and not (source / f).is_symlink()
     )
 
 
-def copy_files(snapshot: Snapshot) -> None:
-    for f in snapshot.files:
-        target = snapshot.dest / f
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(snapshot.source / f, target)
+def recipe_of(source: Path, files: list[RelPath], message: str) -> Recipe:
+    """What decides the copy: each file's path and content hash, and the
+    message. Not the source's place, the time, or who runs it."""
+    return {
+        "files": [
+            [f.as_posix(), object_id("blob", (source / f).read_bytes())] for f in files
+        ],
+        "message": message,
+    }
 
 
-def plan_snapshot(source: Path, dest: Path) -> Snapshot:
-    """What to copy where. Refuses a destination that already exists."""
-    if dest.exists():
-        raise RepoError(f"{dest} already exists")
+def plan_copy(source: Path, message: str) -> RepoCopy:
+    """What to copy, and where: the workspace folder its recipe names."""
+    workspace = workspace_root(source)
     listed = [RelPath(p) for p in GitUtil(source).list_work_files()]
-    return Snapshot(source, dest, select_copyable(source, dest, listed))
+    files = select_copyable(source, workspace, listed)
+    recipe = recipe_of(source, files, message)
+    return RepoCopy(source, workspace_of(PURPOSE, recipe, workspace), files, recipe)
 
 
-def check_safe_to_delete(dest: Path, source: Path) -> None:
-    """An old snapshot is deleted before a new one is made there. That is
-    only safe when it holds nothing else of value: it isn't the source,
-    doesn't hold the source, and isn't the home folder or `/`.
+# endregion
 
-    Raises:
-        RepoError: If deleting `dest` isn't safe.
-    """
-    if dest == source or is_inside(source, dest) or dest in (Path.home(), Path("/")):
-        raise RepoError(f"won't delete {dest}: it holds {source}")
+# region making
 
 
-def delete_old_snapshot(
-    dest: Path,
-    source: Path,
-    seconds: int = COUNTDOWN,
-    out: TextIO = sys.stdout,
-    sleep: Callable[[float], None] = time.sleep,
-) -> None:
-    """Deletes an old snapshot after a countdown; Ctrl-C keeps it.
+def copy_files(source: Path, dest: Path, files: list[RelPath]) -> None:
+    for f in files:
+        target = dest / f
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / f, target)
+
+
+def create_repo_copy(copy: RepoCopy, author: str) -> tuple[Repo, str | None]:
+    """Makes the copy in a folder beside its destination, commits its files,
+    then moves it into place, so a half-made copy never has the recipe's
+    name. Returns the repository and the commit id (None with no files).
 
     Raises:
-        RepoError: If it isn't safe to delete (see `check_safe_to_delete`).
-        KeyboardInterrupt: If it's interrupted; nothing is deleted then.
+        RepoError: If the destination exists.
     """
-    check_safe_to_delete(dest, source)
-    print(f"{dest} exists: deleting it in {seconds}s (Ctrl-C keeps it)", file=out)
-    for left in range(seconds, 0, -1):
-        print(f"  {left}...", file=out, flush=True)
-        sleep(1)
-    shutil.rmtree(dest)
-    print(f"deleted: {dest}", file=out)
+    if copy.dest.exists():
+        raise RepoError(f"{copy.dest} already exists")
+    making = copy.dest.with_name(f"{copy.dest.name}.making-{os.getpid()}")
+    making.mkdir(parents=True)
+    try:
+        copy_files(copy.source, making, copy.files)
+        repo, now = init_repo(making), int(time.time())
+        commit = None
+        if copy.files:
+            ff.add(repo, ["."])
+            commit = ff.commit(repo, copy.recipe["message"], author=author, time=now)
+        created = jr.Record(
+            "command", now, author, argv=["ff_repo_from_repo", str(copy.source)]
+        )
+        jr.start_journal(repo, created, execute)
+        making.rename(copy.dest)
+    except BaseException:
+        shutil.rmtree(making, ignore_errors=True)
+        raise
+    return Repo(copy.dest.resolve(), copy.dest.resolve() / DIR), commit
 
 
-def create_snapshot_repo(
-    snapshot: Snapshot, message: str, author: str
-) -> tuple[Repo, str | None]:
-    """Copies the files, initializes ff there, and commits them all.
-    Returns the repository and the commit id (None if there were no files)."""
-    snapshot.dest.mkdir(parents=True)
-    copy_files(snapshot)
-    repo, now = init_repo(snapshot.dest), int(time.time())
-    commit = None
-    if snapshot.files:
-        ff.add(repo, ["."])
-        commit = ff.commit(repo, message, author=author, time=now)
-    created = jr.Record(
-        "command", now, author, argv=["ff_repo_from_repo", str(snapshot.source)]
-    )
-    jr.start_journal(repo, created, execute)
-    return repo, commit
+def find_or_create_copy(copy: RepoCopy, author: str) -> bool:
+    """Makes the copy unless its folder is there already. Whether it was made."""
+    if copy.dest.exists():
+        return False
+    create_repo_copy(copy, author)
+    return True
+
+
+# endregion
+
+# region the command
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--source", type=Path, help="git repository to copy")
-    parser.add_argument("--dest", default="ff-copy", help="subfolder to create")
     parser.add_argument("-m", "--message", default="import from git")
     return parser.parse_args(argv)
 
@@ -150,22 +174,19 @@ def main(argv: list[str] | None = None) -> int:
     except SourceControlError:
         print("ff_repo_from_repo: not inside a git repository", file=sys.stderr)
         return 1
-    dest = (source / args.dest).resolve()
     try:
-        if dest.exists():
-            delete_old_snapshot(dest, source)
-        snapshot = plan_snapshot(source, dest)
-        repo, commit = create_snapshot_repo(snapshot, args.message, getpass.getuser())
+        copy = plan_copy(source, args.message)
+        made = find_or_create_copy(copy, getpass.getuser())
     except RepoError as error:
         print(f"ff_repo_from_repo: {error}", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
-        print(f"\nff_repo_from_repo: kept {dest}", file=sys.stderr)
-        return 1
-    print(f"copied {len(snapshot.files)} files from {source} to {dest}")
-    print(f"ff repository {repo.dir}" + (f", commit {commit[:12]}" if commit else ""))
+    verb = "made" if made else "have"
+    print(f"{verb}: {len(copy.files)} files from {source}", file=sys.stderr)
+    print(copy.dest)
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
+
+# endregion

@@ -5,7 +5,7 @@ python -m star_seed play --seed 3        another world (its own store)
 python -m star_seed play --lan           listen on the network too: for the iOS app
 python -m star_seed peer NAME --port P --peer NAME=URL ...   one peer
 python -m star_seed headless --ticks 600 the peers in one process, no view
-python -m star_seed replay runs/*        each stored world's final state
+python -m star_seed replay $WORKSPACE/star_seed_run_*   each stored world's final state
 python -m star_seed world_gen --seed 3   a world's options, starts and map
 
 Each takes --config FILE: settings merged onto config/game_config.json
@@ -23,6 +23,8 @@ import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
+
+from fancy_types.workspace import workspace_root
 
 from .effects import bots_of
 from .session import (
@@ -45,9 +47,6 @@ from .config import (
     ConfigError,
     use_config_file,
 )
-
-RUNS = Path("runs")
-
 
 def recipe_of(seed: int, name: str) -> Recipe:
     return Recipe(name, WorldSpec(seed), name == YOU, strategy=strategy_for(name))
@@ -90,7 +89,7 @@ def play(
         hosts = [*lan_addresses(), socket.gethostname()]
         print(f"  on the network (the iOS app): {'  '.join(f'{h}:{ports[YOU]}' for h in hosts)}")
     for name in names:
-        print(f"  {name}: {store_of(RUNS, recipe_of(seed, name))}")
+        print(f"  {name}: {store_of(workspace_root(), recipe_of(seed, name))}")
     try:
         while all(c.poll() is None for c in children):
             time.sleep(0.5)
@@ -113,7 +112,7 @@ def run_one_peer(args) -> None:
         print(f"star_seed: port {args.port} in use", file=sys.stderr)
         sys.exit(1)
     try:
-        run_peer(recipe_of(args.seed, args.name), args.port, others, RUNS, host)
+        run_peer(recipe_of(args.seed, args.name), args.port, others, workspace_root(), host)
     except StoreError as error:
         print(f"star_seed: {error}", file=sys.stderr)
         sys.exit(1)
