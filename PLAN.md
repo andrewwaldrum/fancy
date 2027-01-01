@@ -1,17 +1,6 @@
 ## VISION
 the whole concept of operations here is the simplest thing can become the most complex and the complex thing can be split into simpler things.  a primitive is Now but a Versioned primitive has a history, if desired.  need more than one version?  branching provides additional management.  need to track content?  you have a file, then a verioned file, then a branched file, then dependency information on what the file provides, what it requires.  need to track work and attach a designed purpose to a file or a change?  add Issues.  need to prove worth?  add test data, other test or release events?  connect the dependency and purpose data into one instance and attach events and state to it.  this is the Vision behind these tools.  the next piece will be an explicit tool to manage the domain equation(<parts>=<states>) and be able to assign a quality to the smallest parts of each one and approach actual reliability.  files are a simple way to move and trade these 
 
-## Parts -incomplete skip for now
--- 
-Conflux, configuration tracking vi Version Controlled Dependency tracking.  domains
-ff, version tracking, instance and history
-
-Verified == it works
-Version - instance, what it is
-Requires - dependencies on the object
-Provides - depenencies the object provides
-Validated means it does what it is required to do.  
-Validated = Verified + Requirements(Results_match)
 
 # Plan: fancy_data_store, ff, pedigree and ii as their own projects
 
@@ -84,7 +73,7 @@ default:
   `FF_CONFIG`, `FF_CACHE`, `FF_AUTHOR`, `FF_TIME` (`~/.config/ff`,
   `~/.cache/ff`). Old `.cc` repositories aren't read: make them again.
 - `CitUtil` is `FfUtil` (`ff_util.py`); pedigree's `is_cit_store` is
-  `is_ff_store`; scripts `ez_ff`, `ff_snapshot.py` (into `ff-copy` by
+  `is_ff_store`; scripts `ff`, `ff_repo_from_repo.py` (into `ff-copy` by
   default) and `examples/ff_example.py`.
 - `ff.testing` holds `Sandbox` and `python_path(*modules)`; the
   `tests/sources.py` copies are gone.

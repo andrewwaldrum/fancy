@@ -1,3 +1,4 @@
+#!/usr/bin/env python
 """Copies a git repository's files into a subfolder and makes it an ff repository.
 
 The copy holds every file git would track (committed, staged, or untracked
@@ -5,7 +6,7 @@ but not ignored), never `.git`, and never the destination itself. The new ff
 repository gets one commit with all of them.
 
 Usage:
-    python scripts/ff_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
+    ff_repo_from_repo.py [--source DIR] [--dest NAME] [-m MSG]
 
 `--source` defaults to the git repository holding the current directory,
 `--dest` to `ff-copy` inside it. If the destination exists (an earlier
@@ -24,21 +25,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-COUNTDOWN = 5
-"""Seconds to wait before deleting an earlier snapshot."""
-
-from fancy_data_store.source_control import (  # noqa: E402
+from fancy_data_store.source_control import (
     GitUtil,
     SourceControlError,
     find_git_root,
 )
-from ff.cli import execute  # noqa: E402
-from ff.repo import DIR, Repo, RepoError, init_repo  # noqa: E402
+from ff.cli import execute
+from ff.repo import DIR, Repo, RepoError, init_repo
 
-from ff import commands as ff  # noqa: E402
-from ff import journal as jr  # noqa: E402
+from ff import commands as ff
+from ff import journal as jr
+
+COUNTDOWN = 5
+"""Seconds to wait before deleting an earlier snapshot."""
 
 RelPath = Path
 
@@ -130,7 +129,7 @@ def create_snapshot_repo(
         ff.add(repo, ["."])
         commit = ff.commit(repo, message, author=author, time=now)
     created = jr.Record(
-        "command", now, author, argv=["ff_snapshot", str(snapshot.source)]
+        "command", now, author, argv=["ff_repo_from_repo", str(snapshot.source)]
     )
     jr.start_journal(repo, created, execute)
     return repo, commit
@@ -149,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         source = find_git_root(args.source or Path.cwd())
     except SourceControlError:
-        print("ff_snapshot: not inside a git repository", file=sys.stderr)
+        print("ff_repo_from_repo: not inside a git repository", file=sys.stderr)
         return 1
     dest = (source / args.dest).resolve()
     try:
@@ -158,10 +157,10 @@ def main(argv: list[str] | None = None) -> int:
         snapshot = plan_snapshot(source, dest)
         repo, commit = create_snapshot_repo(snapshot, args.message, getpass.getuser())
     except RepoError as error:
-        print(f"ff_snapshot: {error}", file=sys.stderr)
+        print(f"ff_repo_from_repo: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print(f"\ncc_snapshot: kept {dest}", file=sys.stderr)
+        print(f"\nff_repo_from_repo: kept {dest}", file=sys.stderr)
         return 1
     print(f"copied {len(snapshot.files)} files from {source} to {dest}")
     print(f"ff repository {repo.dir}" + (f", commit {commit[:12]}" if commit else ""))

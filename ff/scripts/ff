@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# ff - run ff on the checkout's venv python, where every project here is installed.
+#
+#   ff status
+#   ff -C .pp log
+
+function ff_python()
+{
+    local _root
+    _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+    echo "$_root/.venv/bin/python"
+}
+
+function ff_run()
+{
+    local _python
+    _python="$(ff_python)"
+    if [[ ! -x "$_python" ]]; then
+        echo "ff: no venv python at $_python (run scripts/setup_python)" >&2
+        return 1
+    fi
+    "$_python" -m ff "$@"
+}
+
+ff_run "$@"

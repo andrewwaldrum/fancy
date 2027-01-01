@@ -12,11 +12,11 @@ ff/
                 testing (Sandbox, for tests of ff and of tools on it)
   examples/     runnable examples, and example plugins
   benchmarks/   performance benchmarks and their reports
-  scripts/      ff_snapshot.py (a git repository as an ff one), ez_ff
+  scripts/      ff (ff on the venv), ff_repo_from_repo.py (a git repository as an ff one)
   tests/        unittest suite
 ```
 
-Run from this directory, in the checkout's venv (`source init.sh` activates it):
+Run from this directory, in the checkout's venv (the root `init.sh` activates it; `ff/init.sh` only puts `scripts/` on the PATH and sets completion):
 
 ```sh
 python examples/ff_example.py
@@ -202,12 +202,12 @@ step through a bare hub or directly with each other, and settle on one
 commit instead of merging each other's merges. Commands take a lock in
 `.ff/lock`, so serve and another terminal never write at once.
 
-To try ff on a real project, `scripts/ff_snapshot.py` copies the files of the
+To try ff on a real project, `scripts/ff_repo_from_repo.py` copies the files of the
 git repository you're in (everything git tracks or would track, never `.git`)
 into a subfolder, `ff-copy` by default, and commits them there with ff:
 
 ```sh
-python scripts/ff_snapshot.py [--source DIR] [--dest NAME] [-m MSG]
+ff_repo_from_repo.py [--source DIR] [--dest NAME] [-m MSG]
 ```
 
 ### Plugins and completion

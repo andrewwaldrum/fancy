@@ -9,5 +9,6 @@ source "$FANCY_ROOT/az/init.sh"
 source "$FANCY_ROOT/ff/init.sh"
 source "$FANCY_ROOT/pedigree/init.sh"
 
+alias example="python $FANCY_ROOT/fancy_types/examples/value_example.py"
 alias star_seed="echo [$FANCY_ROOT/.venv/bin/star_seed] && $FANCY_ROOT/.venv/bin/star_seed"
 

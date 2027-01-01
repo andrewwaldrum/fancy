@@ -1,3 +1,6 @@
+the whole concept of operations here is the simplest thing can become the most complex and the complex thing can be split into simpler things.  a primitive is Now but a Versioned primitive has a history, if desired.  need more than one version?  branching provides additional management.  need to track content?  you have a file, then a verioned file, then a branched file, then dependency information on what the file provides, what it requires.  need to track work and attach a designed purpose to a file or a change?  add Issues.  need to prove worth?  add test data, other test or release events?  connect the dependency and purpose data into one instance and attach events and state to it.  this is the Vision behind these tools.  the next piece will be an explicit tool to manage the domain equation(<parts>=<states>) and be able to assign a quality to the smallest parts of each one and approach actual reliability.  files are a simple way to move and trade these 
+
+
 # Domains.  
 I've added domains: a project is now described by a set of named domains, each with a value, and ff config turns any revision into a list of equations like numpy=1.26.4. All 251 tests pass, 21 of them new, and the example still runs.
 
@@ -47,3 +50,27 @@ Nothing is committed. The baseline report is in benchmarks/reports/ so you can c
 plug in architecture
 second, i would like to make this a plug in architecture.  i want others to be able to add commands that use the internal tools.  where possible refactor
 issue tracker.  
+
+------
+all projects use <base>/workspace/<project>/<run_hash>/ for data.  get rid of cc-copy, ff_plauygorund, runs, etc.
+
+I want to record the task and/or directions for the different parts of the project.  
+Pedigree- use pedigree work on input output.  visualization, is it doing what i want? 
+user defined pedigree states, user defined 
+draft/developmental/integrated/verified/validated.
+star_seed
+-stretch liminal space so the horizon has far distant hills, generate fewer points firth out, 
+
+---------------
+## Parts -incomplete skip for now
+-- 
+Conflux, configuration tracking vi Version Controlled Dependency tracking.  domains
+ff, version tracking, instance and history
+Quality, Pedigree is does it work + does it fulfill the requirements.  
+Verified == it works
+Validated means it does what it is required to do.  
+Validated = Verified + Requirements(Results_match)
+
+Version - instance, what it is
+Requires - dependencies on the object
+Provides - depenencies the object provides

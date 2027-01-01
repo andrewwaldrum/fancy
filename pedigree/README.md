@@ -76,8 +76,7 @@ scripts/pedigree_good HEAD src     # tag every definition at a revision Dev.Good
 scripts/pedigree_diff main         # what moved between revisions (or the work tree)
 scripts/pedigree_log 5 src         # what moved at each of the last 5 git commits
 scripts/pedigree_tree v1.0 src     # every pedigree at a revision
-scripts/ez_ff status              # ff, pedigree, python from this src
-scripts/ez_pedigree status         # (`source init.sh` puts scripts/ on PATH)
+scripts/ez_pedigree status         # pedigree on the venv (`source init.sh` puts scripts/ on PATH)
 scripts/echo_notice step "what"    # "[step] what", in colour on a terminal
 scripts/replace_once FILE OLD NEW  # replace the first OLD, literally
 ```
@@ -87,5 +86,5 @@ Revisions are read through fancy_data_store's `source_control`: ff's
 as a `GitUtil` or a `FfUtil`, which answer the
 same questions (`list_files(rev)`, `read_blobs`, `read_files(rev)`,
 `list_work_files`, `head_commit`, `current_branch`, `is_dirty(paths)`), so
-pedigree, `ff_snapshot.py`, and the benchmarks never call git themselves.
+pedigree, ff's `ff_repo_from_repo.py`, and the benchmarks never call git themselves.
 
