@@ -18,11 +18,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .completers import paths
-from .plugin import Command, Completer, Completion
+from .plugin import OUT_MODES, Command, Completer, Completion
 from .registry import PluginError, Registry
 from .repo import Repo
 
-GLOBAL_OPTIONS = ["-C", "-h", "--help"]
+OUT_MODE_OPTION = "--outmode"
+"""Chooses how results are shown; see OutMode in plugin.py."""
+
+GLOBAL_OPTIONS = ["-C", "-h", "--help", *(f"{OUT_MODE_OPTION}={m}" for m in OUT_MODES)]
 
 
 @dataclass(frozen=True)
@@ -57,7 +60,11 @@ def positional_at(actions: list[argparse.Action], index: int) -> argparse.Action
     return None
 
 
-def slot(parser: argparse.ArgumentParser, before: list[str], partial: str) -> Slot:
+def slot(
+    parser: argparse.ArgumentParser,
+    before: list[str],
+    partial: str,
+) -> Slot:
     """Where `partial` stands after the words `before` (the command's
     arguments typed so far)."""
     options = {s: a for a in parser._actions for s in a.option_strings}
@@ -80,7 +87,9 @@ def slot(parser: argparse.ArgumentParser, before: list[str], partial: str) -> Sl
 
 
 def values(
-    command: Command, action: argparse.Action, completion: Completion
+    command: Command,
+    action: argparse.Action,
+    completion: Completion,
 ) -> Iterable[str]:
     completer: Completer | None = command.complete.get(action.dest)
     if completer is not None:
@@ -99,9 +108,14 @@ def matching(candidates: Iterable[str], prefix: str) -> list[str]:
 
 
 def global_prefix(words: list[str], cwd: Path) -> tuple[list[str], Path, bool]:
-    """Strips `-C DIR` options. Returns the rest, the directory, and
+    """Strips `-C DIR` and `--outmode=MODE` options. Returns the rest, the directory, and
     whether the partial word is a -C directory."""
-    while len(words) > 1 and words[0] == "-C":
+    while len(words) > 1 and (
+        words[0] == "-C" or words[0].startswith(OUT_MODE_OPTION + "=")
+    ):
+        if words[0] != "-C":
+            words = words[1:]
+            continue
         if len(words) == 2:
             return words[1:], cwd, True
         cwd = cwd / words[1]

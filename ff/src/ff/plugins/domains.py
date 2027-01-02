@@ -5,14 +5,12 @@ configuration. A plugin with subcommand-aware completions: the name after
 
 from __future__ import annotations
 
-import json
-
 from fancy_types.hashing import short_of
 
 from ff import commands as cmd
 from ff import completers as comp
 from ff import domains as dom
-from ff.plugin import Command, Completion, Context, require, short
+from ff.plugin import Command, Completion, Context, Result, require, short
 from ff.repo import Repo, head_commit
 
 USAGE = """usage:
@@ -26,20 +24,33 @@ USAGE = """usage:
 ACTIONS = ["list", "add", "set", "pin", "rm"]
 
 
-def domain_line(domain: dom.Domain) -> str:
-    where = domain.path or domain.source or ""
-    shown = dom.show_value(domain.value) if domain.value is not None else ""
-    if domain.kind == "submodule":
-        shown = short_of(shown)
+def domain_of(domain: dom.Domain, conflict: bool) -> dict:
+    return {
+        "name": domain.name,
+        "kind": domain.kind,
+        "path": domain.path,
+        "source": domain.source,
+        "value": domain.value,
+        "shown": dom.show_value(domain.value) if domain.value is not None else "",
+        "conflict": conflict,
+    }
+
+
+def domain_line(d: dict) -> str:
+    where = d["path"] or d["source"] or ""
+    shown = short_of(d["shown"]) if d["kind"] == "submodule" else d["shown"]
     value = f"= {shown}" if shown else ""
-    source = f"  (from {domain.source})" if domain.path and domain.source else ""
-    return f"{domain.name:<14} {domain.kind:<10} {where:<18} {value}{source}".rstrip()
+    source = f"  (from {d['source']})" if d["path"] and d["source"] else ""
+    line = f"{d['name']:<14} {d['kind']:<10} {where:<18} {value}{source}".rstrip()
+    return line + ("  (conflict)" if d["conflict"] else "")
 
 
-def list_domains(repo: Repo) -> None:
-    for _, found in sorted(dom.group_by_name(cmd.read_domains(repo)).items()):
-        for domain in found:
-            print(domain_line(domain) + ("  (conflict)" if len(found) > 1 else ""))
+def list_domains(repo: Repo) -> list[dict]:
+    return [
+        domain_of(domain, len(found) > 1)
+        for _, found in sorted(dom.group_by_name(cmd.read_domains(repo)).items())
+        for domain in found
+    ]
 
 
 def edit_for(ctx: Context):
@@ -59,14 +70,23 @@ def edit_for(ctx: Context):
     return lambda ds: dom.remove(ds, name)
 
 
-def run_domain(ctx: Context) -> None:
+def run_domain(ctx: Context) -> Result:
     a = ctx.args
     if a.action in (None, "list"):
-        list_domains(ctx.repo)
-        return
+        return {"domains": list_domains(ctx.repo)}
     require(a.name is not None and (a.action not in ("add", "set") or a.arg), USAGE)
     cmd.edit_domains(ctx.repo, edit_for(ctx))
-    print(f"{a.action} {a.name}: {dom.DOMAINS_FILE} updated (commit it to record it)")
+    return {"action": a.action, "name": a.name, "file": dom.DOMAINS_FILE}
+
+
+def domain_lines(r: dict) -> list[str]:
+    if "domains" in r:
+        return [domain_line(d) for d in r["domains"]]
+    return [f"{r['action']} {r['name']}: {r['file']} updated (commit it to record it)"]
+
+
+def domain_script(r: dict) -> list[str]:
+    return [d["name"] for d in r["domains"]] if "domains" in r else [r["name"]]
 
 
 def domain_options(p) -> None:
@@ -103,33 +123,34 @@ def submodule_notes(repo: Repo, domains: list[dom.Domain]) -> dict[str, str]:
     return notes
 
 
-def run_config(ctx: Context) -> None:
+def run_config(ctx: Context) -> Result:
+    """The configuration: its id, the project as a dict of domains (what
+    `--outmode=json` is for), and an equation per domain, with a note."""
     repo, rev = ctx.repo, ctx.args.rev
     domains, configuration = cmd.configuration(repo, rev)
-    cid = dom.configuration_id(configuration)
-    if ctx.args.json:
-        project = {
-            "configuration": cid,
-            "domains": dom.described(configuration, domains),
-        }
-        print(json.dumps(project, indent=2, sort_keys=True))
-        return
     notes = submodule_notes(repo, domains) if rev == "work" else {}
-    where = "the work tree" if rev == "work" else rev
-    print(f"configuration {short_of(cid)}  ({where}, {len(configuration)} domains)")
+    equations = []
     for equation in configuration:
         note = notes.get(equation.domain, "")
         if equation.is_conflict:
             note = f"conflict: ff domain set {equation.domain} VALUE"
-        text = dom.equation_text(equation)
-        print(f"{text:<40}  ({note})" if note else text)
+        equations.append({"domain": equation.domain, "text": dom.equation_text(equation), "note": note})
+    return {
+        "configuration": dom.configuration_id(configuration),
+        "rev": rev,
+        "domains": dom.described(configuration, domains),
+        "equations": equations,
+    }
+
+
+def config_lines(r: dict) -> list[str]:
+    where = "the work tree" if r["rev"] == "work" else r["rev"]
+    head = f"configuration {short_of(r['configuration'])}  ({where}, {len(r['equations'])} domains)"
+    return [head, *(f"{e['text']:<40}  ({e['note']})" if e["note"] else e["text"] for e in r["equations"])]
 
 
 def config_options(p) -> None:
-    p.add_argument(
-        "rev", nargs="?", default="work", help="work (default), index, or a revision"
-    )
-    p.add_argument("--json", action="store_true", help="the project as a dict")
+    p.add_argument("rev", nargs="?", default="work", help="work (default), index, or a revision")
 
 
 def config_revs(c: Completion) -> list[str]:
@@ -142,6 +163,8 @@ COMMANDS = [
         "declare the project's domains (folders, submodules, dependencies, metadata)",
         run_domain,
         domain_options,
+        git_lines=domain_lines,
+        script_lines=domain_script,
         lists=True,
         complete={"name": complete_name, "arg": complete_arg, "path": comp.paths},
     ),
@@ -150,6 +173,8 @@ COMMANDS = [
         "show the configuration: each domain's value (equations)",
         run_config,
         config_options,
+        git_lines=config_lines,
+        script_lines=lambda r: [e["text"] for e in r["equations"]],
         effect="reads",
         complete={"rev": config_revs},
     ),

@@ -38,6 +38,7 @@ class Sandbox(unittest.TestCase):
                 "FF_AUTHOR": "tester",
                 "FF_CONFIG": str(self.root / "user-config.json"),
                 "FF_CACHE": str(self.root / "plugin-index.json"),
+                "FFOUTMODE": "",  # the default, git, whatever the shell says
             },
         )
         env.start()

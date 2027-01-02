@@ -17,7 +17,9 @@ import ff
 import ii
 from ff import cli
 from ff import registry as reg
+from ff import commands as cmd
 from ff import serve as srv
+from ff.plugins import serve as serve_plugin
 from ii import cli as ii_cli
 from ii import tracker as tr
 
@@ -282,11 +284,11 @@ class ServeTests(TrackerSandbox):
         self.add_lines(item, "label: served")  # an edit for serve to save
         project = open_repo(self.root / self.repo)
         options = srv.ServeOptions(interval=0.01, settle=0, sync_every=0)
-        stores = [cli.store_target(options)(r) for r in cli.cmd.stores(project)]
+        stores = [serve_plugin.store_target(options)(r) for r in cmd.stores(project)]
         self.assertEqual([t.options.remotes for t in stores], [("hub",)])
         out = io.StringIO()
         srv.serve(
-            [cli.target(project, options), *stores],
+            [serve_plugin.target(project, options), *stores],
             stdin=io.StringIO("quit\n"),
             out=out,
         )

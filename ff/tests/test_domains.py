@@ -172,7 +172,7 @@ class CliTests(Sandbox):
         return self.run_ff(self.repo, *args, ok=ok)
 
     def config(self, rev="work"):
-        return json.loads(self.ff("config", rev, "--json"))
+        return json.loads(self.ff("--outmode=json", "config", rev))
 
     def test_declare_and_configure(self):
         self.ff("domain", "add", "project", "meta", "--value", '{"name": "demo"}')

@@ -7,12 +7,12 @@ from fancy_types.hashing import short_of
 
 from ff import commands as cmd
 from ff import completers as comp
-from ff.plugin import Command, Context, short
+from ff.plugin import Command, Context, Result, short
 from ff.repo import head_commit
 from ff.squash import STRATEGIES
 
 
-def run(ctx: Context) -> None:
+def run(ctx: Context) -> Result:
     a = ctx.args
     old = head_commit(ctx.repo)
     result = cmd.squash(
@@ -23,11 +23,20 @@ def run(ctx: Context) -> None:
         strategy=a.strategy,
         message=a.message,
     )
-    print(
-        f"Squashed {result.squashed} changes ({a.strategy}): "
-        f"{short(old)} -> {short(head_commit(ctx.repo))}, same instance "
-        f"{short_of(result.commit.instance)}"
-    )
+    return {
+        "squashed": result.squashed,
+        "strategy": a.strategy,
+        "old": old,
+        "new": head_commit(ctx.repo),
+        "instance": result.commit.instance,
+    }
+
+
+def squash_lines(r: dict) -> list[str]:
+    return [
+        f"Squashed {r['squashed']} changes ({r['strategy']}): "
+        f"{short(r['old'])} -> {short(r['new'])}, same instance {short_of(r['instance'])}"
+    ]
 
 
 def options(p) -> None:
@@ -47,6 +56,8 @@ COMMANDS = [
         "replace the commits after BASE with one (same files)",
         run,
         options,
+        git_lines=squash_lines,
+        script_lines=lambda r: [r["new"]],
         complete={"base": comp.revisions},
     )
 ]

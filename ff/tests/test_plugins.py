@@ -26,7 +26,7 @@ HELLO = """
 from ff.plugin import Command
 
 def run(ctx):
-    print(f"hello {ctx.args.who} from {SCOPE}")
+    return f"hello {ctx.args.who} from {SCOPE}"
 
 COMMANDS = [Command("hello", "say hello", run,
                     lambda p: p.add_argument("who", nargs="?", default="you"),
@@ -58,7 +58,11 @@ class PluginTests(Sandbox):
     def test_builtin_commands_are_plugins(self):
         registry = reg.load(None, cli.CORE)
         self.assertEqual(registry.commands["commit"].scope, "builtin")
-        self.assertEqual(registry.commands["undo"].scope, "core")
+        self.assertEqual(registry.commands["undo"].scope, "builtin")
+        self.assertEqual(registry.commands["init"].scope, "builtin")
+        # Only plugin stays in the core, so plugins can always be fixed.
+        core = [n for n, c in registry.commands.items() if c.scope == "core"]
+        self.assertEqual(core, ["plugin"])
         self.assertEqual(registry.problems, ())
         listed = self.ff("plugin")
         self.assertRegex(listed, r"blame\s+builtin")
@@ -90,14 +94,17 @@ class PluginTests(Sandbox):
 
     def test_a_plugin_can_replace_a_builtin_but_not_the_core(self):
         source = HELLO.replace('"hello"', '"blame"') + textwrap.dedent("""
-            COMMANDS.append(Command("undo", "no", run))
+            COMMANDS.append(Command("plugin", "no", run))
             """)
         self.plugin_file("repo/p.py", source=source)
         self.project_plugins("p.py")
         out = self.ff("blame", "x")
         self.assertEqual(out, "hello x from project\n")
-        err = self.ff("undo", ok=False)
-        self.assertIn("can't replace the core command 'undo'", err)
+        # The core's plugin still runs, and says why the other wasn't taken.
+        code, out = cli.run_captured(self.root / self.repo, ["plugin"])
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"plugin\s+core")
+        self.assertIn("can't replace the core command 'plugin'", out)
 
     def test_broken_plugins_warn_and_the_rest_works(self):
         self.plugin_file("repo/bad.py", source="raise RuntimeError('boom')")
@@ -143,7 +150,7 @@ from ff.plugin import Command
 with open(Path(__file__).with_name("imports.log"), "a") as log:
     log.write("x")
 
-COMMANDS = [Command("hello", HELP, lambda ctx: print("hi"), effect="reads")]
+COMMANDS = [Command("hello", HELP, lambda ctx: "hi", effect="reads")]
 """
 
     def setUp(self):
@@ -280,7 +287,12 @@ class CompletionTests(Sandbox):
     def test_commands_and_global_options(self):
         self.assertEqual(self.complete("che"), ["checkout"])
         self.assertIn("squash", self.complete(""))
-        self.assertEqual(self.complete("-"), ["-C", "-h", "--help"])
+        self.assertEqual(
+            self.complete("-"),
+            ["-C", "-h", "--help", "--outmode=git", "--outmode=json", "--outmode=script"],
+        )
+        self.assertEqual(self.complete("--outmode=s"), ["--outmode=script"])
+        self.assertEqual(self.complete("--outmode=json", "che"), ["checkout"])
 
     def test_options(self):
         self.assertIn("--oneline", self.complete("log", "--"))

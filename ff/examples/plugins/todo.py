@@ -20,23 +20,28 @@ def under(path: str, prefixes: list[str]) -> bool:
     )
 
 
-def run(ctx: Context) -> None:
+def run(ctx: Context) -> dict:
+    """The tags looked for, and each line that has one, with who wrote it."""
     tip = resolve(ctx.repo, ctx.args.rev)
     tags = as_list(ctx.args.tag) or list(TAGS[:2])
     prefixes = ctx.paths(ctx.args.paths)
-    found = 0
-    for path in sorted(cmd.files_of(ctx.repo, tip)):
-        if not under(path, prefixes):
-            continue
-        for b in cmd.blame_file(ctx.repo, path, tip):
-            if any(tag in b.text for tag in tags):
-                found += 1
-                print(
-                    f"{path}:{b.number}  {b.origin.author:<10} {short(b.commit)}  "
-                    f"{b.text.strip()}"
-                )
-    if not found:
-        print(f"no {' or '.join(tags)} lines")
+    found = [
+        {"path": path, "number": b.number, "author": b.origin.author, "commit": b.commit, "text": b.text.strip()}
+        for path in sorted(cmd.files_of(ctx.repo, tip))
+        if under(path, prefixes)
+        for b in cmd.blame_file(ctx.repo, path, tip)
+        if any(tag in b.text for tag in tags)
+    ]
+    return {"tags": tags, "lines": found}
+
+
+def todo_lines(r: dict) -> list[str]:
+    if not r["lines"]:
+        return [f"no {' or '.join(r['tags'])} lines"]
+    return [
+        f"{t['path']}:{t['number']}  {t['author']:<10} {short(t['commit'])}  {t['text']}"
+        for t in r["lines"]
+    ]
 
 
 def options(p) -> None:
@@ -51,6 +56,8 @@ COMMANDS = [
         "list TODO and FIXME lines and who wrote them",
         run,
         options,
+        git_lines=todo_lines,
+        script_lines=lambda r: [f"{t['path']}:{t['number']}" for t in r["lines"]],
         effect="reads",
         complete={"paths": completers.tracked, "rev": completers.revisions},
     )

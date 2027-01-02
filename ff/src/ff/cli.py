@@ -4,42 +4,51 @@ Run `ff -h` for the commands, or `ff <command> -h` for one. `-C DIR` runs
 as if started in DIR. The author and time of new commits come from the
 FF_AUTHOR and FF_TIME environment variables when set.
 
-Most commands are plugins (see plugin.py and registry.py): the core finds
-them, builds the parser from their options, opens the repository, takes
-its lock, and records each command in the journal (see journal.py) with
-the effect the command declares, so `ff undo` can replay it later.
-
-The core keeps the commands that are the machinery itself: init and clone
-(which start a journal), journal and undo, serve (which runs other
-commands), plugin (which lists and configures plugins), and completion.
+Every command but `plugin` is a plugin (see plugin.py and registry.py):
+the core finds them, builds the parser from their options, opens the
+repository, takes its lock, records each command in the journal (see
+journal.py) with the effect the command declares, so `ff undo` can replay
+it later, and prints the command's result in the output mode:
+`--outmode=git|json|script` (anywhere before `--`), else FFOUTMODE, else
+git (see OutMode in plugin.py).
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import getpass
 import io
+import json
 import os
 import sys
 import time
-from dataclasses import replace
+from collections.abc import Mapping
 from pathlib import Path
+from typing import TextIO
 
 from fancy_data_store.objects import MissingObject
 
-from . import commands as cmd
 from . import journal as jr
 from . import registry as reg
-from . import serve as srv
-from .complete import SHELLS, complete, global_prefix, script
-from .plugin import CliError, Command, Context, format_time, require
+from .complete import OUT_MODE_OPTION, complete, global_prefix
+from .plugin import (
+    DEFAULT_OUT_MODE,
+    OUT_MODE_VARIABLE,
+    OUT_MODES,
+    CliError,
+    Command,
+    Context,
+    Lines,
+    OutMode,
+    Result,
+    require,
+)
 from .registry import Registry, Source
 from .repo import (
-    ORDERS,
     Repo,
     RepoError,
-    init_repo,
     locked,
     open_repo,
     read_config,
@@ -70,140 +79,6 @@ def find_repo(cwd: Path) -> Repo | None:
         return None
 
 
-def created_by(ctx: Context) -> jr.Record:
-    return jr.Record("command", ctx.time, ctx.author, argv=ctx.args.argv)
-
-
-# ===================================================================
-# Core commands
-# ===================================================================
-
-
-def run_init(ctx: Context) -> None:
-    a = ctx.args
-    repo = init_repo(ctx.cwd / (a.directory or "."), bare=a.bare, order=a.order)
-    jr.start_journal(repo, created_by(ctx), execute)
-    print(f"Initialized empty {'bare ' if a.bare else ''}ff repository in {repo.dir}")
-
-
-def init_options(p) -> None:
-    p.add_argument("directory", nargs="?")
-    p.add_argument("--bare", action="store_true", help="no work tree (to push to)")
-    p.add_argument(
-        "--order", default="clock", choices=sorted(ORDERS), help="history order"
-    )
-
-
-def run_clone(ctx: Context) -> None:
-    source = (ctx.cwd / ctx.args.source).resolve()
-    target = ctx.cwd / (ctx.args.directory or source.name)
-    repo = cmd.clone(source, target, bare=ctx.args.bare)
-    jr.start_journal(repo, created_by(ctx), execute)
-    print(f"Cloned {source} into {repo.root}")
-
-
-def clone_options(p) -> None:
-    p.add_argument("source")
-    p.add_argument("directory", nargs="?")
-    p.add_argument("--bare", action="store_true")
-
-
-def journal_line(entry: jr.Entry, numbers: dict[str, int]) -> str:
-    record = entry.record
-    mark = "x" if entry.undone_by is not None else " "
-    note = f"  (undone by {entry.undone_by})" if entry.undone_by is not None else ""
-    when = format_time(record.time)[:-4]
-    text = jr.describe(record, numbers)
-    return f"{entry.number:>4}{mark} {when}  {record.author:<10} {text}{note}"
-
-
-def run_journal(ctx: Context) -> None:
-    journal = jr.open_journal(ctx.repo, execute)
-    listed = jr.entries(journal)
-    numbers = {e.hash: e.number for e in listed}
-    if journal.created is not None:
-        print(journal_line(jr.Entry(0, "", journal.created, None), numbers))
-    count = ctx.args.max_count
-    for entry in listed[-count:] if count else listed:
-        print(journal_line(entry, numbers))
-
-
-def run_undo(ctx: Context) -> None:
-    journal = jr.open_journal(ctx.repo, execute)
-    result = jr.undo(
-        journal, ctx.args.number, author=ctx.author, time=ctx.time, execute=execute
-    )
-    numbers = {e.hash: e.number for e in jr.entries(journal)}
-    entry = result.undone
-    if entry.record.kind == "undo":
-        target = numbers[entry.record.target]
-        redone = jr.describe(jr.entries(journal)[target - 1].record, numbers)
-        print(f"Redid {target}: {redone} (by undoing {entry.number})")
-    else:
-        print(f"Undid {entry.number}: {jr.describe(entry.record, numbers)}")
-    for record in result.rerun:
-        print(f"  re-ran: {jr.describe(record)}")
-
-
-def journal_numbers(c) -> list[str]:
-    if c.repo is None:
-        return []
-    return [str(e.number) for e in jr.entries(jr.open_journal(c.repo, execute))]
-
-
-def run_serve(ctx: Context) -> None:
-    a = ctx.args
-    options = srv.ServeOptions(
-        interval=a.interval,
-        settle=a.settle,
-        remotes=tuple(a.sync or ()),
-        sync_every=a.sync_every,
-        max_wait=a.max_wait,
-    )
-    srv.serve(
-        [target(ctx.repo, options), *map(store_target(options), cmd.stores(ctx.repo))]
-    )
-
-
-def target(repo: Repo, options: srv.ServeOptions) -> srv.Target:
-    return srv.Target(repo, options, lambda argv: run_captured(repo.root, argv))
-
-
-def store_target(options: srv.ServeOptions):
-    """Serving a store domain (like the issue tracker in .ii): saved like
-    the project, and synced with every remote it has."""
-
-    def make(repo: Repo) -> srv.Target:
-        remotes = tuple(cmd.remotes(repo))
-        return target(repo, replace(options, remotes=remotes))
-
-    return make
-
-
-def serve_options(p) -> None:
-    p.add_argument(
-        "--sync", action="append", metavar="REMOTE", help="keep in sync (repeatable)"
-    )
-    p.add_argument(
-        "--interval", type=float, default=0.5, help="seconds between file checks"
-    )
-    p.add_argument(
-        "--settle",
-        type=float,
-        default=1.0,
-        help="seconds files must be still before they're saved",
-    )
-    p.add_argument(
-        "--sync-every", type=float, default=2.0, help="seconds between sync checks"
-    )
-    p.add_argument(
-        "--max-wait",
-        type=float,
-        default=30.0,
-        help="save after this many seconds even if files keep changing",
-    )
-
-
 # ===================================================================
 # Plugins and completion
 # ===================================================================
@@ -211,13 +86,23 @@ def serve_options(p) -> None:
 PLUGIN_USAGE = "usage: ff plugin [list] | ff plugin add|rm SOURCE [--user]"
 
 
-def plugin_lines(registry: Registry) -> list[str]:
+def plugin_list(registry: Registry) -> Result:
+    commands = [
+        {"name": name, "scope": loaded.scope, "origin": loaded.origin, "replaces": loaded.replaces}
+        for name, loaded in registry.commands.items()
+    ]
+    return {"commands": commands, "problems": list(registry.problems)}
+
+
+def plugin_lines(r: Result) -> list[str]:
+    if "commands" not in r:
+        return [f"{'Added' if r['added'] else 'Removed'} plugin {r['spec']} ({r['config']})"]
     lines = []
-    for name, loaded in registry.commands.items():
-        origin = "" if loaded.scope in ("core", "builtin") else f"  {loaded.origin}"
-        replaces = f"  (replaces {loaded.replaces})" if loaded.replaces else ""
-        lines.append(f"{name:<12} {loaded.scope:<8}{origin}{replaces}")
-    return lines + [f"problem: {p}" for p in registry.problems]
+    for c in r["commands"]:
+        origin = "" if c["scope"] in ("core", "builtin") else f"  {c['origin']}"
+        replaces = f"  (replaces {c['replaces']})" if c["replaces"] else ""
+        lines.append(f"{c['name']:<12} {c['scope']:<8}{origin}{replaces}")
+    return lines + [f"problem: {p}" for p in r["problems"]]
 
 
 def stored_spec(spec: str, cwd: Path, base: Path) -> str:
@@ -242,12 +127,11 @@ def edit_plugins(config: dict, spec: str, adding: bool) -> dict:
     return {**config, "plugins": kept}
 
 
-def run_plugin(ctx: Context) -> None:
+def run_plugin(ctx: Context) -> Result:
     a = ctx.args
     repo = find_repo(ctx.cwd)
     if a.action in (None, "list"):
-        print("\n".join(plugin_lines(reg.load(repo, CORE, fresh=True))))
-        return
+        return plugin_list(reg.load(repo, CORE, fresh=True))
     require(a.source is not None, PLUGIN_USAGE)
     adding = a.action == "add"
     if a.user:
@@ -264,7 +148,7 @@ def run_plugin(ctx: Context) -> None:
         with locked(repo):
             write_config(repo, edit_plugins(read_config(repo), spec, adding))
         where = f"{repo.dir / 'config.json'}"
-    print(f"{'Added' if adding else 'Removed'} plugin {spec} ({where})")
+    return {"added": adding, "spec": spec, "config": where}
 
 
 def check_plugin(source: Source, adding: bool) -> None:
@@ -297,66 +181,108 @@ def plugin_sources(c) -> list[str]:
     return []
 
 
-def run_completion(ctx: Context) -> None:
-    print(script(ctx.args.shell), end="")
-
-
-def completion_options(p) -> None:
-    p.add_argument("shell", choices=SHELLS)
-
-
 CORE = [
-    Command(
-        "init", "create an empty repository", run_init, init_options, needs_repo=False
-    ),
-    Command("clone", "copy a repository", run_clone, clone_options, needs_repo=False),
-    Command(
-        "journal",
-        "list every command run here, numbered",
-        run_journal,
-        lambda p: p.add_argument("-n", "--max-count", type=int, default=None),
-        effect="reads",
-    ),
-    Command(
-        "undo",
-        "undo a command (default: the last that changed anything) and replay "
-        "the ones after it",
-        run_undo,
-        lambda p: p.add_argument(
-            "number", nargs="?", type=int, help="journal entry to undo"
-        ),
-        complete={"number": journal_numbers},
-    ),
-    Command(
-        "serve",
-        "stay on: save each file change as a commit, sync, and take commands",
-        run_serve,
-        serve_options,
-        effect="reads",
-        complete={
-            "sync": lambda c: (
-                list(read_config(c.repo).get("remotes", {})) if c.repo else []
-            )
-        },
-    ),
     Command(
         "plugin",
         "list the commands and where they come from; add or remove plugins",
         run_plugin,
         plugin_options,
+        git_lines=plugin_lines,
+        script_lines=lambda r: [c["name"] for c in r["commands"]],
         needs_repo=False,
         complete={"source": plugin_sources},
     ),
-    Command(
-        "completion",
-        'print a shell completion script: eval "$(ff completion zsh)"',
-        run_completion,
-        completion_options,
-        needs_repo=False,
-    ),
 ]
+"""The commands the core keeps: `plugin`, so plugins can always be fixed.
+Every other command is a plugin."""
 
 FIRST = ("init", "clone")
+
+
+# ===================================================================
+# Output modes
+# ===================================================================
+
+
+def check_out_mode(text: str, where: str) -> OutMode:
+    """The mode `text` names.
+
+    Raises:
+        CliError: If it names none.
+    """
+    if text not in OUT_MODES:
+        raise CliError(f"unknown output mode {text!r} in {where} (use {', '.join(OUT_MODES)})")
+    return text  # type: ignore[return-value]
+
+
+def split_out_mode(argv: list[str]) -> tuple[str | None, list[str]]:
+    """The last `--outmode=MODE` or `--outmode MODE` before `--`, and argv
+    without them (so the journal never records how output was shown).
+
+    Raises:
+        CliError: If `--outmode` has no value.
+    """
+    named, rest, words = None, [], list(argv)
+    while words:
+        word = words.pop(0)
+        if word == "--":
+            rest += [word, *words]
+            break
+        if word.startswith(OUT_MODE_OPTION + "="):
+            named = word.split("=", 1)[1]
+        elif word == OUT_MODE_OPTION:
+            if not words:
+                raise CliError(f"{OUT_MODE_OPTION} needs a mode ({', '.join(OUT_MODES)})")
+            named = words.pop(0)
+        else:
+            rest.append(word)
+    return named, rest
+
+
+def out_mode_of(argv: list[str], environ: Mapping[str, str]) -> tuple[OutMode, list[str]]:
+    """The output mode, and argv without `--outmode`: the option, else
+    FFOUTMODE (when set and not empty), else git.
+
+    Raises:
+        CliError: If either names no mode, or `--outmode` has no value.
+    """
+    named, rest = split_out_mode(argv)
+    if named is not None:
+        return check_out_mode(named, OUT_MODE_OPTION), rest
+    if environ.get(OUT_MODE_VARIABLE):
+        return check_out_mode(environ[OUT_MODE_VARIABLE], OUT_MODE_VARIABLE), rest
+    return DEFAULT_OUT_MODE, rest
+
+
+def json_default(value: object) -> object:
+    """Bytes as base64 text; anything else JSON can't write, as its text."""
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode()
+    return str(value)
+
+
+def lines_for(command: Command, result: Result, mode: OutMode) -> Lines:
+    """A command's result, shown in a mode."""
+    if mode == "json":
+        return json.dumps(result, indent=2, ensure_ascii=False, default=json_default).splitlines()
+    if mode == "script" and command.script_lines is not None:
+        return command.script_lines(result)
+    return command.git_lines(result)
+
+
+def write_lines(lines: Lines, out: TextIO) -> None:
+    """Writes text lines, or bytes as they are (as text where the stream
+    takes no bytes)."""
+    if isinstance(lines, bytes):
+        out.flush()
+        if hasattr(out, "buffer"):
+            out.buffer.write(lines)
+            out.buffer.flush()
+        else:
+            out.write(lines.decode(errors="replace"))
+        return
+    if lines:
+        out.write("\n".join(lines) + "\n")
 
 
 # ===================================================================
@@ -365,18 +291,13 @@ FIRST = ("init", "clone")
 
 
 def help_order(registry: Registry) -> list[str]:
-    """init and clone, then the plugins, then the rest of the core."""
+    """init and clone, then the plugins, then the core."""
     names = list(registry.commands)
-    group = {
-        n: 0 if n in FIRST else 2 if registry.commands[n].scope == "core" else 1
-        for n in names
-    }
+    group = {n: 0 if n in FIRST else 2 if registry.commands[n].scope == "core" else 1 for n in names}
     return sorted(names, key=lambda n: group[n])
 
 
-def build_parser(
-    registry: Registry | None = None, only: str | None = None
-) -> argparse.ArgumentParser:
+def build_parser(registry: Registry | None = None, only: str | None = None) -> argparse.ArgumentParser:
     """The parser for every command, or for just `only`.
 
     With `only`, that command's plugin is imported for its options. Without
@@ -391,15 +312,17 @@ def build_parser(
         prog="ff",
         description="Version control on conflict-free histories: merges never conflict.",
     )
+    parser.add_argument("-C", dest="cwd", metavar="DIR", help="run as if started in DIR")
     parser.add_argument(
-        "-C", dest="cwd", metavar="DIR", help="run as if started in DIR"
+        OUT_MODE_OPTION,
+        choices=OUT_MODES,
+        help=f"how results are shown (default: ${OUT_MODE_VARIABLE}, else git); "
+        "may come anywhere before --",
     )
     sub = parser.add_subparsers(dest="command", required=True, metavar="<command>")
     if only is not None:
         command = registry.get(only)
-        command.options(
-            sub.add_parser(only, help=command.help, description=command.help)
-        )
+        command.options(sub.add_parser(only, help=command.help, description=command.help))
         return parser
     for name in help_order(registry):
         entry = registry.commands[name]
@@ -425,9 +348,7 @@ def start_dir(argv: list[str]) -> Path:
     """The directory -C options (before the command) point to."""
     cwd, rest = Path.cwd(), list(argv)
     while rest and rest[0].startswith("-C"):
-        value, rest = (
-            (rest[1], rest[2:]) if rest[0] == "-C" else (rest[0][2:], rest[1:])
-        )
+        value, rest = (rest[1], rest[2:]) if rest[0] == "-C" else (rest[0][2:], rest[1:])
         cwd = cwd / value
     return cwd.resolve()
 
@@ -435,7 +356,7 @@ def start_dir(argv: list[str]) -> Path:
 def execute(repo: Repo, record: jr.Record) -> None:
     """Runs a recorded command again, quietly, as its author at its time.
     A "remote" command runs its replay function, which doesn't contact the
-    remote.
+    remote. Its result isn't shown.
 
     Raises:
         RepoError: If the command isn't available (its plugin is gone).
@@ -448,9 +369,7 @@ def execute(repo: Repo, record: jr.Record) -> None:
     if command is None:
         raise RepoError(f"no command {record.argv[0]!r} (was its plugin removed?)")
     args = build_parser(registry, command.name).parse_args(record.argv)
-    ctx = Context(
-        args, repo, repo.root / record.cwd, record.author, record.time, replaying=True
-    )
+    ctx = Context(args, repo, repo.root / record.cwd, record.author, record.time, replaying=True)
     with contextlib.redirect_stdout(io.StringIO()):
         try:
             (command.replay or command.run)(ctx)
@@ -458,10 +377,9 @@ def execute(repo: Repo, record: jr.Record) -> None:
             raise RepoError(str(error)) from None
 
 
-def run_recorded(command: Command, ctx: Context) -> None:
-    """Runs a command in a repository and records it in the journal. Undo
-    records itself when it succeeds; serve is recorded as started, and
-    runs after the lock is released."""
+def run_recorded(command: Command, ctx: Context) -> Result:
+    """Runs a command in a repository, records it in the journal the way
+    it asks (see Journaling), and returns its result."""
     repo, argv = ctx.repo, ctx.args.argv
     journal = jr.open_journal(repo, execute)
     current = jr.catch_up(journal, ctx.author, ctx.time)
@@ -474,32 +392,35 @@ def run_recorded(command: Command, ctx: Context) -> None:
         cwd="" if rel == "." else rel,
         effect=command.effect_of(argv),
     )
-    if command.name == "serve":
+    if command.journaling == "before":
         jr.record_command(journal, record, current, lambda: None)
-    elif command.name != "undo":
-        jr.record_command(journal, record, current, lambda: command.run(ctx))
-    else:
-        try:
-            command.run(ctx)
-        except Exception as error:
-            failure = error  # `error` is unbound once the except block ends
+        return None
+    if command.journaling == "around":
+        results: list[Result] = []
+        jr.record_command(journal, record, current, lambda: results.append(command.run(ctx)))
+        return results[0]
+    try:
+        return command.run(ctx)
+    except Exception as error:
+        failure = error  # `error` is unbound once the except block ends
 
-            def fail() -> None:
-                raise failure
+        def fail() -> None:
+            raise failure
 
-            jr.record_command(journal, record, current, fail)
+        jr.record_command(journal, record, current, fail)
 
 
-def run_command(command: Command, args: argparse.Namespace, cwd: Path) -> None:
+def run_command(command: Command, args: argparse.Namespace, cwd: Path) -> Result:
+    """Runs a command where it belongs, and returns its result."""
     if not command.needs_repo:
-        command.run(Context(args, None, cwd, author_of(None), now()))
-        return
+        return command.run(Context(args, None, cwd, author_of(None), now()))
     repo = open_repo(cwd)
     ctx = Context(args, repo, cwd, author_of(repo), now())
     with locked(repo):
-        run_recorded(command, ctx)
-    if command.name == "serve":
-        command.run(ctx)
+        result = run_recorded(command, ctx)
+    if command.journaling == "before":
+        return command.run(ctx)
+    return result
 
 
 def print_completions(argv: list[str]) -> int:
@@ -515,10 +436,15 @@ def print_completions(argv: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Runs one ff command. Returns the exit status."""
+    """Runs one ff command and prints its result. Returns the exit status."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["__complete"]:
         return print_completions(argv)
+    try:
+        mode, argv = out_mode_of(argv, os.environ)
+    except CliError as error:
+        print(f"ff: {error}", file=sys.stderr)
+        return 1
     cwd = start_dir(argv)
     registry = reg.load(find_repo(cwd), CORE)
     for problem in registry.problems:
@@ -526,11 +452,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = build_parser(registry, wanted(argv, registry)).parse_args(argv)
         args.argv = command_argv(argv)
-        run_command(registry.get(args.command), args, cwd)
+        command = registry.get(args.command)
+        result = run_command(command, args, cwd)
     except (RepoError, CliError, MissingObject, reg.PluginError) as error:
         message = error.args[0] if error.args else str(error)
         print(f"ff: {message}", file=sys.stderr)
         return 1
+    write_lines(lines_for(command, result, mode), sys.stdout)
     return 0
 
 

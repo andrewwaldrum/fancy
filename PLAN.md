@@ -152,6 +152,30 @@ default:
 - Test files: the data store's `test_files` and `test_objects`; ff's
   `test_cli` and `test_refs`.
 
+## ff: commands are plugins, results are data (done 2027-01-01)
+
+ff is also a testbed for ways of working with files and version control,
+so nearly everything in it can be replaced.
+
+- **Every command but `plugin` is a plugin.** init and clone (`start`),
+  journal and undo (`journal`), serve and completion joined the others in
+  `ff.plugins`. The core keeps only `plugin`, so a broken plugin can always
+  be fixed. How a command is journaled is now its own field
+  (`Command.journaling`: `around`, `self` for undo, `before` for serve),
+  not a name the core checks for.
+- **A command returns its result; the core shows it.** Feed forward: a
+  command does its work and hands on what it found or did, as a JSON value.
+  It never prints. Its `git_lines` and `script_lines` turn the result into
+  lines, and the core picks by output mode:
+  - `git` (default): lines like git's;
+  - `json`: the result itself, the data the git lines are made from;
+  - `script`: the least that answers, one item per line (`ff add` the
+    paths staged, `ff status` `M path`).
+
+  `FFOUTMODE` overrides the default, and `--outmode=MODE` overrides both.
+  The mode isn't journaled. `ff config --json` is gone: it's
+  `--outmode=json`.
+
 ## 2. fancy_data_store: data, not files
 
 A tool's data has a schema and a medium. No project should depend on its

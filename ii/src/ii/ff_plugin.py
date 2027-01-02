@@ -16,10 +16,9 @@ from __future__ import annotations
 
 import argparse
 import os
-import sys
 from pathlib import Path
 
-from ff.plugin import CliError, Command, Completion, Context, require, short
+from ff.plugin import CliError, Command, Completion, Context, Result, require, short
 from ff.repo import head_commit, point_head, read_ref
 
 from ff import commands as cmd
@@ -59,7 +58,7 @@ def effect(argv: list[str]) -> str:
 
 
 # ===================================================================
-# Lines: each starts with the item's file
+# Results, and their lines: each line starts with the item's file
 # ===================================================================
 
 
@@ -68,17 +67,27 @@ def where(ctx: Context, path: Path) -> str:
     return os.path.relpath(path, ctx.cwd)
 
 
-def line(ctx: Context, item: Item, note: str = "") -> str:
-    return f"{where(ctx, item.path)}  {item.status:<8} {item.title}{note}"
+def item_of(ctx: Context, item: Item, waits: list[str] | None = None) -> dict:
+    return {
+        "id": item.id,
+        "file": where(ctx, item.path),
+        "status": item.status,
+        "title": item.title,
+        "waits_on": waits or [],
+    }
 
 
-def section(ctx: Context, items: Items, ids: list[str], heading: str) -> list[str]:
-    shown = [f"  {line(ctx, items[i])}" for i in ids if i in items]
-    return [heading, *shown] if shown else []
+def line(i: dict) -> str:
+    waits = f"  (waits on {', '.join(i['waits_on'])})" if i["waits_on"] else ""
+    return f"{i['file']}  {i['status']:<8} {i['title']}{waits}"
+
+
+def section(ctx: Context, items: Items, ids: list[str]) -> list[dict]:
+    return [item_of(ctx, items[i]) for i in ids if i in items]
 
 
 # ===================================================================
-# Actions
+# Actions: each returns its result, with "action" saying which it was
 # ===================================================================
 
 
@@ -90,73 +99,88 @@ def take(args: list[str], *names: str) -> tuple[str | None, list[str]]:
     return None, args
 
 
-def do_new(ctx: Context, store: Store, items: Items, args: list[str]) -> None:
+def do_new(ctx: Context, store: Store, items: Items, args: list[str]) -> Result:
     template, words = take(args, "-t", "--template")
     require(bool(words), "usage: ii new [-t TEMPLATE] TITLE")
     template = template or ctx.args.template or "issue"
     title = " ".join(words)
     item = tr.new_item(store, title, template, author=ctx.author, time=ctx.time)
-    print(where(ctx, item.path))
+    return {"action": "new", "item": item_of(ctx, item)}
 
 
 def order(item: Item) -> tuple[str, str, str]:
     return item.fields.get("kind", ""), item.fields.get("created", ""), item.id
 
 
-def do_list(ctx: Context, store: Store, items: Items, args: list[str]) -> None:
+def do_list(ctx: Context, store: Store, items: Items, args: list[str]) -> Result:
     every = ctx.args.all or bool({"-a", "--all"} & set(args))
     paths = [a for a in args if not a.startswith("-")]
     shown = list(items.values()) if every else tr.active(items, store.settings)
     if paths:
         near = {i for p in paths for i in tr.about_path(items, ctx.path(p))}
         shown = [i for i in shown if i.id in near]
-    if not shown:
-        print("nothing open" if items else "no items yet: ii new TITLE")
-    for item in sorted(shown, key=order):
-        waits = tr.waiting_on(items, store.settings, item.id)
-        print(line(ctx, item, f"  (waits on {', '.join(waits)})" if waits else ""))
+    listed = [
+        item_of(ctx, item, tr.waiting_on(items, store.settings, item.id))
+        for item in sorted(shown, key=order)
+    ]
+    return {"action": "list", "any": bool(items), "items": listed}
 
 
-def do_show(ctx: Context, store: Store, items: Items, args: list[str]) -> None:
+def do_show(ctx: Context, store: Store, items: Items, args: list[str]) -> Result:
     require(len(args) == 1, "usage: ii show ID")
     item = items[tr.resolve_id(items, args[0])]
     blocks = [
         e.source for e in tr.edges(items) if e.rel == "depends" and e.target == item.id
     ]
-    branches = tr.branches_for(ctx.repo, item)
-    commits = [
-        f"  {short(oid)} {c.subject}" for oid, c in tr.commits_for(ctx.repo, item)
-    ]
+    return {
+        "action": "show",
+        "item": item_of(ctx, item),
+        "text": item.path.read_text().rstrip(),
+        "children": section(ctx, items, tr.children(items, item.id)),
+        "waits_on": section(ctx, items, tr.waiting_on(items, store.settings, item.id)),
+        "blocks": section(ctx, items, blocks),
+        "branches": tr.branches_for(ctx.repo, item),
+        "commits": [
+            {"commit": oid, "subject": c.subject} for oid, c in tr.commits_for(ctx.repo, item)
+        ],
+    }
+
+
+def show_lines(r: dict) -> list[str]:
+    def listed(heading: str, found: list[dict]) -> list[str]:
+        return [heading, *(f"  {line(i)}" for i in found)] if found else []
+
     out = [
-        where(ctx, item.path),
+        r["item"]["file"],
         "",
-        item.path.read_text().rstrip(),
+        r["text"],
         "",
-        *section(ctx, items, tr.children(items, item.id), "children:"),
-        *section(
-            ctx, items, tr.waiting_on(items, store.settings, item.id), "waits on:"
-        ),
-        *section(ctx, items, blocks, "blocks:"),
-        *(["branches:", *(f"  {b}" for b in branches)] if branches else []),
-        *(["commits:", *commits] if commits else []),
+        *listed("children:", r["children"]),
+        *listed("waits on:", r["waits_on"]),
+        *listed("blocks:", r["blocks"]),
+        *(["branches:", *(f"  {b}" for b in r["branches"])] if r["branches"] else []),
+        *(["commits:", *(f"  {short(c['commit'])} {c['subject']}" for c in r["commits"])] if r["commits"] else []),
     ]
-    print("\n".join(out).rstrip())
+    return "\n".join(out).rstrip().splitlines()
 
 
-def do_close(ctx: Context, store: Store, items: Items, args: list[str]) -> None:
+def do_close(ctx: Context, store: Store, items: Items, args: list[str]) -> Result:
     require(bool(args), "usage: ii close ID...")
     status = store.settings.close
+    closed = []
     for text in args:
         item = items[tr.resolve_id(items, text)]
-        closed = tr.edit(
-            store,
-            item,
-            lambda t: tr.with_field(t, "status", status),
-            f"close {item.id}",
-            author=ctx.author,
-            time=ctx.time,
+        closed.append(
+            tr.edit(
+                store,
+                item,
+                lambda t: tr.with_field(t, "status", status),
+                f"close {item.id}",
+                author=ctx.author,
+                time=ctx.time,
+            )
         )
-        print(line(ctx, closed))
+    return {"action": "close", "items": [item_of(ctx, i) for i in closed]}
 
 
 def slug(title: str) -> str:
@@ -180,7 +204,7 @@ def switch_to(ctx: Context, branch: str) -> None:
     point_head(project, branch=branch)
 
 
-def do_start(ctx: Context, store: Store, items: Items, args: list[str]) -> None:
+def do_start(ctx: Context, store: Store, items: Items, args: list[str]) -> Result:
     require(len(args) == 1, "usage: ii start ID")
     item = items[tr.resolve_id(items, args[0])]
     known = tr.branches_for(ctx.repo, item)
@@ -193,49 +217,55 @@ def do_start(ctx: Context, store: Store, items: Items, args: list[str]) -> None:
 
     message = f"start {item.id} on {branch}"
     item = tr.edit(store, item, started, message, author=ctx.author, time=ctx.time)
-    print(f"on branch {branch}")
-    print(line(ctx, item))
+    return {"action": "start", "branch": branch, "item": item_of(ctx, item)}
 
 
-def do_check(ctx: Context, store: Store, items: Items, args: list[str]) -> None:
+def do_check(ctx: Context, store: Store, items: Items, args: list[str]) -> Result:
     found = tr.problems(items, store.settings)
     if found:
         raise CliError(f"{len(found)} problem(s):\n" + "\n".join(found))
-    print(f"ok: {len(items)} item(s)")
+    return {"action": "check", "ok": True, "items": len(items)}
 
 
-def do_export(ctx: Context, store: Store, items: Items, args: list[str]) -> None:
+def do_export(ctx: Context, store: Store, items: Items, args: list[str]) -> Result:
     target, *ids = args or ["-"]
     chosen = [items[tr.resolve_id(items, i)] for i in ids] or list(items.values())
     text = tr.export(chosen)
     if target == "-":
-        sys.stdout.write(text)
-        return
+        return {"action": "export", "file": "-", "items": len(chosen), "text": text}
     (ctx.cwd / target).write_text(text)
-    print(f"exported {len(chosen)} item(s) to {target}")
+    return {"action": "export", "file": target, "items": len(chosen), "text": None}
 
 
-def do_import(ctx: Context, store: Store, items: Items, args: list[str]) -> None:
+def do_import(ctx: Context, store: Store, items: Items, args: list[str]) -> Result:
     require(len(args) == 1, "usage: ii import FILE")
     try:
         text = (ctx.cwd / args[0]).read_text()
     except OSError as error:
         raise CliError(f"can't read {args[0]}: {error.strerror}") from None
     result = tr.import_items(store, text, author=ctx.author, time=ctx.time)
-    for old, new in result.items():
-        if new is None:
-            print(f"already here: {old}")
-        else:
-            was = f"  (was {old})" if new != old else ""
-            print(where(ctx, store.items_dir / f"{new}.md") + was)
+    imported = [
+        {"was": old, "id": new, "file": where(ctx, store.items_dir / f"{new}.md") if new else None}
+        for old, new in result.items()
+    ]
+    return {"action": "import", "items": imported}
 
 
-def forward(store: Store, argv: list[str]) -> None:
-    """Runs an ff command in .ii, which journals it there."""
+def import_line(i: dict) -> str:
+    if i["id"] is None:
+        return f"already here: {i['was']}"
+    was = f"  (was {i['was']})" if i["id"] != i["was"] else ""
+    return i["file"] + was
+
+
+def forward(store: Store, argv: list[str]) -> Result:
+    """Runs an ff command in .ii, which journals it there and shows its
+    own result."""
     from ff.cli import main
 
     if main(["-C", str(store.repo.root), *argv]) != 0:
         raise CliError(f"(that ran in {tr.STORE})")
+    return None
 
 
 HANDLERS = {
@@ -244,18 +274,53 @@ HANDLERS = {
 }  # fmt: skip
 
 
-def run(ctx: Context) -> None:
+GIT_LINES = {
+    "init": lambda r: [f"{r['store']}  issue tracker {r['how']}"],
+    "new": lambda r: [r["item"]["file"]],
+    "list": lambda r: (
+        [line(i) for i in r["items"]]
+        or ["nothing open" if r["any"] else "no items yet: ii new TITLE"]
+    ),
+    "show": show_lines,
+    "close": lambda r: [line(i) for i in r["items"]],
+    "start": lambda r: [f"on branch {r['branch']}", line(r["item"])],
+    "check": lambda r: [f"ok: {r['items']} item(s)"],
+    "export": lambda r: (
+        r["text"].splitlines() if r["text"] is not None
+        else [f"exported {r['items']} item(s) to {r['file']}"]
+    ),
+    "import": lambda r: [import_line(i) for i in r["items"]],
+}
+"""Each action's result as lines."""
+
+SCRIPT_LINES = {
+    "init": lambda r: [r["store"]],
+    "new": lambda r: [r["item"]["file"]],
+    "list": lambda r: [i["file"] for i in r["items"]],
+    "show": lambda r: [r["item"]["file"]],
+    "close": lambda r: [i["file"] for i in r["items"]],
+    "start": lambda r: [r["branch"]],
+    "check": lambda r: [str(r["items"])],
+    "export": lambda r: GIT_LINES["export"](r) if r["text"] is not None else [r["file"]],
+    "import": lambda r: [i["file"] for i in r["items"] if i["file"]],
+}
+"""Each action's result as its least lines: the files it's about."""
+
+
+def lines_by_action(table: dict):
+    return lambda r: [] if r is None else table[r["action"]](r)
+
+
+def run(ctx: Context) -> Result:
     action, args = ctx.args.action or "list", list(ctx.args.args)
     if action == "init":
         _, how = tr.init_store(ctx.repo, author=ctx.author, time=ctx.time)
-        print(f"{where(ctx, tr.store_path(ctx.repo))}  issue tracker {how}")
-        return
+        return {"action": "init", "store": where(ctx, tr.store_path(ctx.repo)), "how": how}
     store = tr.require_store(ctx.repo)
     tr.save_edits(store, author=ctx.author, time=ctx.time)  # your edits, first
     if action in HANDLERS:
-        HANDLERS[action](ctx, store, tr.load_items(store), args)
-    else:
-        forward(store, [action, *args])
+        return HANDLERS[action](ctx, store, tr.load_items(store), args)
+    return forward(store, [action, *args])
 
 
 def options(p) -> None:
@@ -301,6 +366,8 @@ COMMANDS = [
         "the issue tracker in .ii: items are files (also: ii)",
         run,
         options,
+        git_lines=lines_by_action(GIT_LINES),
+        script_lines=lines_by_action(SCRIPT_LINES),
         effect=effect,
         complete={
             "action": lambda c: [*ACTIONS, "log", "sync", "remote"],

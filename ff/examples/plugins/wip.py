@@ -18,7 +18,7 @@ def message(changed: list[str], note: str | None) -> str:
     return f"wip: {note or shown}"
 
 
-def run(ctx: Context) -> None:
+def run(ctx: Context) -> dict:
     st = status(ctx.repo)
     changed = sorted(set(st.staged) | set(st.unstaged) | set(st.untracked))
     if not changed:
@@ -27,7 +27,7 @@ def run(ctx: Context) -> None:
     oid = cmd.commit(
         ctx.repo, message(changed, ctx.args.message), author=ctx.author, time=ctx.time
     )
-    print(f"saved {len(changed)} file(s) as {short(oid)}")
+    return {"commit": oid, "files": changed}
 
 
 COMMANDS = [
@@ -36,5 +36,7 @@ COMMANDS = [
         "stage everything and commit it as work in progress",
         run,
         lambda p: p.add_argument("-m", "--message", help="instead of the file list"),
+        git_lines=lambda r: [f"saved {len(r['files'])} file(s) as {short(r['commit'])}"],
+        script_lines=lambda r: [r["commit"]],
     )
 ]

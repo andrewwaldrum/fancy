@@ -60,6 +60,30 @@ ff cat-file ID
 
 Remotes are local paths. Push to a bare repository (`ff init --bare`).
 
+### Output modes
+
+Every command shows its result in one of three modes:
+
+| mode | shows | `ff status` |
+|---|---|---|
+| `git` (default) | lines like git's, for people | `Changes not staged for commit: ...` |
+| `json` | the result itself, as JSON: what the git lines are made from | `{"branch": "main", "staged": {...}, ...}` |
+| `script` | the least that answers, one item per line | `M a.txt`, `A n.txt`, `? loose.txt` |
+
+`FFOUTMODE` overrides the default, and `--outmode=MODE` (anywhere before
+`--`) overrides both. The mode isn't journaled: undo replays the command,
+not how it was shown.
+
+```sh
+ff add --outmode=script a.txt b.txt       # the paths it staged
+FFOUTMODE=script ff status | awk '$1=="M"{print $2}'
+ff --outmode=json log | jq '.commits[0].message'
+```
+
+In script mode, `status` shows what's staged (A, M, D), else what isn't,
+and `?` for untracked; `log`, `commit`, `merge` and the like show commit
+ids; `diff` and `show` the changed paths. Errors go to stderr in every mode.
+
 ### Domains and configurations
 
 A project is described as a set of domains, each with a value:
@@ -78,7 +102,7 @@ ff domain add src folder --path src
 ff domain add numpy external --source pypi --value 1.26.4
 ff domain add lib submodule --path vendor/lib && ff domain pin lib
 ff domain                     # list the declarations
-ff config [REV] [--json]      # the configuration: one equation per domain
+ff config [REV]               # the configuration: one equation per domain (--outmode=json: the project as a dict)
 ```
 
 An equation is `domain=value` (`numpy=1.26.4`); a configuration is the
@@ -215,21 +239,29 @@ ff_repo_from_repo.py [--source DIR] [-m MSG]
 
 ### Plugins and completion
 
-Most commands are plugins: a module with a `COMMANDS` list of `Command`s,
-each with its own options, completions, and journal effect. The core
-(`cli.py`) parses, opens the repository, takes the lock, and journals; it
-keeps only init, clone, journal, undo, serve, plugin, and completion.
+Every command but `plugin` is a plugin: a module with a `COMMANDS` list
+of `Command`s, each with its own options, completions, journal effect, and
+the lines its result shows as. ff is a testbed for ways of working with
+files and version control, so even init, status and undo are plugins you
+can replace. The core (`cli.py`) parses, opens the repository, takes the
+lock, journals, and prints each result in the output mode; it keeps only
+`plugin`, so a broken plugin can always be fixed.
+
+A command doesn't print: it returns its result, a JSON value, and the core
+shows it.
 
 ```python
 from ff import completers
 from ff.plugin import Command, Context
 
-def run(ctx: Context) -> None:          # ctx: args, repo, cwd, author, time
-    print(ctx.args.rev)
+def run(ctx: Context) -> dict:          # ctx: args, repo, cwd, author, time
+    return {"rev": ctx.args.rev}
 
 COMMANDS = [
     Command("echo-rev", "print a revision", run,
             lambda p: p.add_argument("rev", nargs="?", default="HEAD"),
+            git_lines=lambda r: [f"revision {r['rev']}"],  # default: plain lines
+            script_lines=lambda r: [r["rev"]],             # default: the git lines
             effect="reads",              # reads | writes | refs | remote
             complete={"rev": completers.revisions}),
 ]

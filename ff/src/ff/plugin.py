@@ -1,8 +1,9 @@
 """The plugin API: what an ff command is, and what it gets to work with.
 
 A command is a `Command`: a name, a help line, a function that adds its
-options to an argparse parser, and a function that runs it. A plugin is a
-Python module with a `COMMANDS` list of them:
+options to an argparse parser, a function that runs it and returns what it
+found or did (its result, a JSON value), and functions that turn the result
+into lines. A plugin is a Python module with a `COMMANDS` list of them:
 
     from ff import completers
     from ff.plugin import Command, Context
@@ -10,17 +11,21 @@ Python module with a `COMMANDS` list of them:
     def options(p):
         p.add_argument("rev", nargs="?", default="HEAD")
 
-    def run(ctx: Context) -> None:
-        print(ctx.args.rev)
+    def run(ctx: Context) -> dict:
+        return {"rev": ctx.args.rev}
 
     COMMANDS = [
         Command("echo-rev", "print a revision", run, options,
+                git_lines=lambda r: [f"revision {r['rev']}"],
+                script_lines=lambda r: [r["rev"]],
                 effect="reads", complete={"rev": completers.revisions}),
     ]
 
-The core tool (cli.py) parses the command line, opens the repository,
-takes the lock, and records the command in the journal; the command only
-does its work. Most of ff's own commands are plugins like this, in
+A command doesn't print: the core prints its result in the output mode
+(see OutMode), so every command gets every mode. The core tool (cli.py)
+parses the command line, opens the repository, takes the lock, records
+the command in the journal, and prints the result; the command only does
+its work. Nearly all of ff's commands are plugins like this, in
 `ff.plugins`. Others are loaded from the paths and modules listed
 under "plugins" in the user's config file and the repository's
 `.ff/config.json` (see registry.py).
@@ -36,7 +41,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 from fancy_types.hashing import short_of
 from fancy_types.lists import as_list  # noqa: F401 (plugins import it from here)
@@ -57,6 +62,16 @@ Effect = Literal["reads", "writes", "refs", "remote"]
 EFFECTS: tuple[str, ...] = get_args(Effect)
 """Every effect's name, for checking a recorded one."""
 
+Journaling = Literal["around", "self", "before"]
+"""How the core journals a command that needs a repository:
+
+    around   recorded with the state it leaves, as it runs (the default).
+    self     records itself when it succeeds (undo); the core records a
+             failure.
+    before   recorded as started, then run once the lock is released, for
+             a command that stays on (serve).
+"""
+
 Argv = list[str]
 """A command line from the command's name on: ["commit", "-m", "x"]."""
 
@@ -66,6 +81,58 @@ line for a command whose uses differ (`issues list` reads, `issues
 start` makes a branch)."""
 
 SHORT = 8
+
+# region output
+
+OutMode = Literal["git", "json", "script"]
+"""How the core prints a command's result:
+
+    git      lines like git's, for people (the default).
+    json     the result itself, as JSON: what the git lines are made from.
+    script   the least that answers: one item per line, for pipes
+             (`ff add` the paths added, `ff status` `M path`).
+
+FFOUTMODE overrides the default, and `--outmode=MODE` overrides both.
+"""
+
+OUT_MODES: tuple[str, ...] = get_args(OutMode)
+OUT_MODE_VARIABLE = "FFOUTMODE"
+DEFAULT_OUT_MODE: OutMode = "git"
+
+Result = Any
+"""What a command found or did: a JSON value (None: nothing to show), or
+bytes for content shown as it is (a blob)."""
+
+Lines = list[str] | bytes
+"""A result as shown: lines of text, or bytes written as they are."""
+
+Show = Callable[[Result], Lines]
+"""Turns a result into lines for one output mode."""
+
+
+def lines_of(result: Result) -> Lines:
+    """The plain lines of a result: nothing for None, text as its lines,
+    bytes as they are, an item per line for a list, `key: value` for a
+    dict."""
+    if result is None:
+        return []
+    if isinstance(result, bytes):
+        return result
+    if isinstance(result, str):
+        return result.splitlines()
+    if isinstance(result, dict):
+        return [f"{key}: {value}" for key, value in result.items()]
+    if isinstance(result, (list, tuple)):
+        return [str(item) for item in result]
+    return [str(result)]
+
+
+def no_lines(result: Result) -> Lines:
+    """Shows nothing, like git after most commands that change things."""
+    return []
+
+
+# endregion
 
 
 class CliError(Exception):
@@ -100,7 +167,7 @@ class Context:
         return [self.path(s) for s in as_list(specs)]
 
 
-Run = Callable[[Context], None]
+Run = Callable[[Context], Result]
 Options = Callable[[argparse.ArgumentParser], None]
 
 
@@ -139,9 +206,13 @@ class Command:
     help: str
     """One line, shown in `ff -h`."""
     run: Run
-    """Does the work."""
+    """Does the work and returns its result (see Result)."""
     options: Options = no_options
     """Adds the command's arguments to its parser."""
+    git_lines: Show = lines_of
+    """The result as lines for people, like git's (the git mode)."""
+    script_lines: Show | None = None
+    """The least lines that answer (the script mode); None: the git lines."""
     effect: EffectRule = "writes"
     """How the journal replays it (see Effect)."""
     lists: bool = False
@@ -151,6 +222,8 @@ class Command:
     """Runs in a repository, and is journaled there."""
     replay: Run | None = None
     """For "remote" commands: runs it again without the remote."""
+    journaling: Journaling = "around"
+    """How the core journals it (see Journaling)."""
     complete: Mapping[str, Completer] = field(default_factory=dict)
     """Completers for arguments, by argparse dest. Arguments with choices
     complete without one."""

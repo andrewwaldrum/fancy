@@ -3,7 +3,7 @@
 Commands come from four scopes, each able to replace the commands of the
 ones before it (except core, which can't be replaced):
 
-    core      cli.py: init, clone, journal, undo, serve, plugin, completion
+    core      cli.py: plugin (so plugins can always be fixed)
     builtin   the modules in ff.plugins
     user      "plugins" in the user's config file: $FF_CONFIG, or
               $XDG_CONFIG_HOME/ff/config.json (~/.config/ff/config.json)
@@ -48,7 +48,11 @@ BUILTIN = (
     *(
         f"ff.plugins.{name}"
         for name in (
+            "start",
             "basic",
+            "journal",
+            "serve",
+            "completion",
             "branches",
             "remotes",
             "inspect",
