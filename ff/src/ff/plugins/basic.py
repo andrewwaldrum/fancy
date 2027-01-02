@@ -82,16 +82,27 @@ def diff_paths(lines: list[str]) -> list[str]:
 # ===================================================================
 
 
-def paths_option(p, help="files or folders"):
-    p.add_argument("paths", nargs="+", help=help)
+def paths_option(p, help="files or folders (or piped in, one per line)"):
+    p.add_argument("paths", nargs="*", help=help)
+
+
+def given_paths(ctx: Context) -> list[str]:
+    """The paths typed or piped in, in the repository.
+
+    Raises:
+        CliError: If there are none.
+    """
+    if not ctx.args.paths:
+        raise CliError(f"{ctx.args.command}: no paths (give them, or pipe them in one per line)")
+    return ctx.paths(ctx.args.paths)
 
 
 def run_add(ctx: Context) -> Result:
-    return {"added": cmd.add(ctx.repo, ctx.paths(ctx.args.paths))}
+    return {"added": cmd.add(ctx.repo, given_paths(ctx))}
 
 
 def run_rm(ctx: Context) -> Result:
-    return {"removed": cmd.remove(ctx.repo, ctx.paths(ctx.args.paths), cached=ctx.args.cached)}
+    return {"removed": cmd.remove(ctx.repo, given_paths(ctx), cached=ctx.args.cached)}
 
 
 def rm_options(p) -> None:
@@ -100,7 +111,7 @@ def rm_options(p) -> None:
 
 
 def run_restore(ctx: Context) -> Result:
-    return {"restored": cmd.restore(ctx.repo, ctx.paths(ctx.args.paths), staged=ctx.args.staged)}
+    return {"restored": cmd.restore(ctx.repo, given_paths(ctx), staged=ctx.args.staged)}
 
 
 def restore_options(p) -> None:
@@ -279,6 +290,7 @@ COMMANDS = [
         paths_option,
         git_lines=no_lines,
         script_lines=lambda r: r["added"],
+        piped="paths",
         complete={"paths": comp.paths},
     ),
     Command(
@@ -288,6 +300,7 @@ COMMANDS = [
         rm_options,
         git_lines=lambda r: [f"rm '{path}'" for path in r["removed"]],
         script_lines=lambda r: r["removed"],
+        piped="paths",
         complete={"paths": comp.tracked},
     ),
     Command(
@@ -297,6 +310,7 @@ COMMANDS = [
         restore_options,
         git_lines=no_lines,
         script_lines=lambda r: r["restored"],
+        piped="paths",
         complete={"paths": comp.tracked},
     ),
     Command(

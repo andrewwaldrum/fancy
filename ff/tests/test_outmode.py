@@ -7,6 +7,7 @@ import json
 import os
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 import pytest
@@ -57,6 +58,10 @@ class ChooseModeTests(unittest.TestCase):
     def test_after_the_double_dash_it_is_an_argument(self):
         argv = ["__x", "--", "--outmode=json"]
         self.assertEqual(cli.out_mode_of(argv, {}), ("git", argv))
+
+    def test_ff_is_a_mode(self):
+        self.assertEqual(cli.out_mode_of(["--outmode=ff"], {})[0], "ff")
+        self.assertEqual(cli.out_mode_of([], {OUT_MODE_VARIABLE: "ff"})[0], "ff")
 
     def test_an_unknown_mode_is_refused(self):
         with self.assertRaisesRegex(
@@ -143,14 +148,14 @@ class ModeSandbox(Sandbox):
         self.commit_file(self.repo, "kept.txt", "kept\n")
         self.commit_file(self.repo, "gone.txt", "gone\n")
 
-    def ff(self, *args, ok=True):
-        return self.run_ff(self.repo, *args, ok=ok)
+    def ff(self, *args, ok=True, stdin=""):
+        return self.run_ff(self.repo, *args, ok=ok, stdin=stdin)
 
-    def json(self, *args):
-        return json.loads(self.ff("--outmode=json", *args))
+    def json(self, *args, stdin=""):
+        return json.loads(self.ff("--outmode=json", *args, stdin=stdin))
 
-    def script(self, *args):
-        return self.ff("--outmode=script", *args).splitlines()
+    def script(self, *args, stdin=""):
+        return self.ff("--outmode=script", *args, stdin=stdin).splitlines()
 
 
 class CommandModeTests(ModeSandbox):
@@ -250,12 +255,50 @@ class CommandModeTests(ModeSandbox):
         with mock.patch.dict(os.environ, {OUT_MODE_VARIABLE: "xml"}):
             self.assertIn("in FFOUTMODE", self.ff("status", ok=False))
 
-    def test_errors_stay_on_stderr_in_every_mode(self):
-        for mode in ("git", "json", "script"):
+    def test_errors_go_to_stderr_but_in_json_mode(self):
+        for mode in ("git", "ff", "script"):
             with self.subTest(mode):
-                self.assertIn(
-                    "unknown", self.ff(f"--outmode={mode}", "log", "nope", ok=False)
-                )
+                self.assertIn("ff: unknown", self.ff(f"--outmode={mode}", "log", "nope", ok=False))
+
+    def test_in_json_mode_errors_are_json_on_stdout(self):
+        code, out, err = self.main("--outmode=json", "log", "nope")
+        self.assertEqual((code, err), (1, ""))
+        [message] = json.loads(out)["errors"]
+        self.assertIn("unknown", message)
+
+    def test_in_json_mode_usage_errors_are_json_too(self):
+        code, out, err = self.main("--outmode=json", "commit")  # no -m
+        self.assertEqual((code, err), (2, ""))
+        [message] = json.loads(out)["errors"]
+        self.assertIn("ff commit: the following arguments are required: -m", message)
+        code, out, _ = self.main("--outmode=json", "no-such-command")
+        self.assertEqual(code, 2)
+        self.assertIn("invalid choice", json.loads(out)["errors"][0])
+
+    def test_usage_errors_in_git_mode_are_argparse_s(self):
+        code, out, err = self.main("commit")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("usage: ff commit", err)
+
+    def test_a_bad_mode_has_no_mode_to_be_shown_in(self):
+        code, out, err = self.main("--outmode=yaml", "status")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("unknown output mode", err)
+
+    def test_the_ff_mode_is_the_git_mode_for_now(self):
+        self.write(f"{self.repo}/kept.txt", "changed\n")
+        for argv in (["status"], ["log"], ["diff"], ["branch"]):  # not journal: it grows
+            with self.subTest(argv):
+                self.assertEqual(self.ff("--outmode=ff", *argv), self.ff(*argv))
+
+    def main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                code = cli.main(["-C", str(self.root / self.repo), *argv], stdin=io.StringIO())
+            except SystemExit as exit:  # argparse's usage errors, outside json mode
+                code = exit.code
+        return code, out.getvalue(), err.getvalue()
 
     def test_cat_file_blob_is_its_bytes_in_git_mode_and_base64_in_json(self):
         repo = open_repo(self.root / self.repo)
@@ -289,6 +332,8 @@ class CommandModeTests(ModeSandbox):
             ["journal"],
             ["plugin"],
             ["completion", "zsh"],
+            ["modified"],
+            ["untracked"],
             ["issues", "init"],
             ["issues", "new", "A thing"],
             ["issues"],
@@ -303,16 +348,110 @@ class CommandModeTests(ModeSandbox):
 
 # endregion
 
+# region: modified, untracked, and piped input
+
+
+class PipedTests(ModeSandbox):
+    def setUp(self):
+        super().setUp()
+        self.write(f"{self.repo}/kept.txt", "changed\n")
+        (self.root / self.repo / "gone.txt").unlink()
+        self.write(f"{self.repo}/new.txt", "new\n")
+        self.write(f"{self.repo}/sub/deep.txt", "deep\n")
+
+    def test_modified_lists_changed_tracked_files(self):
+        self.assertEqual(self.ff("modified"), "kept.txt\n")  # not the deleted one
+        self.assertEqual(self.json("modified"), {"modified": ["kept.txt"]})
+        self.ff("add", "kept.txt")
+        self.assertEqual(self.ff("modified"), "")  # staged now
+
+    def test_untracked_lists_new_files(self):
+        self.assertEqual(self.script("untracked"), ["new.txt", "sub/deep.txt"])
+        self.assertEqual(self.json("untracked"), {"untracked": ["new.txt", "sub/deep.txt"]})
+
+    def test_paths_are_relative_to_where_you_are(self):
+        self.assertEqual(
+            self.run_ff(f"{self.repo}/sub", "untracked").split(), ["../new.txt", "deep.txt"]
+        )
+
+    def test_modified_pipes_into_add(self):
+        listed = self.ff("modified")
+        self.assertEqual(self.script("add", stdin=listed), ["kept.txt"])
+        self.assertEqual(self.script("status"), ["D gone.txt", "M kept.txt", "? new.txt", "? sub/deep.txt"])
+
+    def test_untracked_pipes_into_add_from_a_subfolder(self):
+        listed = self.run_ff(f"{self.repo}/sub", "untracked")
+        self.run_ff(f"{self.repo}/sub", "add", stdin=listed)
+        self.assertEqual(self.ff("untracked"), "")
+
+    def test_piped_items_are_journaled_as_typed(self):
+        self.ff("add", stdin="kept.txt\n\n  new.txt  \n")
+        journal = jr.open_journal(open_repo(self.root / self.repo), cli.execute)
+        self.assertEqual(jr.entries(journal)[-1].record.argv, ["add", "--", "kept.txt", "new.txt"])
+        self.ff("commit", "-m", "piped")
+        self.ff("undo")  # the commit
+        self.ff("undo")  # the add; replay would run it from the journal
+        self.assertEqual(self.script("status")[:2], ["D gone.txt", "M kept.txt"])
+
+    def test_typed_paths_win_over_piped_ones(self):
+        self.assertEqual(self.script("add", "new.txt", stdin="kept.txt\n"), ["new.txt"])
+
+    def test_nothing_typed_or_piped_is_an_error(self):
+        for command in ("add", "rm", "restore"):
+            with self.subTest(command):
+                err = self.ff(command, ok=False, stdin="")
+                self.assertIn(f"{command}: no paths", err)
+        self.assertIn("no paths", self.ff("add", ok=False, stdin="\n  \n"))
+
+    def test_rm_and_restore_take_piped_paths(self):
+        self.assertEqual(self.script("restore", stdin="kept.txt\n"), ["kept.txt"])
+        self.assertEqual(self.script("rm", "--cached", stdin="gone.txt\n"), ["gone.txt"])
+
+    def test_a_piped_path_that_matches_nothing_is_an_error(self):
+        self.assertIn("did not match", self.ff("add", ok=False, stdin="nope.txt\n"))
+
+    def test_a_terminal_is_not_read(self):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        self.assertFalse(cli.is_piped(Terminal("kept.txt\n")))
+        self.assertTrue(cli.is_piped(io.StringIO()))
+
+    def test_an_unreadable_stdin_has_no_items(self):
+        class Closed:
+            def isatty(self):
+                return False
+
+            def read(self):
+                raise OSError("reading from stdin while output is captured")
+
+        self.assertEqual(cli.read_items(Closed()), [])
+
+
+# endregion
+
 # region: performance
 
 
 @pytest.mark.performance
 class ModeTimingTests(ModeSandbox):
+    def test_piping_a_thousand_paths(self):
+        for n in range(1000):
+            self.write(f"{self.repo}/many/f{n}.txt", f"{n}\n")
+        listed = self.ff("untracked")
+        start = time.perf_counter()
+        added = self.script("add", stdin=listed)
+        took = time.perf_counter() - start
+        print(f"add of 1000 piped paths: {took:.3f}s")
+        self.assertEqual(len(added), 1000)
+        self.assertLess(took, 30.0)
+
     def test_a_long_log_in_each_mode(self):
         for n in range(100):
             self.commit_file(self.repo, "a.txt", f"{n}\n")
         timings = {}
-        for mode in ("git", "json", "script"):
+        for mode in ("git", "ff", "json", "script"):
             start = time.perf_counter()
             self.ff(f"--outmode={mode}", "log")
             timings[mode] = time.perf_counter() - start

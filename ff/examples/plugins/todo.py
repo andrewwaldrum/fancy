@@ -45,7 +45,7 @@ def todo_lines(r: dict) -> list[str]:
 
 
 def options(p) -> None:
-    p.add_argument("paths", nargs="*", help="files or folders (default: all)")
+    p.add_argument("paths", nargs="*", help="files or folders, typed or piped (default: all)")
     p.add_argument("--rev", default="HEAD")
     p.add_argument("--tag", action="append", choices=TAGS, help="repeatable")
 
@@ -58,6 +58,7 @@ COMMANDS = [
         options,
         git_lines=todo_lines,
         script_lines=lambda r: [f"{t['path']}:{t['number']}" for t in r["lines"]],
+        piped="paths",
         effect="reads",
         complete={"paths": completers.tracked, "rev": completers.revisions},
     )

@@ -84,11 +84,14 @@ SHORT = 8
 
 # region output
 
-OutMode = Literal["git", "json", "script"]
+OutMode = Literal["git", "ff", "json", "script"]
 """How the core prints a command's result:
 
     git      lines like git's, for people (the default).
+    ff       ff's own lines for people: the git lines for now, free to
+             differ later.
     json     the result itself, as JSON: what the git lines are made from.
+             Errors too: {"errors": [...]} on stdout.
     script   the least that answers: one item per line, for pipes
              (`ff add` the paths added, `ff status` `M path`).
 
@@ -224,6 +227,10 @@ class Command:
     """For "remote" commands: runs it again without the remote."""
     journaling: Journaling = "around"
     """How the core journals it (see Journaling)."""
+    piped: str | None = None
+    """The argument (its argparse dest) that piped input fills, a line an
+    item, when the command line gives it none: `ff modified | ff add`. The
+    core records the items in the journal as if they'd been typed."""
     complete: Mapping[str, Completer] = field(default_factory=dict)
     """Completers for arguments, by argparse dest. Arguments with choices
     complete without one."""

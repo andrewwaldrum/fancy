@@ -50,6 +50,8 @@ BUILTIN = (
         for name in (
             "start",
             "basic",
+            "modified",
+            "untracked",
             "journal",
             "serve",
             "completion",

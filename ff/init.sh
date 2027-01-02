@@ -10,3 +10,7 @@ elif [[ -n "$BASH_VERSION" ]]; then
     source "$_ff_dir/src/ff/shell/ff.bash"
 fi
 unset _ff_dir
+
+# FFOUTMODE=git
+# FFOUTMODE=json
+# FFOUTMODE=script

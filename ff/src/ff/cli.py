@@ -9,8 +9,13 @@ the core finds them, builds the parser from their options, opens the
 repository, takes its lock, records each command in the journal (see
 journal.py) with the effect the command declares, so `ff undo` can replay
 it later, and prints the command's result in the output mode:
-`--outmode=git|json|script` (anywhere before `--`), else FFOUTMODE, else
-git (see OutMode in plugin.py).
+`--outmode=git|ff|json|script` (anywhere before `--`), else FFOUTMODE,
+else git (see OutMode in plugin.py). In json mode errors are a result
+too, `{"errors": [...]}` on stdout; in the others they go to stderr.
+
+A command can take piped input for one argument (`Command.piped`): with
+nothing given for it and stdin not a terminal, each line piped in is an
+item, so `ff modified | ff add` stages what `ff modified` lists.
 """
 
 from __future__ import annotations
@@ -261,13 +266,26 @@ def json_default(value: object) -> object:
     return str(value)
 
 
+def json_lines(value: object) -> list[str]:
+    return json.dumps(value, indent=2, ensure_ascii=False, default=json_default).splitlines()
+
+
 def lines_for(command: Command, result: Result, mode: OutMode) -> Lines:
-    """A command's result, shown in a mode."""
+    """A command's result, shown in a mode (ff shows the git lines, for now)."""
     if mode == "json":
-        return json.dumps(result, indent=2, ensure_ascii=False, default=json_default).splitlines()
+        return json_lines(result)
     if mode == "script" and command.script_lines is not None:
         return command.script_lines(result)
     return command.git_lines(result)
+
+
+def report_error(message: str, mode: OutMode) -> None:
+    """An error: `{"errors": [message]}` on stdout in json mode, so a
+    reader of the JSON gets it; `ff: message` on stderr otherwise."""
+    if mode == "json":
+        write_lines(json_lines({"errors": [message]}), sys.stdout)
+    else:
+        print(f"ff: {message}", file=sys.stderr)
 
 
 def write_lines(lines: Lines, out: TextIO) -> None:
@@ -297,8 +315,23 @@ def help_order(registry: Registry) -> list[str]:
     return sorted(names, key=lambda n: group[n])
 
 
-def build_parser(registry: Registry | None = None, only: str | None = None) -> argparse.ArgumentParser:
-    """The parser for every command, or for just `only`.
+class UsageError(CliError):
+    """The command line doesn't parse (argparse's errors, in json mode)."""
+
+
+class JsonErrorParser(argparse.ArgumentParser):
+    """A parser whose usage errors are raised, to be shown as JSON, instead
+    of printed with the usage."""
+
+    def error(self, message: str):
+        raise UsageError(f"{self.prog}: {message}")
+
+
+def build_parser(
+    registry: Registry | None = None, only: str | None = None, mode: OutMode = DEFAULT_OUT_MODE
+) -> argparse.ArgumentParser:
+    """The parser for every command, or for just `only`. In json mode its
+    usage errors are raised (UsageError), to be shown as JSON.
 
     With `only`, that command's plugin is imported for its options. Without
     it, each command is listed by name and help, which needs no imports:
@@ -308,7 +341,8 @@ def build_parser(registry: Registry | None = None, only: str | None = None) -> a
         PluginError: If the plugin of `only` fails to load.
     """
     registry = registry or reg.load(None, CORE)
-    parser = argparse.ArgumentParser(
+    parser_class = JsonErrorParser if mode == "json" else argparse.ArgumentParser
+    parser = parser_class(
         prog="ff",
         description="Version control on conflict-free histories: merges never conflict.",
     )
@@ -319,7 +353,9 @@ def build_parser(registry: Registry | None = None, only: str | None = None) -> a
         help=f"how results are shown (default: ${OUT_MODE_VARIABLE}, else git); "
         "may come anywhere before --",
     )
-    sub = parser.add_subparsers(dest="command", required=True, metavar="<command>")
+    sub = parser.add_subparsers(
+        dest="command", required=True, metavar="<command>", parser_class=parser_class
+    )
     if only is not None:
         command = registry.get(only)
         command.options(sub.add_parser(only, help=command.help, description=command.help))
@@ -351,6 +387,37 @@ def start_dir(argv: list[str]) -> Path:
         value, rest = (rest[1], rest[2:]) if rest[0] == "-C" else (rest[0][2:], rest[1:])
         cwd = cwd / value
     return cwd.resolve()
+
+
+def is_piped(stream: TextIO) -> bool:
+    """Whether input comes from a pipe or a file, not a terminal."""
+    try:
+        return not stream.isatty()
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def read_items(stream: TextIO) -> list[str]:
+    """The items piped in: a line each, trimmed, without blank lines."""
+    try:
+        text = stream.read()
+    except (OSError, ValueError):  # a closed or unreadable stdin has no input
+        return []
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def with_piped(command: Command, args: argparse.Namespace, stdin: TextIO) -> argparse.Namespace:
+    """The arguments, with the piped items in `command.piped` when the
+    command line gave it none and stdin is piped. The items are added to
+    `args.argv` after `--`, so the journal replays them as typed."""
+    dest = command.piped
+    if dest is None or getattr(args, dest, None) or not is_piped(stdin):
+        return args
+    items = read_items(stdin)
+    if items:
+        setattr(args, dest, items)
+        args.argv = [*args.argv, *([] if "--" in args.argv else ["--"]), *items]
+    return args
 
 
 def execute(repo: Repo, record: jr.Record) -> None:
@@ -435,39 +502,45 @@ def print_completions(argv: list[str]) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Runs one ff command and prints its result. Returns the exit status."""
+def main(argv: list[str] | None = None, stdin: TextIO | None = None) -> int:
+    """Runs one ff command and prints its result. Returns the exit status:
+    0, 1 for an error, 2 for a command line that doesn't parse. `stdin`
+    (sys.stdin by default) is where piped items come from."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["__complete"]:
         return print_completions(argv)
     try:
         mode, argv = out_mode_of(argv, os.environ)
-    except CliError as error:
-        print(f"ff: {error}", file=sys.stderr)
+    except CliError as error:  # no mode to show it in: stderr, as in git mode
+        report_error(str(error), DEFAULT_OUT_MODE)
         return 1
     cwd = start_dir(argv)
     registry = reg.load(find_repo(cwd), CORE)
     for problem in registry.problems:
         print(f"ff: warning: {problem}", file=sys.stderr)
     try:
-        args = build_parser(registry, wanted(argv, registry)).parse_args(argv)
+        args = build_parser(registry, wanted(argv, registry), mode).parse_args(argv)
         args.argv = command_argv(argv)
         command = registry.get(args.command)
+        args = with_piped(command, args, sys.stdin if stdin is None else stdin)
         result = run_command(command, args, cwd)
+    except UsageError as error:
+        report_error(str(error), mode)
+        return 2
     except (RepoError, CliError, MissingObject, reg.PluginError) as error:
-        message = error.args[0] if error.args else str(error)
-        print(f"ff: {message}", file=sys.stderr)
+        report_error(error.args[0] if error.args else str(error), mode)
         return 1
     write_lines(lines_for(command, result, mode), sys.stdout)
     return 0
 
 
 def run_captured(root: Path, argv: list[str]) -> tuple[int, str]:
-    """Runs an ff command in `root`, returning its exit status and output."""
+    """Runs an ff command in `root`, returning its exit status and output.
+    Nothing is piped in: stdin stays the caller's (serve reads it)."""
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         try:
-            code = main(["-C", str(root), *argv])
+            code = main(["-C", str(root), *argv], stdin=io.StringIO())
         except SystemExit as exit:  # argparse errors and -h
             code = exit.code if isinstance(exit.code, int) else 1
     return code, out.getvalue()

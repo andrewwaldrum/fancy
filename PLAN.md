@@ -168,13 +168,19 @@ so nearly everything in it can be replaced.
   It never prints. Its `git_lines` and `script_lines` turn the result into
   lines, and the core picks by output mode:
   - `git` (default): lines like git's;
+  - `ff`: the git lines for now, free to differ later;
   - `json`: the result itself, the data the git lines are made from;
   - `script`: the least that answers, one item per line (`ff add` the
     paths staged, `ff status` `M path`).
 
   `FFOUTMODE` overrides the default, and `--outmode=MODE` overrides both.
   The mode isn't journaled. `ff config --json` is gone: it's
-  `--outmode=json`.
+  `--outmode=json`. In json mode errors are a result too,
+  `{"errors": [...]}` on stdout; in the others they go to stderr.
+- **Commands pipe.** `ff modified` and `ff untracked` list paths, a line
+  each; `add`, `rm` and `restore` read paths from a pipe when none are
+  typed (`Command.piped`), and the journal records them as typed:
+  `ff modified | ff add`.
 
 ## 2. fancy_data_store: data, not files
 

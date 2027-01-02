@@ -5,6 +5,8 @@ registry.BUILTIN lists them:
 
     start       init, clone (each starts a journal)
     basic       add, rm, restore, status, commit, log, show, diff
+    modified    modified (tracked files changed, a path a line: they pipe)
+    untracked   untracked (files not tracked, a path a line)
     journal     journal, undo
     serve       serve (stays on; journaled as started)
     completion  completion (the shell scripts)

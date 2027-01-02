@@ -44,14 +44,15 @@ class Sandbox(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def run_ff(self, where, *args, ok=True):
-        """Runs ff in `where` (a name under the sandbox). Returns stdout, or
-        stderr if `ok` is False (and checks the exit status either way)."""
+    def run_ff(self, where, *args, ok=True, stdin=""):
+        """Runs ff in `where` (a name under the sandbox), with `stdin` piped
+        in. Returns stdout, or stderr if `ok` is False (and checks the exit
+        status either way)."""
         self.time += 60
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, {"FF_TIME": str(self.time)}):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = main(["-C", str(self.root / where), *args])
+                code = main(["-C", str(self.root / where), *args], stdin=io.StringIO(stdin))
         self.assertEqual(
             code,
             0 if ok else 1,

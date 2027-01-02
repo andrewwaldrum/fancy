@@ -67,12 +67,15 @@ Every command shows its result in one of three modes:
 | mode | shows | `ff status` |
 |---|---|---|
 | `git` (default) | lines like git's, for people | `Changes not staged for commit: ...` |
+| `ff` | ff's own lines: the git lines for now, free to differ later | the same |
 | `json` | the result itself, as JSON: what the git lines are made from | `{"branch": "main", "staged": {...}, ...}` |
 | `script` | the least that answers, one item per line | `M a.txt`, `A n.txt`, `? loose.txt` |
 
 `FFOUTMODE` overrides the default, and `--outmode=MODE` (anywhere before
 `--`) overrides both. The mode isn't journaled: undo replays the command,
-not how it was shown.
+not how it was shown. In json mode an error is JSON on stdout,
+`{"errors": ["..."]}` (exit 1, or 2 for a command line that doesn't
+parse); in the other modes it's `ff: ...` on stderr.
 
 ```sh
 ff add --outmode=script a.txt b.txt       # the paths it staged
@@ -82,7 +85,23 @@ ff --outmode=json log | jq '.commits[0].message'
 
 In script mode, `status` shows what's staged (A, M, D), else what isn't,
 and `?` for untracked; `log`, `commit`, `merge` and the like show commit
-ids; `diff` and `show` the changed paths. Errors go to stderr in every mode.
+ids; `diff` and `show` the changed paths.
+
+### Pipes
+
+`ff modified` (tracked files changed and not staged) and `ff untracked`
+(files not tracked) print a path a line, relative to where you are. `add`,
+`rm` and `restore` read their paths from a pipe when none are typed, a line
+each, so the two compose:
+
+```sh
+ff modified | ff add
+ff untracked | grep '\.py$' | ff add
+```
+
+The journal records piped paths as if typed (`add -- a.txt b.txt`), so undo
+replays them. A plugin takes piped input for one argument with
+`Command(..., piped="paths")`.
 
 ### Domains and configurations
 
