@@ -56,7 +56,7 @@ COMMANDS = [
         "replace the commits after BASE with one (same files)",
         run,
         options,
-        git_lines=squash_lines,
+        human_lines=squash_lines,
         script_lines=lambda r: [r["new"]],
         complete={"base": comp.revisions},
     )

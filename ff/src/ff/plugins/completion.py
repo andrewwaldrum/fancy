@@ -16,7 +16,7 @@ COMMANDS = [
         'print a shell completion script: eval "$(ff completion zsh)"',
         run_completion,
         lambda p: p.add_argument("shell", choices=SHELLS),
-        git_lines=lambda r: r["script"].splitlines(),
+        human_lines=lambda r: r["script"].splitlines(),
         needs_repo=False,
     ),
 ]

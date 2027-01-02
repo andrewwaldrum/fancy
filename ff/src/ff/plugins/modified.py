@@ -28,7 +28,7 @@ COMMANDS = [
         "modified",
         "list the tracked files changed and not staged, a path a line",
         run,
-        git_lines=lambda r: r["modified"],
+        human_lines=lambda r: r["modified"],
         effect="reads",
     ),
 ]

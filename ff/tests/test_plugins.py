@@ -289,7 +289,7 @@ class CompletionTests(Sandbox):
         self.assertIn("squash", self.complete(""))
         self.assertEqual(
             self.complete("-"),
-            ["-C", "-h", "--help", "--outmode=git", "--outmode=ff", "--outmode=json", "--outmode=script"],
+            ["-C", "-h", "--help", "--outmode=human", "--outmode=ff", "--outmode=json", "--outmode=script"],
         )
         self.assertEqual(self.complete("--outmode=s"), ["--outmode=script"])
         self.assertEqual(self.complete("--outmode=json", "che"), ["checkout"])

@@ -46,6 +46,9 @@ Packages are named for their projects: `ff`, `ii`, `pedigree`, `fancy_data_store
 - Build the game's native geometry, in `star_seed`: `scripts/build_native`
 - Timing tests, from the root: `scripts/test_performance` (Rust `#[ignore = "performance..."]` in release, Python `@pytest.mark.performance`). The unit suites above leave them out; mark a new timing test so too.
 
+## When Finished
+Put a summary of work done in the temp commit message file.   
+
 ## Gotchas
 - Python loads a built copy of the Rust. After changing Rust, build it again before running Python, or the tests check the old code.
 - A change breaks what's built on it, so run their tests too: `fancy_types` is under all the others (`star_seed` included), `fancy_data_store` under `ff`, `pedigree` and `ii`, and `ff` under `pedigree` and `ii`.

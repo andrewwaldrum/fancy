@@ -45,7 +45,7 @@ COMMANDS = [
         "show who wrote each line of a file",
         run,
         options,
-        git_lines=lambda lines: [blame_line(b) for b in lines],
+        human_lines=lambda lines: [blame_line(b) for b in lines],
         script_lines=lambda lines: [f"{b['origin']} {b['text']}" for b in lines],
         effect="reads",
         complete={"path": comp.tracked, "rev": comp.revisions},

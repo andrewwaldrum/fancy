@@ -23,7 +23,7 @@ from ff.testing import Sandbox
 
 class ChooseModeTests(unittest.TestCase):
     def test_the_default_is_git(self):
-        self.assertEqual(cli.out_mode_of(["status"], {}), ("git", ["status"]))
+        self.assertEqual(cli.out_mode_of(["status"], {}), ("human", ["status"]))
 
     def test_the_variable_overrides_the_default(self):
         self.assertEqual(
@@ -31,7 +31,7 @@ class ChooseModeTests(unittest.TestCase):
         )
 
     def test_an_empty_variable_is_unset(self):
-        self.assertEqual(cli.out_mode_of(["status"], {OUT_MODE_VARIABLE: ""})[0], "git")
+        self.assertEqual(cli.out_mode_of(["status"], {OUT_MODE_VARIABLE: ""})[0], "human")
 
     def test_the_option_overrides_the_variable(self):
         env = {OUT_MODE_VARIABLE: "json"}
@@ -57,7 +57,7 @@ class ChooseModeTests(unittest.TestCase):
 
     def test_after_the_double_dash_it_is_an_argument(self):
         argv = ["__x", "--", "--outmode=json"]
-        self.assertEqual(cli.out_mode_of(argv, {}), ("git", argv))
+        self.assertEqual(cli.out_mode_of(argv, {}), ("human", argv))
 
     def test_ff_is_a_mode(self):
         self.assertEqual(cli.out_mode_of(["--outmode=ff"], {})[0], "ff")
@@ -83,8 +83,8 @@ class ChooseModeTests(unittest.TestCase):
 # region: showing a result
 
 
-def command(git=lines_of, script=None):
-    return Command("x", "x", lambda ctx: None, git_lines=git, script_lines=script)
+def command(human=lines_of, script=None):
+    return Command("x", "x", lambda ctx: None, human_lines=human, script_lines=script)
 
 
 class ShowTests(unittest.TestCase):
@@ -101,12 +101,12 @@ class ShowTests(unittest.TestCase):
         lines = cli.lines_for(command(), {"body": b"\x00\xff"}, "json")
         self.assertEqual(json.loads("\n".join(lines)), {"body": "AP8="})
 
-    def test_script_falls_back_to_the_git_lines(self):
-        shown = command(git=lambda r: ["git"])
-        self.assertEqual(cli.lines_for(shown, 1, "script"), ["git"])
-        shown = command(git=lambda r: ["git"], script=lambda r: ["script"])
+    def test_script_falls_back_to_the_human_lines(self):
+        shown = command(human=lambda r: ["human"])
+        self.assertEqual(cli.lines_for(shown, 1, "script"), ["human"])
+        shown = command(human=lambda r: ["human"], script=lambda r: ["script"])
         self.assertEqual(cli.lines_for(shown, 1, "script"), ["script"])
-        self.assertEqual(cli.lines_for(shown, 1, "git"), ["git"])
+        self.assertEqual(cli.lines_for(shown, 1, "human"), ["human"])
 
     def test_plain_lines(self):
         self.assertEqual(lines_of(None), [])
@@ -247,7 +247,7 @@ class CommandModeTests(ModeSandbox):
     def test_the_variable_sets_the_mode_and_the_option_overrides_it(self):
         with mock.patch.dict(os.environ, {OUT_MODE_VARIABLE: "script"}):
             self.assertEqual(self.ff("log").split(), self.script("log"))
-            self.assertIn("write kept.txt", self.ff("--outmode=git", "log"))
+            self.assertIn("write kept.txt", self.ff("--outmode=human", "log"))
 
     def test_a_bad_mode_fails_before_anything_runs(self):
         err = self.ff("--outmode=yaml", "commit", "-m", "x", ok=False)
@@ -256,7 +256,7 @@ class CommandModeTests(ModeSandbox):
             self.assertIn("in FFOUTMODE", self.ff("status", ok=False))
 
     def test_errors_go_to_stderr_but_in_json_mode(self):
-        for mode in ("git", "ff", "script"):
+        for mode in ("human", "ff", "script"):
             with self.subTest(mode):
                 self.assertIn("ff: unknown", self.ff(f"--outmode={mode}", "log", "nope", ok=False))
 
@@ -451,7 +451,7 @@ class ModeTimingTests(ModeSandbox):
         for n in range(100):
             self.commit_file(self.repo, "a.txt", f"{n}\n")
         timings = {}
-        for mode in ("git", "ff", "json", "script"):
+        for mode in ("human", "ff", "json", "script"):
             start = time.perf_counter()
             self.ff(f"--outmode={mode}", "log")
             timings[mode] = time.perf_counter() - start

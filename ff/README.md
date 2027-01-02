@@ -66,9 +66,9 @@ Every command shows its result in one of three modes:
 
 | mode | shows | `ff status` |
 |---|---|---|
-| `git` (default) | lines like git's, for people | `Changes not staged for commit: ...` |
-| `ff` | ff's own lines: the git lines for now, free to differ later | the same |
-| `json` | the result itself, as JSON: what the git lines are made from | `{"branch": "main", "staged": {...}, ...}` |
+| `human` (default) | lines for people, like git's | `Changes not staged for commit: ...` |
+| `ff` | ff's own lines: the human lines for now, free to differ later | the same |
+| `json` | the result itself, as JSON: what the human lines are made from | `{"branch": "main", "staged": {...}, ...}` |
 | `script` | the least that answers, one item per line | `M a.txt`, `A n.txt`, `? loose.txt` |
 
 `FFOUTMODE` overrides the default, and `--outmode=MODE` (anywhere before
@@ -279,8 +279,8 @@ def run(ctx: Context) -> dict:          # ctx: args, repo, cwd, author, time
 COMMANDS = [
     Command("echo-rev", "print a revision", run,
             lambda p: p.add_argument("rev", nargs="?", default="HEAD"),
-            git_lines=lambda r: [f"revision {r['rev']}"],  # default: plain lines
-            script_lines=lambda r: [r["rev"]],             # default: the git lines
+            human_lines=lambda r: [f"revision {r['rev']}"],  # default: plain lines
+            script_lines=lambda r: [r["rev"]],             # default: the human lines
             effect="reads",              # reads | writes | refs | remote
             complete={"rev": completers.revisions}),
 ]

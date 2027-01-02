@@ -165,11 +165,11 @@ so nearly everything in it can be replaced.
   not a name the core checks for.
 - **A command returns its result; the core shows it.** Feed forward: a
   command does its work and hands on what it found or did, as a JSON value.
-  It never prints. Its `git_lines` and `script_lines` turn the result into
+  It never prints. Its `human_lines` and `script_lines` turn the result into
   lines, and the core picks by output mode:
-  - `git` (default): lines like git's;
-  - `ff`: the git lines for now, free to differ later;
-  - `json`: the result itself, the data the git lines are made from;
+  - `human` (default): lines for people, like git's;
+  - `ff`: the human lines for now, free to differ later;
+  - `json`: the result itself, the data the human lines are made from;
   - `script`: the least that answers, one item per line (`ff add` the
     paths staged, `ff status` `M path`).
 
@@ -181,6 +181,88 @@ so nearly everything in it can be replaced.
   each; `add`, `rm` and `restore` read paths from a pipe when none are
   typed (`Command.piped`), and the journal records them as typed:
   `ff modified | ff add`.
+
+## Next: ii and pedigree the way ff is now (planned)
+
+What ff has now, as rules any of the three tools can follow. Plugins
+matter even if nobody else writes one: a command that is a plugin can't
+reach into the core, so concerns stay apart.
+
+### What ff is now
+
+| part | what it is | where |
+|---|---|---|
+| command | `Command(name, help, run, options, ...)`: one action, its own options | `ff.plugin` |
+| plugin | a module with a `COMMANDS` list; every command but `plugin` is one | `ff.plugins.*` |
+| result | `run(ctx)` returns what it found or did, as JSON (or bytes); it never prints | each command |
+| lines | `human_lines(result)`, `script_lines(result)`: the result as text | each command |
+| output mode | `human` (default), `ff` (human for now), `json` (the result; errors as `{"errors": [...]}` on stdout), `script` (least lines); `FFOUTMODE`, then `--outmode=MODE` | `ff.cli` |
+| piped input | `piped="paths"`: that argument takes stdin's lines when none are typed; the journal records them as typed | `Command.piped`, `ff.cli.with_piped` |
+| core | parse, open the repository, lock, journal (`Command.journaling`, `effect`), run, show | `ff.cli` |
+| registry | core, builtin, user, project scopes; lazy, indexed by file content | `ff.registry` |
+
+A new command is a `Command` in a module that returns a result, with
+`human_lines` and `script_lines` when plain lines aren't enough. It opts in
+to pipes with `piped=DEST`, and needs to: the core can't know which
+argument takes lines, and reading stdin unasked would block, or steal the
+input serve reads commands from. That argument takes `nargs="*"`, and the
+command says what to do with none.
+
+### What's the same in every tool, and what isn't
+
+Generic: `Command` (without the journal fields), results and lines, output
+modes, JSON errors, piped input, the registry, completion, the parser.
+
+Each tool's own: its context (ff: the repository, author, time; ii: the
+tracker's store; pedigree: the `.pp` store and the paths), what happens
+around a run (ff locks and journals; pedigree doesn't), its mode variable,
+and its built-in plugins.
+
+### Steps
+
+1. **A host for command-line tools, in ff.** Split the generic parts of
+   `ff.plugin`, `ff.cli`, `ff.registry` and `ff.complete` from ff's own
+   (say into `ff.host`), taking a `Tool`: its name, built-in
+   plugin modules, config file, mode variable, how to make a context, and
+   what wraps a run. ff becomes the first `Tool`, with its tests unchanged.
+2. **ii: one command per action.** `issues` becomes `ii.plugins`: `init`,
+   `new`, `list`, `show`, `close`, `start`, `check`, `export`, `import`,
+   each with argparse options, not words parsed by hand (`take`). `ii` is
+   its own `Tool`, whose context is the tracker's store. Anything else
+   (`ii log`, `ii sync`) still runs ff in `.ii`.
+   - Piped: `close`, `show`, `start` take ids; `list` paths; `import` a
+     file. `ii list --outmode=script | ii close` closes what's listed.
+   - ff gets ii's commands by the entry point in step 3, as `ff issues X`
+     or straight as commands.
+3. **pedigree: one command per action.** The `pedigree_*` functions already
+   return lines; each becomes a `Command` in `pedigree.plugins` returning
+   a result: `list`, `diff`, `record`, `show`, `tag`, `untag`, `find`,
+   `status`, `workbook`, `ingest`, `init`, `path`. `--pp` and the store
+   choice go into its context; `-C` becomes a context's cwd, not
+   `os.chdir`.
+   - Piped: `tag` and `untag` take names or paths; `list`, `record`
+     paths; `workbook` names. `ff modified --outmode=script | pedigree
+     record` records what changed.
+   - `workbook` without `--out` returns the CSV as its result's text.
+4. **The same modes and errors.** Each tool: `human` (the default), its
+   own mode named for its command (`ff`, `ii`, `pedigree`: the human lines
+   for now), `json`, `script`; JSON errors on stdout. Each reads only its
+   own variable, named for its command: `FFOUTMODE`, `IIOUTMODE`,
+   `PEDIGREEOUTMODE`. None falls back to another's.
+5. **Tests as for ff:** every command's result is JSON in json mode, runs
+   in script mode, takes piped input where declared, and the human lines are
+   what they were.
+
+### Decided (2027-01-01)
+
+- **The host lives in ff.** ii and pedigree depend on ff for it. That's
+  still one way: ff never imports them (once step 3 takes `issues` out of
+  its built-ins).
+- **One mode variable per tool**, named for its command, with no falling
+  back: `FFOUTMODE` sets ff only, `IIOUTMODE` ii only, `PEDIGREEOUTMODE`
+  pedigree only.
+- **The default mode is `human`** in every tool (done in ff: `git` became
+  `human`, and `Command.git_lines` became `human_lines`).
 
 ## 2. fancy_data_store: data, not files
 
@@ -243,7 +325,7 @@ The steps:
   no ff repository; it needs ff only to read ff revisions, and that's an
   optional extra (`pedigree[ff]`).
 - **One-way dependencies.** ii and pedigree depend on fancy_data_store, and
-  on ff only to plug in. ff depends on neither, so its suite runs without
+  on ff for the command-line host and to plug in. ff depends on neither, so its suite runs without
   them. Plugin tests in ff use `examples/plugins`.
 
 ## 4. fancy_types as its own repository

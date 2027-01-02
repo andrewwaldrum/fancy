@@ -20,7 +20,7 @@ COMMANDS = [
         "untracked",
         "list the files not tracked, a path a line",
         run,
-        git_lines=lambda r: r["untracked"],
+        human_lines=lambda r: r["untracked"],
         effect="reads",
     ),
 ]

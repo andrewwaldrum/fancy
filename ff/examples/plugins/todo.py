@@ -56,7 +56,7 @@ COMMANDS = [
         "list TODO and FIXME lines and who wrote them",
         run,
         options,
-        git_lines=todo_lines,
+        human_lines=todo_lines,
         script_lines=lambda r: [f"{t['path']}:{t['number']}" for t in r["lines"]],
         piped="paths",
         effect="reads",

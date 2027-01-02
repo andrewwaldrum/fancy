@@ -82,7 +82,7 @@ COMMANDS = [
         "list every command run here, numbered",
         run_journal,
         lambda p: p.add_argument("-n", "--max-count", type=int, default=None),
-        git_lines=lambda entries: [journal_line(e) for e in entries],
+        human_lines=lambda entries: [journal_line(e) for e in entries],
         script_lines=lambda entries: [f"{e['number']} {e['text']}" for e in entries],
         effect="reads",
     ),
@@ -93,7 +93,7 @@ COMMANDS = [
         lambda p: p.add_argument(
             "number", nargs="?", type=int, help="journal entry to undo"
         ),
-        git_lines=undo_lines,
+        human_lines=undo_lines,
         script_lines=lambda r: [str(r.get("undid", r.get("redid")))],
         journaling="self",
         complete={"number": journal_numbers},

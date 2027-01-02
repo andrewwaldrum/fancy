@@ -9,8 +9,8 @@ the core finds them, builds the parser from their options, opens the
 repository, takes its lock, records each command in the journal (see
 journal.py) with the effect the command declares, so `ff undo` can replay
 it later, and prints the command's result in the output mode:
-`--outmode=git|ff|json|script` (anywhere before `--`), else FFOUTMODE,
-else git (see OutMode in plugin.py). In json mode errors are a result
+`--outmode=human|ff|json|script` (anywhere before `--`), else FFOUTMODE,
+else human (see OutMode in plugin.py). In json mode errors are a result
 too, `{"errors": [...]}` on stdout; in the others they go to stderr.
 
 A command can take piped input for one argument (`Command.piped`): with
@@ -192,7 +192,7 @@ CORE = [
         "list the commands and where they come from; add or remove plugins",
         run_plugin,
         plugin_options,
-        git_lines=plugin_lines,
+        human_lines=plugin_lines,
         script_lines=lambda r: [c["name"] for c in r["commands"]],
         needs_repo=False,
         complete={"source": plugin_sources},
@@ -246,7 +246,7 @@ def split_out_mode(argv: list[str]) -> tuple[str | None, list[str]]:
 
 def out_mode_of(argv: list[str], environ: Mapping[str, str]) -> tuple[OutMode, list[str]]:
     """The output mode, and argv without `--outmode`: the option, else
-    FFOUTMODE (when set and not empty), else git.
+    FFOUTMODE (when set and not empty), else human.
 
     Raises:
         CliError: If either names no mode, or `--outmode` has no value.
@@ -271,12 +271,12 @@ def json_lines(value: object) -> list[str]:
 
 
 def lines_for(command: Command, result: Result, mode: OutMode) -> Lines:
-    """A command's result, shown in a mode (ff shows the git lines, for now)."""
+    """A command's result, shown in a mode (ff shows the human lines, for now)."""
     if mode == "json":
         return json_lines(result)
     if mode == "script" and command.script_lines is not None:
         return command.script_lines(result)
-    return command.git_lines(result)
+    return command.human_lines(result)
 
 
 def report_error(message: str, mode: OutMode) -> None:
@@ -350,7 +350,7 @@ def build_parser(
     parser.add_argument(
         OUT_MODE_OPTION,
         choices=OUT_MODES,
-        help=f"how results are shown (default: ${OUT_MODE_VARIABLE}, else git); "
+        help=f"how results are shown (default: ${OUT_MODE_VARIABLE}, else human); "
         "may come anywhere before --",
     )
     sub = parser.add_subparsers(
@@ -511,7 +511,7 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None) -> int:
         return print_completions(argv)
     try:
         mode, argv = out_mode_of(argv, os.environ)
-    except CliError as error:  # no mode to show it in: stderr, as in git mode
+    except CliError as error:  # no mode to show it in: stderr, as in human mode
         report_error(str(error), DEFAULT_OUT_MODE)
         return 1
     cwd = start_dir(argv)

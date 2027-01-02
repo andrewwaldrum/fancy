@@ -36,7 +36,7 @@ COMMANDS = [
         "stage everything and commit it as work in progress",
         run,
         lambda p: p.add_argument("-m", "--message", help="instead of the file list"),
-        git_lines=lambda r: [f"saved {len(r['files'])} file(s) as {short(r['commit'])}"],
+        human_lines=lambda r: [f"saved {len(r['files'])} file(s) as {short(r['commit'])}"],
         script_lines=lambda r: [r["commit"]],
     )
 ]

@@ -16,7 +16,7 @@ into lines. A plugin is a Python module with a `COMMANDS` list of them:
 
     COMMANDS = [
         Command("echo-rev", "print a revision", run, options,
-                git_lines=lambda r: [f"revision {r['rev']}"],
+                human_lines=lambda r: [f"revision {r['rev']}"],
                 script_lines=lambda r: [r["rev"]],
                 effect="reads", complete={"rev": completers.revisions}),
     ]
@@ -84,13 +84,13 @@ SHORT = 8
 
 # region output
 
-OutMode = Literal["git", "ff", "json", "script"]
+OutMode = Literal["human", "ff", "json", "script"]
 """How the core prints a command's result:
 
-    git      lines like git's, for people (the default).
-    ff       ff's own lines for people: the git lines for now, free to
+    human    lines for people, like git's (the default).
+    ff       ff's own lines for people: the human lines for now, free to
              differ later.
-    json     the result itself, as JSON: what the git lines are made from.
+    json     the result itself, as JSON: what the human lines are made from.
              Errors too: {"errors": [...]} on stdout.
     script   the least that answers: one item per line, for pipes
              (`ff add` the paths added, `ff status` `M path`).
@@ -100,7 +100,7 @@ FFOUTMODE overrides the default, and `--outmode=MODE` overrides both.
 
 OUT_MODES: tuple[str, ...] = get_args(OutMode)
 OUT_MODE_VARIABLE = "FFOUTMODE"
-DEFAULT_OUT_MODE: OutMode = "git"
+DEFAULT_OUT_MODE: OutMode = "human"
 
 Result = Any
 """What a command found or did: a JSON value (None: nothing to show), or
@@ -212,10 +212,10 @@ class Command:
     """Does the work and returns its result (see Result)."""
     options: Options = no_options
     """Adds the command's arguments to its parser."""
-    git_lines: Show = lines_of
-    """The result as lines for people, like git's (the git mode)."""
+    human_lines: Show = lines_of
+    """The result as lines for people, like git's (the human mode)."""
     script_lines: Show | None = None
-    """The least lines that answer (the script mode); None: the git lines."""
+    """The least lines that answer (the script mode); None: the human lines."""
     effect: EffectRule = "writes"
     """How the journal replays it (see Effect)."""
     lists: bool = False

@@ -55,7 +55,7 @@ COMMANDS = [
         "commits and surviving lines per author",
         run,
         options,
-        git_lines=table,
+        human_lines=table,
         script_lines=lambda rows: [f"{r['author']} {r['commits']} {r['lines']}" for r in rows],
         effect="reads",
         complete={"rev": completers.revisions},

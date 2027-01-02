@@ -274,7 +274,7 @@ HANDLERS = {
 }  # fmt: skip
 
 
-GIT_LINES = {
+HUMAN_LINES = {
     "init": lambda r: [f"{r['store']}  issue tracker {r['how']}"],
     "new": lambda r: [r["item"]["file"]],
     "list": lambda r: (
@@ -301,7 +301,7 @@ SCRIPT_LINES = {
     "close": lambda r: [i["file"] for i in r["items"]],
     "start": lambda r: [r["branch"]],
     "check": lambda r: [str(r["items"])],
-    "export": lambda r: GIT_LINES["export"](r) if r["text"] is not None else [r["file"]],
+    "export": lambda r: HUMAN_LINES["export"](r) if r["text"] is not None else [r["file"]],
     "import": lambda r: [i["file"] for i in r["items"] if i["file"]],
 }
 """Each action's result as its least lines: the files it's about."""
@@ -366,7 +366,7 @@ COMMANDS = [
         "the issue tracker in .ii: items are files (also: ii)",
         run,
         options,
-        git_lines=lines_by_action(GIT_LINES),
+        human_lines=lines_by_action(HUMAN_LINES),
         script_lines=lines_by_action(SCRIPT_LINES),
         effect=effect,
         complete={
