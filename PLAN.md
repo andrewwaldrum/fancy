@@ -220,11 +220,17 @@ and its built-in plugins.
 
 ### Steps
 
-1. **A host for command-line tools, in ff.** Split the generic parts of
-   `ff.plugin`, `ff.cli`, `ff.registry` and `ff.complete` from ff's own
-   (say into `ff.host`), taking a `Tool`: its name, built-in
-   plugin modules, config file, mode variable, how to make a context, and
-   what wraps a run. ff becomes the first `Tool`, with its tests unchanged.
+1. **A host for command-line tools, in ff (done 2027-01-02).** `ff.host`:
+   `command` (the generic `Command`, results and lines), `modes` (output
+   modes, the mode variable, JSON errors), `piped`, `registry` (plugins
+   from the tool's built-ins, `NAME_CONFIG`, the project; index at
+   `NAME_CACHE`), `complete`, and `tool` (`Tool` and `run_tool`). A `Tool`
+   holds its name, built-in modules, core commands, command type, where a
+   command runs (`find_place`), its project's config, how a command runs
+   (`run`), its completion context, and the errors it shows as messages.
+   ff is the first (`ff.cli.FF`): its `Command` subclasses the host's,
+   adding the journal fields; `ff.registry` and `ff.complete` are gone.
+   tests/test_host.py runs a toy tool that isn't ff.
 2. **ii: one command per action.** `issues` becomes `ii.plugins`: `init`,
    `new`, `list`, `show`, `close`, `start`, `check`, `export`, `import`,
    each with argparse options, not words parsed by hand (`take`). `ii` is

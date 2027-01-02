@@ -26,12 +26,12 @@ ff's plumbing. Modules here:
     serve     the always-on `ff serve`: save, sync, status screen
     plugin    the plugin API: Command, Context, effects
     completers  argument completers for plugins (branches, paths, ...)
-    registry  finding commands: core, built-in, user, and project plugins
-    complete  shell completion from each command's options
+    cli       ff as a tool on the host: FF, running in the repository
+    host      what every command-line tool shares (ii and pedigree too):
+              output modes, piped input, plugins, completion, run_tool
     plugins   the built-in commands, as plugins
     ff_util   an ff repository as a fancy_data_store SourceControl
     testing   Sandbox: a temporary directory to run ff in, for tests
-    cli       the `ff` command line: the core plugins plug into
 """
 
 __version__ = "0.1.0"

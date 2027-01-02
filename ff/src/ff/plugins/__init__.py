@@ -21,5 +21,5 @@ registry.BUILTIN lists them:
 ii's `issues` (ii.ff_plugin) is listed there too, for now.
 
 A command returns its result and doesn't print: the core shows it in the
-output mode (human, ff, json, or script; see ff.plugin.OutMode).
+output mode (human, ff, json, or script; see ff.host.modes).
 """

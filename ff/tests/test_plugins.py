@@ -9,7 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from ff.complete import complete
+from ff.host.complete import complete
 from ff.repo import open_repo, read_config, write_config
 from ff.testing import Sandbox, python_path
 
@@ -18,7 +18,7 @@ import fancy_types
 import ff
 import ii
 from ff import cli
-from ff import registry as reg
+from ff.host import registry as reg
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "plugins"
 
@@ -56,7 +56,7 @@ class PluginTests(Sandbox):
         self.write("user-config.json", json.dumps({"plugins": list(specs)}))
 
     def test_builtin_commands_are_plugins(self):
-        registry = reg.load(None, cli.CORE)
+        registry = reg.load(cli.FF)
         self.assertEqual(registry.commands["commit"].scope, "builtin")
         self.assertEqual(registry.commands["undo"].scope, "builtin")
         self.assertEqual(registry.commands["init"].scope, "builtin")
@@ -281,8 +281,8 @@ class CompletionTests(Sandbox):
         self.cwd = self.root / self.repo
 
     def complete(self, *words, cwd=None):
-        registry = reg.load(open_repo(self.cwd), cli.CORE)
-        return complete(registry, list(words), cwd or self.cwd, cli.find_repo)
+        registry = reg.load(cli.FF, open_repo(self.cwd))
+        return complete(cli.FF, registry, list(words), cwd or self.cwd)
 
     def test_commands_and_global_options(self):
         self.assertEqual(self.complete("che"), ["checkout"])

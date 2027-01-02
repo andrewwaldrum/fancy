@@ -7,7 +7,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from ff.complete import complete
+from ff.host.complete import complete
 from ff.repo import open_repo
 from ff.testing import Sandbox, python_path
 
@@ -16,7 +16,7 @@ import fancy_types
 import ff
 import ii
 from ff import cli
-from ff import registry as reg
+from ff.host import registry as reg
 from ff import commands as cmd
 from ff import serve as srv
 from ff.plugins import serve as serve_plugin
@@ -238,8 +238,8 @@ class TrackerTests(TrackerSandbox):
         cwd = self.root / self.repo
 
         def words(*typed):
-            registry = reg.load(open_repo(cwd), cli.CORE)
-            return complete(registry, list(typed), cwd, cli.find_repo)
+            registry = reg.load(cli.FF, open_repo(cwd))
+            return complete(cli.FF, registry, list(typed), cwd)
 
         self.assertEqual(words("commit", "--issue", ""), [item])
         self.assertEqual(words("issues", "show", ""), sorted([item, done]))

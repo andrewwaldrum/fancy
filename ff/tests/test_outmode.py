@@ -14,29 +14,32 @@ import pytest
 
 from ff import cli, commands
 from ff import journal as jr
-from ff.plugin import OUT_MODE_VARIABLE, Command, lines_of, no_lines
+from ff.host import modes, piped
+from ff.plugin import Command, lines_of, no_lines
 from ff.repo import open_repo, resolve
 from ff.testing import Sandbox
+
+OUT_MODE_VARIABLE = cli.FF.mode_variable
 
 # region: choosing the mode
 
 
 class ChooseModeTests(unittest.TestCase):
     def test_the_default_is_git(self):
-        self.assertEqual(cli.out_mode_of(["status"], {}), ("human", ["status"]))
+        self.assertEqual(modes.out_mode_of("ff", ["status"], {}), ("human", ["status"]))
 
     def test_the_variable_overrides_the_default(self):
         self.assertEqual(
-            cli.out_mode_of(["status"], {OUT_MODE_VARIABLE: "json"})[0], "json"
+            modes.out_mode_of("ff", ["status"], {OUT_MODE_VARIABLE: "json"})[0], "json"
         )
 
     def test_an_empty_variable_is_unset(self):
-        self.assertEqual(cli.out_mode_of(["status"], {OUT_MODE_VARIABLE: ""})[0], "human")
+        self.assertEqual(modes.out_mode_of("ff", ["status"], {OUT_MODE_VARIABLE: ""})[0], "human")
 
     def test_the_option_overrides_the_variable(self):
         env = {OUT_MODE_VARIABLE: "json"}
         self.assertEqual(
-            cli.out_mode_of(["--outmode=script", "status"], env), ("script", ["status"])
+            modes.out_mode_of("ff", ["--outmode=script", "status"], env), ("script", ["status"])
         )
 
     def test_the_option_anywhere_before_the_double_dash(self):
@@ -48,34 +51,34 @@ class ChooseModeTests(unittest.TestCase):
         ):
             with self.subTest(argv):
                 self.assertEqual(
-                    cli.out_mode_of(argv, {}), ("json", ["-C", "x", "log"])
+                    modes.out_mode_of("ff", argv, {}), ("json", ["-C", "x", "log"])
                 )
 
     def test_the_last_option_wins(self):
         argv = ["--outmode=json", "log", "--outmode=script"]
-        self.assertEqual(cli.out_mode_of(argv, {})[0], "script")
+        self.assertEqual(modes.out_mode_of("ff", argv, {})[0], "script")
 
     def test_after_the_double_dash_it_is_an_argument(self):
         argv = ["__x", "--", "--outmode=json"]
-        self.assertEqual(cli.out_mode_of(argv, {}), ("human", argv))
+        self.assertEqual(modes.out_mode_of("ff", argv, {}), ("human", argv))
 
     def test_ff_is_a_mode(self):
-        self.assertEqual(cli.out_mode_of(["--outmode=ff"], {})[0], "ff")
-        self.assertEqual(cli.out_mode_of([], {OUT_MODE_VARIABLE: "ff"})[0], "ff")
+        self.assertEqual(modes.out_mode_of("ff", ["--outmode=ff"], {})[0], "ff")
+        self.assertEqual(modes.out_mode_of("ff", [], {OUT_MODE_VARIABLE: "ff"})[0], "ff")
 
     def test_an_unknown_mode_is_refused(self):
         with self.assertRaisesRegex(
             cli.CliError, "unknown output mode 'yaml' in --outmode"
         ):
-            cli.out_mode_of(["--outmode=yaml"], {})
+            modes.out_mode_of("ff", ["--outmode=yaml"], {})
         with self.assertRaisesRegex(cli.CliError, "in FFOUTMODE"):
-            cli.out_mode_of([], {OUT_MODE_VARIABLE: "JSON"})  # modes are lower case
+            modes.out_mode_of("ff", [], {OUT_MODE_VARIABLE: "JSON"})  # modes are lower case
         with self.assertRaisesRegex(cli.CliError, "unknown output mode ''"):
-            cli.out_mode_of(["--outmode="], {})
+            modes.out_mode_of("ff", ["--outmode="], {})
 
     def test_the_option_needs_a_mode(self):
         with self.assertRaisesRegex(cli.CliError, "needs a mode"):
-            cli.out_mode_of(["log", "--outmode"], {})
+            modes.out_mode_of("ff", ["log", "--outmode"], {})
 
 
 # endregion
@@ -90,23 +93,23 @@ def command(human=lines_of, script=None):
 class ShowTests(unittest.TestCase):
     def test_json_is_the_result_itself(self):
         result = {"b": [1, "é"], "a": None}
-        lines = cli.lines_for(command(no_lines), result, "json")
+        lines = modes.lines_for(command(no_lines), result, "json")
         self.assertEqual(json.loads("\n".join(lines)), result)
         self.assertIn("é", "\n".join(lines))  # not escaped
 
     def test_json_shows_nothing_as_null(self):
-        self.assertEqual(cli.lines_for(command(), None, "json"), ["null"])
+        self.assertEqual(modes.lines_for(command(), None, "json"), ["null"])
 
     def test_json_writes_bytes_as_base64(self):
-        lines = cli.lines_for(command(), {"body": b"\x00\xff"}, "json")
+        lines = modes.lines_for(command(), {"body": b"\x00\xff"}, "json")
         self.assertEqual(json.loads("\n".join(lines)), {"body": "AP8="})
 
     def test_script_falls_back_to_the_human_lines(self):
         shown = command(human=lambda r: ["human"])
-        self.assertEqual(cli.lines_for(shown, 1, "script"), ["human"])
+        self.assertEqual(modes.lines_for(shown, 1, "script"), ["human"])
         shown = command(human=lambda r: ["human"], script=lambda r: ["script"])
-        self.assertEqual(cli.lines_for(shown, 1, "script"), ["script"])
-        self.assertEqual(cli.lines_for(shown, 1, "human"), ["human"])
+        self.assertEqual(modes.lines_for(shown, 1, "script"), ["script"])
+        self.assertEqual(modes.lines_for(shown, 1, "human"), ["human"])
 
     def test_plain_lines(self):
         self.assertEqual(lines_of(None), [])
@@ -118,21 +121,21 @@ class ShowTests(unittest.TestCase):
 
     def test_write_lines(self):
         out = io.StringIO()
-        cli.write_lines([], out)
+        modes.write_lines([], out)
         self.assertEqual(out.getvalue(), "")
-        cli.write_lines(["a", "b"], out)
+        modes.write_lines(["a", "b"], out)
         self.assertEqual(out.getvalue(), "a\nb\n")
 
     def test_bytes_go_to_the_buffer_as_they_are(self):
         buffer = io.BytesIO()
         out = io.TextIOWrapper(buffer)
         out.write("text first ")
-        cli.write_lines(b"\x00raw", out)
+        modes.write_lines(b"\x00raw", out)
         self.assertEqual(buffer.getvalue(), b"text first \x00raw")
 
     def test_bytes_on_a_text_only_stream_are_decoded(self):
         out = io.StringIO()
-        cli.write_lines(b"caf\xc3\xa9 \xff", out)
+        modes.write_lines(b"caf\xc3\xa9 \xff", out)
         self.assertEqual(out.getvalue(), "café \ufffd")
 
 
@@ -415,8 +418,8 @@ class PipedTests(ModeSandbox):
             def isatty(self):
                 return True
 
-        self.assertFalse(cli.is_piped(Terminal("kept.txt\n")))
-        self.assertTrue(cli.is_piped(io.StringIO()))
+        self.assertFalse(piped.is_piped(Terminal("kept.txt\n")))
+        self.assertTrue(piped.is_piped(io.StringIO()))
 
     def test_an_unreadable_stdin_has_no_items(self):
         class Closed:
@@ -426,7 +429,7 @@ class PipedTests(ModeSandbox):
             def read(self):
                 raise OSError("reading from stdin while output is captured")
 
-        self.assertEqual(cli.read_items(Closed()), [])
+        self.assertEqual(piped.read_items(Closed()), [])
 
 
 # endregion

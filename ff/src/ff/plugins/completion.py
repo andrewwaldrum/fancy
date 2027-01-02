@@ -1,9 +1,19 @@
-"""`ff completion SHELL`: the shell completion script (see ff.complete)."""
+"""`ff completion SHELL`: the shell completion script. The script calls
+`ff __complete -- WORDS...` (see ff.host.complete)."""
 
 from __future__ import annotations
 
-from ff.complete import SHELLS, script
+from pathlib import Path
+
 from ff.plugin import Command, Context, Result
+
+SHELL_DIR = Path(__file__).parent.parent / "shell"
+SHELLS = ("bash", "zsh")
+
+
+def script(shell: str) -> str:
+    """The completion script for a shell (for ff and ii)."""
+    return (SHELL_DIR / f"ff.{shell}").read_text()
 
 
 def run_completion(ctx: Context) -> Result:

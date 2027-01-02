@@ -262,9 +262,17 @@ Every command but `plugin` is a plugin: a module with a `COMMANDS` list
 of `Command`s, each with its own options, completions, journal effect, and
 the lines its result shows as. ff is a testbed for ways of working with
 files and version control, so even init, status and undo are plugins you
-can replace. The core (`cli.py`) parses, opens the repository, takes the
-lock, journals, and prints each result in the output mode; it keeps only
-`plugin`, so a broken plugin can always be fixed.
+can replace. The core keeps only `plugin`, so a broken plugin can always
+be fixed.
+
+The parts every command-line tool shares are `ff.host`: parsing, output
+modes, JSON errors, piped input, finding and loading plugins, and shell
+completion. A tool is a `Tool` (`ff.host.tool`): its name (which names its
+own output mode, its mode variable `NAMEOUTMODE`, and its config and cache,
+`NAME_CONFIG` and `NAME_CACHE`), its built-in plugins, and how a command
+runs. ff is the first (`FF` in `cli.py`): a command runs in its
+repository, under its lock, and is journaled. ii and pedigree are to
+follow (PLAN.md).
 
 A command doesn't print: it returns its result, a JSON value, and the core
 shows it.

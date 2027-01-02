@@ -21,14 +21,16 @@ into lines. A plugin is a Python module with a `COMMANDS` list of them:
                 effect="reads", complete={"rev": completers.revisions}),
     ]
 
-A command doesn't print: the core prints its result in the output mode
-(see OutMode), so every command gets every mode. The core tool (cli.py)
+A command doesn't print: the host prints its result in the output mode
+(see ff.host.modes), so every command gets every mode. ff's tool (cli.py)
 parses the command line, opens the repository, takes the lock, records
 the command in the journal, and prints the result; the command only does
 its work. Nearly all of ff's commands are plugins like this, in
 `ff.plugins`. Others are loaded from the paths and modules listed
 under "plugins" in the user's config file and the repository's
-`.ff/config.json` (see registry.py).
+`.ff/config.json` (see ff.host.registry). The parts every tool shares
+(results and lines, output modes, piped input) are ff.host's; ff's
+`Command` adds how the journal replays it.
 
 `effect` tells the journal how to replay the command after an undo: see
 `Effect` and `EffectRule` below.
@@ -37,15 +39,26 @@ under "plugins" in the user's config file and the repository's
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Literal, get_args
 
 from fancy_types.hashing import short_of
-from fancy_types.lists import as_list  # noqa: F401 (plugins import it from here)
 
+from .host import command as host
+from .host.command import (  # noqa: F401 (plugins import them from here)
+    CliError,
+    Completer,
+    Lines,
+    Result,
+    Show,
+    as_list,
+    lines_of,
+    no_lines,
+    no_options,
+)
 from .repo import Repo
 
 Effect = Literal["reads", "writes", "refs", "remote"]
@@ -82,64 +95,6 @@ start` makes a branch)."""
 
 SHORT = 8
 
-# region output
-
-OutMode = Literal["human", "ff", "json", "script"]
-"""How the core prints a command's result:
-
-    human    lines for people, like git's (the default).
-    ff       ff's own lines for people: the human lines for now, free to
-             differ later.
-    json     the result itself, as JSON: what the human lines are made from.
-             Errors too: {"errors": [...]} on stdout.
-    script   the least that answers: one item per line, for pipes
-             (`ff add` the paths added, `ff status` `M path`).
-
-FFOUTMODE overrides the default, and `--outmode=MODE` overrides both.
-"""
-
-OUT_MODES: tuple[str, ...] = get_args(OutMode)
-OUT_MODE_VARIABLE = "FFOUTMODE"
-DEFAULT_OUT_MODE: OutMode = "human"
-
-Result = Any
-"""What a command found or did: a JSON value (None: nothing to show), or
-bytes for content shown as it is (a blob)."""
-
-Lines = list[str] | bytes
-"""A result as shown: lines of text, or bytes written as they are."""
-
-Show = Callable[[Result], Lines]
-"""Turns a result into lines for one output mode."""
-
-
-def lines_of(result: Result) -> Lines:
-    """The plain lines of a result: nothing for None, text as its lines,
-    bytes as they are, an item per line for a list, `key: value` for a
-    dict."""
-    if result is None:
-        return []
-    if isinstance(result, bytes):
-        return result
-    if isinstance(result, str):
-        return result.splitlines()
-    if isinstance(result, dict):
-        return [f"{key}: {value}" for key, value in result.items()]
-    if isinstance(result, (list, tuple)):
-        return [str(item) for item in result]
-    return [str(result)]
-
-
-def no_lines(result: Result) -> Lines:
-    """Shows nothing, like git after most commands that change things."""
-    return []
-
-
-# endregion
-
-
-class CliError(Exception):
-    """A command was used wrongly. The message is shown to the user."""
 
 
 @dataclass
@@ -171,12 +126,11 @@ class Context:
 
 
 Run = Callable[[Context], Result]
-Options = Callable[[argparse.ArgumentParser], None]
 
 
 @dataclass(frozen=True)
 class Completion:
-    """What a completer gets.
+    """What an ff completer gets (`Tool.completion_of`).
 
     Attributes:
         repo: The repository, if the command line is in one.
@@ -193,29 +147,11 @@ class Completion:
     words: tuple[str, ...] = ()
 
 
-Completer = Callable[[Completion], Iterable[str]]
-
-
-def no_options(parser: argparse.ArgumentParser) -> None:
-    pass
-
-
 @dataclass(frozen=True)
-class Command:
-    """One ff command."""
+class Command(host.Command):
+    """One ff command: the host's (name, help, run, options, human_lines,
+    script_lines, piped, complete), and how ff journals and replays it."""
 
-    name: str
-    """What's typed after `ff`."""
-    help: str
-    """One line, shown in `ff -h`."""
-    run: Run
-    """Does the work and returns its result (see Result)."""
-    options: Options = no_options
-    """Adds the command's arguments to its parser."""
-    human_lines: Show = lines_of
-    """The result as lines for people, like git's (the human mode)."""
-    script_lines: Show | None = None
-    """The least lines that answer (the script mode); None: the human lines."""
     effect: EffectRule = "writes"
     """How the journal replays it (see Effect)."""
     lists: bool = False
@@ -227,13 +163,6 @@ class Command:
     """For "remote" commands: runs it again without the remote."""
     journaling: Journaling = "around"
     """How the core journals it (see Journaling)."""
-    piped: str | None = None
-    """The argument (its argparse dest) that piped input fills, a line an
-    item, when the command line gives it none: `ff modified | ff add`. The
-    core records the items in the journal as if they'd been typed."""
-    complete: Mapping[str, Completer] = field(default_factory=dict)
-    """Completers for arguments, by argparse dest. Arguments with choices
-    complete without one."""
 
     def effect_of(self, argv: Argv) -> Effect:
         """The effect of one use: a listing only reads."""
